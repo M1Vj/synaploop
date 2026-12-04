@@ -169,15 +169,38 @@ if rc != 0:
 """.lstrip()
 
 
+def _retry_transfer(fn: Any, label: str, attempts: int = 4, base_delay: float = 5.0) -> None:
+    """Retry transient Colab proxy ReadTimeout/ConnectionError during file/dir sync."""
+    for idx in range(1, attempts + 1):
+        try:
+            fn()
+            return
+        except Exception as exc:
+            if idx >= attempts:
+                raise
+            sys.stderr.write(
+                f"[synaploop-orchestrator] Transient sync error during {label} "
+                f"(attempt {idx}/{attempts}): {type(exc).__name__}; retrying in {base_delay * idx:.0f}s...\n"
+            )
+            sys.stderr.flush()
+            time.sleep(base_delay * idx)
+
+
 def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
     """Sync source code, scripts, tests, and pyproject.toml up to remote_root."""
     for sub in ("src", "scripts", "tests"):
         local_sub = repo_root / sub
         if local_sub.is_dir():
-            sess.sync_dir(str(local_sub), f"{remote_root}/{sub}", direction="up")
+            _retry_transfer(
+                lambda _l=str(local_sub), _r=f"{remote_root}/{sub}": sess.sync_dir(_l, _r, direction="up"),
+                f"sync_up:{sub}",
+            )
     pyproject = repo_root / "pyproject.toml"
     if pyproject.is_file():
-        sess.upload_file(str(pyproject), f"{remote_root}/pyproject.toml")
+        _retry_transfer(
+            lambda: sess.upload_file(str(pyproject), f"{remote_root}/pyproject.toml"),
+            "upload:pyproject.toml",
+        )
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -201,7 +224,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--sync-data-down", action="store_true", help="Sync remote data_cache/ down in finally.")
     p.add_argument("--sync-results-up", action="store_true", help="Sync local results/ up for --skip-existing resume.")
     p.add_argument("--sync-ckpt-up", action="store_true", help="Sync local checkpoints/ up before running.")
+    p.add_argument("--ckpt-files", default="", help="Optional comma-separated checkpoint basenames to upload.")
     p.add_argument("--sync-ckpt-down", action="store_true", help="Sync remote checkpoints/ down in finally.")
+    p.add_argument("--max-requeues", type=int, default=5, help="Auto-requeue on pre-VM 503/slot-timeout (0 CU burned).")
     p.add_argument("--dry-run", action="store_true", help="Validate config, broker path, and CU budget without leasing.")
     return p.parse_args(argv)
 
@@ -259,6 +284,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     started_at = _utc_now()
     t0 = time.monotonic()
+    vm_t0: Optional[float] = None
+    vm_wall_sec: float = 0.0
+    actual_gpu: str = args.gpu
     cu_before: Optional[float] = None
     cu_after: Optional[float] = None
     exec_ok = False
@@ -272,96 +300,140 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     sys.stdout.flush()
 
-    try:
-        with broker.leased_colab_session(
-            project=f"synaploop-{args.stage}",
-            gpu=args.gpu,
-            high_mem=args.high_mem,
-            session_name=args.session_name,
-        ) as (client, sess, meta):
-            cu_before = meta.get("cu_before")
-            try:
-                _sync_code_up(sess, REPO_ROOT, remote_root)
-                if args.sync_results_up and results_dir.is_dir():
-                    sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="up")
-                if args.sync_data_up and (REPO_ROOT / "data_cache").is_dir():
-                    sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="up")
-                if args.sync_ckpt_up and (REPO_ROOT / "checkpoints").is_dir():
-                    sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="up")
+    for requeue_idx in range(1, max(1, args.max_requeues) + 1):
+        started_at = _utc_now()
+        t0 = time.monotonic()
+        vm_t0 = None
+        vm_wall_sec = 0.0
+        actual_gpu = args.gpu
+        cu_before = None
+        cu_after = None
+        exec_ok = False
+        exit_code = None
+        error_msg = None
 
-                code = _build_remote_runner_code(
-                    remote_root=remote_root,
-                    remote_script_rel=remote_script_rel,
-                    remote_args=remote_args_list,
-                    extra_env={"SYNAPLOOP_STAGE": args.stage},
-                )
-                res = sess.stream_exec(
-                    code,
-                    timeout=args.timeout,
-                    on_stdout=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
-                    on_stderr=lambda s: (sys.stderr.write(s), sys.stderr.flush()),
-                )
-                exec_ok = bool(res.ok)
-                emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
-                exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
-            finally:
-                # ALWAYS pull results (and requested caches/ckpts) down before VM teardown
+        try:
+            with broker.leased_colab_session(
+                project=f"synaploop-{args.stage}",
+                gpu=args.gpu,
+                high_mem=args.high_mem,
+                session_name=args.session_name,
+                wait_timeout_sec=7200.0,
+            ) as (client, sess, meta):
+                vm_t0 = time.monotonic()
+                actual_gpu = str(meta.get("accelerator") or args.gpu)
+                cu_before = meta.get("cu_before")
                 try:
-                    results_dir.mkdir(parents=True, exist_ok=True)
-                    sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="down")
-                except Exception as sync_exc:
-                    sys.stderr.write(f"[synaploop-orchestrator] Warning: results sync_down failed: {sync_exc}\n")
-                if args.sync_data_down:
+                    _sync_code_up(sess, REPO_ROOT, remote_root)
+                    if args.sync_results_up and results_dir.is_dir():
+                        _retry_transfer(
+                            lambda: sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="up"),
+                            "sync_up:results",
+                        )
+                    if args.sync_data_up and (REPO_ROOT / "data_cache").is_dir():
+                        _retry_transfer(
+                            lambda: sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="up"),
+                            "sync_up:data_cache",
+                        )
+                    if args.sync_ckpt_up and (REPO_ROOT / "checkpoints").is_dir():
+                        ckpt_local_dir = REPO_ROOT / "checkpoints"
+                        wanted = {x.strip() for x in args.ckpt_files.split(",") if x.strip()}
+                        ckpt_paths = sorted(
+                            p for p in ckpt_local_dir.iterdir()
+                            if p.is_file() and (not wanted or p.name in wanted)
+                        )
+                        for cp in ckpt_paths:
+                            _retry_transfer(
+                                lambda _l=str(cp), _r=f"{remote_root}/checkpoints/{cp.name}": sess.upload_file(
+                                    _l, _r, force_method="contents"
+                                ),
+                                f"upload_ckpt:{cp.name}",
+                            )
+
+                    code = _build_remote_runner_code(
+                        remote_root=remote_root,
+                        remote_script_rel=remote_script_rel,
+                        remote_args=remote_args_list,
+                        extra_env={"SYNAPLOOP_STAGE": args.stage},
+                    )
+                    res = sess.stream_exec(
+                        code,
+                        timeout=args.timeout,
+                        on_stdout=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
+                        on_stderr=lambda s: (sys.stderr.write(s), sys.stderr.flush()),
+                    )
+                    exec_ok = bool(res.ok)
+                    emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
+                    exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
+                finally:
+                    # ALWAYS pull results (and requested caches/ckpts) down before VM teardown
                     try:
-                        (REPO_ROOT / "data_cache").mkdir(parents=True, exist_ok=True)
-                        sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="down")
+                        results_dir.mkdir(parents=True, exist_ok=True)
+                        sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="down")
                     except Exception as sync_exc:
-                        sys.stderr.write(f"[synaploop-orchestrator] Warning: data_cache sync_down failed: {sync_exc}\n")
-                if args.sync_ckpt_down:
+                        sys.stderr.write(f"[synaploop-orchestrator] Warning: results sync_down failed: {sync_exc}\n")
+                    if args.sync_data_down:
+                        try:
+                            (REPO_ROOT / "data_cache").mkdir(parents=True, exist_ok=True)
+                            sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="down")
+                        except Exception as sync_exc:
+                            sys.stderr.write(f"[synaploop-orchestrator] Warning: data_cache sync_down failed: {sync_exc}\n")
+                    if args.sync_ckpt_down:
+                        try:
+                            (REPO_ROOT / "checkpoints").mkdir(parents=True, exist_ok=True)
+                            sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="down")
+                        except Exception as sync_exc:
+                            sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints sync_down failed: {sync_exc}\n")
                     try:
-                        (REPO_ROOT / "checkpoints").mkdir(parents=True, exist_ok=True)
-                        sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="down")
-                    except Exception as sync_exc:
-                        sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints sync_down failed: {sync_exc}\n")
-                try:
-                    snap1 = client.get_ccu_info(include_assignments=False)
-                    cu_after = snap1.current_balance
-                except Exception:
-                    cu_after = None
-    except BaseException as exc:
-        error_msg = f"{type(exc).__name__}: {exc}"
-        exit_code = exit_code if exit_code not in (None, 0) else 1
-        raise
-    finally:
-        wall_sec = round(time.monotonic() - t0, 2)
-        est_cu = _estimate_cu(args.gpu, wall_sec)
-        cu_delta = (
-            round(float(cu_before) - float(cu_after), 4)
-            if (cu_before is not None and cu_after is not None)
-            else None
-        )
-        effective_delta = cu_delta if (cu_delta is not None and cu_delta >= 0) else est_cu
-        _append_sanitized_ledger(
-            ledger_path,
-            {
-                "timestamp_utc": _utc_now(),
-                "started_at_utc": started_at,
-                "ended_at_utc": _utc_now(),
-                "stage": args.stage,
-                "gpu": args.gpu,
-                "remote_script": remote_script_rel,
-                "remote_args": remote_args_list,
-                "wall_seconds": wall_sec,
-                "cu_before": cu_before,
-                "cu_after": cu_after,
-                "cu_delta": cu_delta,
-                "estimated_cu": est_cu,
-                "cumulative_cu_after": round(cu_spent + effective_delta, 4),
-                "exec_ok": exec_ok,
-                "exit_code": exit_code,
-                "error": error_msg,
-            },
-        )
+                        snap1 = client.get_ccu_info(include_assignments=False)
+                        cu_after = snap1.current_balance
+                    except Exception:
+                        cu_after = None
+                    vm_wall_sec = round(time.monotonic() - vm_t0, 2)
+            break
+        except BaseException as exc:
+            error_msg = f"{type(exc).__name__}: {exc}"
+            exit_code = exit_code if exit_code not in (None, 0) else 1
+            if vm_t0 is None and requeue_idx < max(1, args.max_requeues):
+                sys.stderr.write(
+                    f"[synaploop-orchestrator] Pre-VM allocation error ({type(exc).__name__}); "
+                    f"re-queuing ({requeue_idx}/{args.max_requeues}) after 20s...\n"
+                )
+                sys.stderr.flush()
+                time.sleep(20.0)
+                continue
+            raise
+        finally:
+            wall_sec = round(time.monotonic() - t0, 2)
+            est_cu = _estimate_cu(actual_gpu, vm_wall_sec) if vm_t0 is not None else 0.0
+            cu_delta = (
+                round(float(cu_before) - float(cu_after), 4)
+                if (cu_before is not None and cu_after is not None)
+                else None
+            )
+            effective_delta = est_cu if vm_t0 is not None else 0.0
+            if vm_t0 is not None or requeue_idx >= max(1, args.max_requeues):
+                _append_sanitized_ledger(
+                    ledger_path,
+                    {
+                        "timestamp_utc": _utc_now(),
+                        "started_at_utc": started_at,
+                        "ended_at_utc": _utc_now(),
+                        "stage": args.stage,
+                        "gpu": actual_gpu,
+                        "remote_script": remote_script_rel,
+                        "remote_args": remote_args_list,
+                        "wall_seconds": vm_wall_sec if vm_t0 is not None else wall_sec,
+                        "cu_before": cu_before,
+                        "cu_after": cu_after,
+                        "cu_delta": cu_delta,
+                        "estimated_cu": est_cu,
+                        "cumulative_cu_after": round(cu_spent + effective_delta, 4),
+                        "exec_ok": exec_ok,
+                        "exit_code": exit_code,
+                        "error": error_msg,
+                    },
+                )
 
     return 0 if (exec_ok and (exit_code == 0 or exit_code is None)) else (exit_code or 1)
 
