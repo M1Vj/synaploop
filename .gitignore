@@ -1,0 +1,36 @@
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Large checkpoints & raw data caches (keep compact JSON/CSV results and manifests)
+checkpoints/
+data_cache/
+raw/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.h5
+*.parquet
+*.arrow
+*.tar.gz
+*.zip
+*.log
