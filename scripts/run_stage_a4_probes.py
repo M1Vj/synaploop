@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Stage A4 Mechanistic Probing & Counterfactual Telemetry Runner for SYNAPLOOP.
+
+Loads saved Track 1 checkpoints (or trains a fast diagnostic probe if no checkpoint is supplied)
+and extracts:
+- High-resolution K=64 W_f^{(k)} Frobenius cosine similarity matrix S_{k,k'}
+- SVD Shannon-entropy effective rank trajectory across steps k = 0..K-1
+- Taboo trigger rate stratified by DLX backtrack depth (Sudoku) or alpha bucket (3-SAT)
+- Batch-shuffle (k=K//2) and freeze-W_f (k=K//2) counterfactual accuracy drops
+
+Writes results/runs/probes/stage_a4_probes.json.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import inspect
+import json
+from pathlib import Path
+import random
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.utils.data import ConcatDataset, DataLoader, Subset
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from synaploop.diagnostics import (  # noqa: E402
+    _call_model_forward,
+    _extract_step_series,
+    _unpack_batch,
+    evaluate_counterfactuals,
+)
+from synaploop.manifest import get_git_sha  # noqa: E402
+from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # noqa: E402
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _call_with_supported_kwargs(fn: Any, *pos_args: Any, **candidate_kwargs: Any) -> Any:
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw:
+        return fn(*pos_args, **candidate_kwargs)
+    filtered = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return fn(*pos_args, **filtered)
+
+
+def _load_task_datasets(task: str, data_dir: Path, seed: int = 42) -> Tuple[Any, Any, Dict[str, Any]]:
+    task = task.lower()
+    if task == "sudoku":
+        from synaploop.tasks.sudoku import SudokuDataset, prepare_sudoku_dataset
+
+        paths = prepare_sudoku_dataset(cache_dir=data_dir / "sudoku", seed=seed)
+        return SudokuDataset(paths["train"]), SudokuDataset(paths["test"]), {
+            "vocab_size": 10,
+            "num_classes": 10,
+            "seq_len": 81,
+            "task_type": "token",
+        }
+
+    if task == "sat3":
+        from synaploop.tasks.sat3 import Sat3Dataset, prepare_sat3_dataset, sat3_vocab_size
+
+        paths = prepare_sat3_dataset(cache_dir=data_dir / "sat3", seed=seed)
+        raw = np.load(paths["train"])
+        n_vars = int(raw["n_vars"][0]) if "n_vars" in raw else 20
+        seq_len = int(raw["input_ids"].shape[1])
+        return Sat3Dataset(paths["train"]), Sat3Dataset(paths["test"]), {
+            "vocab_size": sat3_vocab_size(n_vars),
+            "num_classes": 2,
+            "seq_len": seq_len,
+            "task_type": "cls",
+        }
+
+    if task == "s5":
+        from synaploop.tasks.group_s5 import S5Dataset, prepare_s5_dataset
+
+        paths = prepare_s5_dataset(cache_dir=data_dir / "s5", seed=seed)
+        tr = S5Dataset(paths["train"])
+        test_parts = [S5Dataset(paths[k]) for k in sorted(paths) if k.startswith("test_")]
+        te: Any = ConcatDataset(test_parts) if len(test_parts) > 1 else test_parts[0]
+        return tr, te, {
+            "vocab_size": 128,
+            "num_classes": 120,
+            "seq_len": int(tr.input_ids.shape[1]),
+            "task_type": "token",
+        }
+
+    raise ValueError(f"Unsupported probe task: {task}")
+
+
+def _quick_train_probe_model(
+    model: torch.nn.Module,
+    train_ds: Any,
+    task_type: str,
+    steps: int,
+    batch_size: int,
+    device: torch.device,
+    seed: int = 42,
+) -> None:
+    """Train a lightweight diagnostic probe model if no saved checkpoint exists."""
+    random.seed(seed)
+    torch.manual_seed(seed)
+    loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
+    it = iter(loader)
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+    model.train()
+    amp_enabled = device.type == "cuda"
+    rng = random.Random(seed + 13)
+    for _step in range(steps):
+        try:
+            batch = next(it)
+        except StopIteration:
+            it = iter(loader)
+            batch = next(it)
+        x, y, _ = _unpack_batch(batch)
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True)
+        k_train = rng.randint(4, 12)
+        opt.zero_grad(set_to_none=True)
+        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+            logits, _ = _call_model_forward(model, x, k_train)
+            if task_type == "token" or (logits.ndim == 3 and y.ndim == 2):
+                loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), y.reshape(-1), ignore_index=-100)
+            else:
+                lg = logits[:, -1, :] if logits.ndim == 3 else logits
+                loss = F.cross_entropy(lg, y)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+
+
+@torch.no_grad()
+def _probe_taboo_by_bucket(
+    model: torch.nn.Module,
+    test_ds: Any,
+    task: str,
+    K: int,
+    device: torch.device,
+    max_per_bucket: int = 256,
+    batch_size: int = 64,
+) -> Dict[str, Any]:
+    """Measure per-step taboo trigger rate stratified by Sudoku DLX backtracks or 3-SAT alpha."""
+    buckets: Dict[str, List[int]] = defaultdict(list)
+    for idx in range(len(test_ds)):
+        item = test_ds[idx]
+        _, _, meta = _unpack_batch(item)
+        bname: Optional[str] = None
+        if task == "sudoku":
+            for key in ("backtracks", "dlx_backtracks", "backtrack_depth"):
+                if key in meta:
+                    v = int(meta[key].item() if isinstance(meta[key], torch.Tensor) else meta[key])
+                    bname = "backtrack_0" if v == 0 else ("backtrack_1_4" if v <= 4 else "backtrack_ge5")
+                    break
+        elif task == "sat3":
+            for key in ("alpha", "clause_ratio"):
+                if key in meta:
+                    a = float(meta[key].item() if isinstance(meta[key], torch.Tensor) else meta[key])
+                    bname = "alpha_low" if a < 3.5 else ("alpha_critical" if 4.1 <= a <= 4.4 else "alpha_other")
+                    break
+        if bname is not None and len(buckets[bname]) < max_per_bucket:
+            buckets[bname].append(idx)
+
+    results: Dict[str, Any] = {}
+    amp_enabled = device.type == "cuda"
+    model.eval()
+    for bname, indices in sorted(buckets.items()):
+        if len(indices) < 2:
+            continue
+        sub_loader = DataLoader(Subset(test_ds, indices), batch_size=batch_size, shuffle=False)
+        series_list: List[List[float]] = []
+        for batch in sub_loader:
+            x, _, _ = _unpack_batch(batch)
+            x = x.to(device, non_blocking=True)
+            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                _, aux = _call_model_forward(model, x, K, record_trajectory=True)
+            taboo = _extract_step_series(
+                aux,
+                ("taboo_trigger_rate_by_step", "taboo_rates", "taboo_trigger_rates", "s_mean_by_step"),
+            )
+            if taboo:
+                series_list.append(taboo)
+        if series_list:
+            mean_curve = np.mean(np.asarray(series_list, dtype=np.float64), axis=0)
+            results[bname] = {
+                "count": len(indices),
+                "mean_taboo_rate": round(float(mean_curve.mean()), 6),
+                "taboo_rate_by_step": [round(float(v), 6) for v in mean_curve.tolist()],
+            }
+    return results
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="SYNAPLOOP Stage A4 mechanistic probing runner.")
+    p.add_argument("--checkpoints", default="", help="Comma-separated .pt checkpoints (if empty, auto-discovers checkpoints/).")
+    p.add_argument("--ckpt-dir", default="checkpoints")
+    p.add_argument("--data-dir", default="data_cache")
+    p.add_argument("--results-dir", default="results")
+    p.add_argument("--fallback-task", default="sudoku", choices=["sudoku", "sat3", "s5"])
+    p.add_argument("--fallback-arms", default="synaploop,synaploop_delta_only,synaploop_additive")
+    p.add_argument("--quick-train-steps", type=int, default=200, help="Steps for diagnostic probe if no ckpt found.")
+    p.add_argument("--probe-k", type=int, default=64)
+    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--max-batches", type=int, default=16)
+    p.add_argument("--seed", type=int, default=42)
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    t0 = time.monotonic()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    data_dir = Path(args.data_dir)
+    if not data_dir.is_absolute():
+        data_dir = REPO_ROOT / data_dir
+    results_dir = Path(args.results_dir)
+    if not results_dir.is_absolute():
+        results_dir = REPO_ROOT / results_dir
+    ckpt_dir = Path(args.ckpt_dir)
+    if not ckpt_dir.is_absolute():
+        ckpt_dir = REPO_ROOT / ckpt_dir
+
+    ckpt_paths: List[Path] = []
+    if args.checkpoints:
+        for raw in args.checkpoints.split(","):
+            if raw.strip():
+                p = Path(raw.strip())
+                ckpt_paths.append(p if p.is_absolute() else REPO_ROOT / p)
+    elif ckpt_dir.is_dir():
+        ckpt_paths = sorted(p for p in ckpt_dir.glob("*.pt") if not p.name.startswith("ouro_"))
+
+    dataset_cache: Dict[str, Tuple[Any, Any, Dict[str, Any]]] = {}
+    probes_out: List[Dict[str, Any]] = []
+
+    def _get_ds(task: str) -> Tuple[Any, Any, Dict[str, Any]]:
+        if task not in dataset_cache:
+            dataset_cache[task] = _load_task_datasets(task, data_dir, seed=args.seed)
+        return dataset_cache[task]
+
+    if ckpt_paths:
+        for ckpt_path in ckpt_paths:
+            if not ckpt_path.is_file():
+                continue
+            print(f"[stage_a4] Probing checkpoint: {ckpt_path.name}", flush=True)
+            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            task = str(ckpt.get("task", args.fallback_task))
+            arm = str(ckpt.get("arm", "synaploop"))
+            seed = int(ckpt.get("seed", args.seed))
+            _, test_ds, spec = _get_ds(task)
+            cfg = make_iso_param_config(
+                arm=arm,
+                vocab_size=spec["vocab_size"],
+                num_classes=spec["num_classes"],
+                seq_len=spec["seq_len"],
+                task_type=spec["task_type"],
+            )
+            model = Track1LoopedTransformer(cfg).to(device)
+            model.load_state_dict(ckpt["model_state_dict"])
+
+            loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False)
+            cf = evaluate_counterfactuals(model, loader, K=args.probe_k, device=device, max_batches=args.max_batches)
+            taboo_by_bucket = _probe_taboo_by_bucket(model, test_ds, task, K=args.probe_k, device=device, batch_size=args.batch_size)
+            probes_out.append(
+                {
+                    "source": "checkpoint",
+                    "checkpoint_name": ckpt_path.name,
+                    "task": task,
+                    "arm": arm,
+                    "seed": seed,
+                    "probe_k": args.probe_k,
+                    **cf,
+                    "taboo_by_bucket": taboo_by_bucket,
+                }
+            )
+            del model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+    else:
+        print(
+            f"[stage_a4] No saved Track 1 checkpoints found; running quick {args.quick_train_steps}-step "
+            f"diagnostic probes on {args.fallback_task}.",
+            flush=True,
+        )
+        train_ds, test_ds, spec = _get_ds(args.fallback_task)
+        loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False)
+        for arm in [a.strip() for a in args.fallback_arms.split(",") if a.strip()]:
+            cfg = make_iso_param_config(
+                arm=arm,
+                vocab_size=spec["vocab_size"],
+                num_classes=spec["num_classes"],
+                seq_len=spec["seq_len"],
+                task_type=spec["task_type"],
+            )
+            model = Track1LoopedTransformer(cfg).to(device)
+            _quick_train_probe_model(
+                model,
+                train_ds,
+                spec["task_type"],
+                steps=args.quick_train_steps,
+                batch_size=args.batch_size,
+                device=device,
+                seed=args.seed,
+            )
+            cf = evaluate_counterfactuals(model, loader, K=args.probe_k, device=device, max_batches=args.max_batches)
+            taboo_by_bucket = _probe_taboo_by_bucket(
+                model, test_ds, args.fallback_task, K=args.probe_k, device=device, batch_size=args.batch_size
+            )
+            probes_out.append(
+                {
+                    "source": f"quick_probe_{args.quick_train_steps}steps",
+                    "task": args.fallback_task,
+                    "arm": arm,
+                    "seed": args.seed,
+                    "probe_k": args.probe_k,
+                    **cf,
+                    "taboo_by_bucket": taboo_by_bucket,
+                }
+            )
+            del model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+    out_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp_utc": _utc_now(),
+        "git_sha": get_git_sha(REPO_ROOT),
+        "wall_seconds": round(time.monotonic() - t0, 2),
+        "probe_count": len(probes_out),
+        "probes": probes_out,
+    }
+    out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"[stage_a4] Wrote {len(probes_out)} probe records -> {out_path}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

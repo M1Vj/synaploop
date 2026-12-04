@@ -1,0 +1,369 @@
+#!/Users/vjmabansag/.local/share/uv/tools/google-colab-cli/bin/python
+"""Local-side resumable Colab GPU lease orchestrator for SYNAPLOOP.
+
+Loads the external lease broker dynamically via --lease-broker or COLAB_LEASE_BROKER
+(defaulting to ~/.codex/task-context/colab-research-20261204/colab_lease.py).
+Contains ZERO hardcoded account names, emails, or credentials.
+
+Enforces:
+- Hard per-lease timeout cap <= 2700s (45 minutes)
+- Cumulative CU hard cap (default 340.0 CU) checked from results/cu_budget_ledger.jsonl
+- Guaranteed sync_down of remote results/ (and optional data_cache/ / checkpoints/)
+  inside a finally block before VM teardown
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BROKER_REL = ".codex/task-context/colab-research-20261204/colab_lease.py"
+MAX_LEASE_TIMEOUT_SEC = 2700.0
+DEFAULT_CU_HARD_CAP = 340.0
+
+# Verified Colab hourly CU burn rates (fallback if balance delta unavailable)
+GPU_CU_PER_HOUR: Dict[str, float] = {
+    "H100": 18.0,
+    "A100": 7.2,
+    "L4": 1.71,
+    "T4": 1.17,
+}
+
+STAGE_TO_SCRIPT: Dict[str, str] = {
+    "a0": "scripts/stage_a0_prep.py",
+    "a1": "scripts/run_track1.py",
+    "a2a": "scripts/run_track1.py",
+    "a2b": "scripts/run_track1.py",
+    "a2c": "scripts/run_track1.py",
+    "a3": "scripts/run_track2_ouro.py",
+    "a4": "scripts/run_stage_a4_probes.py",
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _resolve_broker_path(cli_broker: Optional[str]) -> Path:
+    raw = cli_broker or os.environ.get("COLAB_LEASE_BROKER")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / DEFAULT_BROKER_REL).resolve()
+
+
+def _load_lease_broker(broker_path: Path):
+    if not broker_path.is_file():
+        raise FileNotFoundError(
+            f"Colab lease broker not found at {broker_path}. "
+            "Set COLAB_LEASE_BROKER or pass --lease-broker."
+        )
+    spec = importlib.util.spec_from_file_location("synaploop_colab_lease_broker", str(broker_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load lease broker module from {broker_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, "leased_colab_session"):
+        raise AttributeError(f"Lease broker {broker_path} does not expose leased_colab_session")
+    return mod
+
+
+def _read_cumulative_cu(ledger_path: Path) -> float:
+    if not ledger_path.is_file():
+        return 0.0
+    total = 0.0
+    for line in ledger_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        delta = row.get("cu_delta")
+        if delta is not None and isinstance(delta, (int, float)) and delta >= 0:
+            total += float(delta)
+        else:
+            est = row.get("estimated_cu")
+            if est is not None and isinstance(est, (int, float)) and est >= 0:
+                total += float(est)
+    return round(total, 4)
+
+
+def _append_sanitized_ledger(ledger_path: Path, entry: Dict[str, Any]) -> None:
+    """Append sanitized lease telemetry (strictly zero emails/tokens/endpoints)."""
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    allowed_keys = {
+        "timestamp_utc",
+        "started_at_utc",
+        "ended_at_utc",
+        "stage",
+        "gpu",
+        "remote_script",
+        "remote_args",
+        "wall_seconds",
+        "cu_before",
+        "cu_after",
+        "cu_delta",
+        "estimated_cu",
+        "cumulative_cu_after",
+        "exec_ok",
+        "exit_code",
+        "error",
+    }
+    clean = {k: v for k, v in entry.items() if k in allowed_keys}
+    with open(ledger_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(clean, sort_keys=True) + "\n")
+        f.flush()
+
+
+def _estimate_cu(gpu: str, wall_seconds: float) -> float:
+    rate = GPU_CU_PER_HOUR.get(gpu.upper(), 18.0)
+    return round(rate * (max(0.0, wall_seconds) / 3600.0), 4)
+
+
+def _build_remote_runner_code(
+    remote_root: str,
+    remote_script_rel: str,
+    remote_args: List[str],
+    extra_env: Dict[str, str],
+) -> str:
+    """Build a small Python snippet executed in the Colab kernel that invokes the target script."""
+    script_abs = f"{remote_root.rstrip('/')}/{remote_script_rel.lstrip('/')}"
+    cmd = ["python3", "-u", script_abs, *remote_args]
+    return f"""
+import os, subprocess, sys, json
+os.chdir({remote_root!r})
+env = os.environ.copy()
+src_path = os.path.join({remote_root!r}, "src")
+env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+env["PYTHONUNBUFFERED"] = "1"
+for _k, _v in {extra_env!r}.items():
+    env[_k] = _v
+proc = subprocess.Popen(
+    {cmd!r},
+    cwd={remote_root!r},
+    env=env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
+)
+assert proc.stdout is not None
+for _line in proc.stdout:
+    sys.stdout.write(_line)
+    sys.stdout.flush()
+rc = proc.wait()
+__colab_emit_json__({{"returncode": int(rc), "cmd": {cmd!r}}})
+if rc != 0:
+    raise SystemExit(rc)
+""".lstrip()
+
+
+def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
+    """Sync source code, scripts, tests, and pyproject.toml up to remote_root."""
+    for sub in ("src", "scripts", "tests"):
+        local_sub = repo_root / sub
+        if local_sub.is_dir():
+            sess.sync_dir(str(local_sub), f"{remote_root}/{sub}", direction="up")
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.is_file():
+        sess.upload_file(str(pyproject), f"{remote_root}/pyproject.toml")
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Resumable Colab GPU lease driver for SYNAPLOOP.")
+    p.add_argument(
+        "--stage",
+        required=True,
+        choices=["a0", "a1", "a2a", "a2b", "a2c", "a3", "a4", "custom"],
+        help="Execution stage determining default remote entrypoint.",
+    )
+    p.add_argument("--gpu", default="H100", choices=["L4", "A100", "H100", "T4"])
+    p.add_argument("--high-mem", action="store_true", help="Request high-RAM VM shape if supported.")
+    p.add_argument("--remote-script", default=None, help="Relative script path (required for --stage custom).")
+    p.add_argument("--remote-args", default="", help="Shell-quoted CLI args forwarded to remote script.")
+    p.add_argument("--remote-dir", default="/content/synaploop", help="Remote workspace root.")
+    p.add_argument("--timeout", type=float, default=2600.0, help="Lease execution timeout (strictly <= 2700s).")
+    p.add_argument("--cu-hard-cap", type=float, default=DEFAULT_CU_HARD_CAP, help="Cumulative CU stop threshold.")
+    p.add_argument("--lease-broker", default=None, help="Path to external colab_lease.py broker.")
+    p.add_argument("--session-name", default=None, help="Optional session label.")
+    p.add_argument("--sync-data-up", action="store_true", help="Sync local data_cache/ up before running.")
+    p.add_argument("--sync-data-down", action="store_true", help="Sync remote data_cache/ down in finally.")
+    p.add_argument("--sync-results-up", action="store_true", help="Sync local results/ up for --skip-existing resume.")
+    p.add_argument("--sync-ckpt-up", action="store_true", help="Sync local checkpoints/ up before running.")
+    p.add_argument("--sync-ckpt-down", action="store_true", help="Sync remote checkpoints/ down in finally.")
+    p.add_argument("--dry-run", action="store_true", help="Validate config, broker path, and CU budget without leasing.")
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+
+    if args.timeout <= 0 or args.timeout > MAX_LEASE_TIMEOUT_SEC:
+        raise ValueError(
+            f"--timeout must be in (0, {MAX_LEASE_TIMEOUT_SEC}] (45-min max per lease), got {args.timeout}"
+        )
+
+    if args.stage == "custom":
+        if not args.remote_script:
+            raise ValueError("--remote-script is required when --stage custom")
+        remote_script_rel = args.remote_script
+    else:
+        remote_script_rel = args.remote_script or STAGE_TO_SCRIPT[args.stage]
+
+    local_script = (REPO_ROOT / remote_script_rel).resolve()
+    if not local_script.is_file():
+        raise FileNotFoundError(f"Remote entrypoint script not found locally: {local_script}")
+
+    results_dir = REPO_ROOT / "results"
+    ledger_path = results_dir / "cu_budget_ledger.jsonl"
+    cu_spent = _read_cumulative_cu(ledger_path)
+    projected_max_cu = _estimate_cu(args.gpu, args.timeout)
+
+    if cu_spent >= args.cu_hard_cap:
+        sys.stderr.write(
+            f"[synaploop-orchestrator] ABORT: cumulative CU spent ({cu_spent:.2f}) >= hard cap ({args.cu_hard_cap:.2f}).\n"
+        )
+        return 3
+
+    broker_path = _resolve_broker_path(args.lease_broker)
+    remote_args_list = shlex.split(args.remote_args) if args.remote_args else []
+
+    if args.dry_run:
+        summary = {
+            "dry_run": True,
+            "stage": args.stage,
+            "gpu": args.gpu,
+            "remote_script": remote_script_rel,
+            "remote_args": remote_args_list,
+            "timeout_sec": args.timeout,
+            "cu_spent_so_far": cu_spent,
+            "cu_hard_cap": args.cu_hard_cap,
+            "projected_max_lease_cu": projected_max_cu,
+            "broker_exists": broker_path.is_file(),
+        }
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    broker = _load_lease_broker(broker_path)
+
+    started_at = _utc_now()
+    t0 = time.monotonic()
+    cu_before: Optional[float] = None
+    cu_after: Optional[float] = None
+    exec_ok = False
+    exit_code: Optional[int] = None
+    error_msg: Optional[str] = None
+    remote_root = args.remote_dir.rstrip("/")
+
+    sys.stdout.write(
+        f"[synaploop-orchestrator] Launching stage={args.stage} gpu={args.gpu} "
+        f"timeout={args.timeout:.0f}s cu_spent={cu_spent:.2f}/{args.cu_hard_cap:.2f}\n"
+    )
+    sys.stdout.flush()
+
+    try:
+        with broker.leased_colab_session(
+            project=f"synaploop-{args.stage}",
+            gpu=args.gpu,
+            high_mem=args.high_mem,
+            session_name=args.session_name,
+        ) as (client, sess, meta):
+            cu_before = meta.get("cu_before")
+            try:
+                _sync_code_up(sess, REPO_ROOT, remote_root)
+                if args.sync_results_up and results_dir.is_dir():
+                    sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="up")
+                if args.sync_data_up and (REPO_ROOT / "data_cache").is_dir():
+                    sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="up")
+                if args.sync_ckpt_up and (REPO_ROOT / "checkpoints").is_dir():
+                    sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="up")
+
+                code = _build_remote_runner_code(
+                    remote_root=remote_root,
+                    remote_script_rel=remote_script_rel,
+                    remote_args=remote_args_list,
+                    extra_env={"SYNAPLOOP_STAGE": args.stage},
+                )
+                res = sess.stream_exec(
+                    code,
+                    timeout=args.timeout,
+                    on_stdout=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
+                    on_stderr=lambda s: (sys.stderr.write(s), sys.stderr.flush()),
+                )
+                exec_ok = bool(res.ok)
+                emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
+                exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
+            finally:
+                # ALWAYS pull results (and requested caches/ckpts) down before VM teardown
+                try:
+                    results_dir.mkdir(parents=True, exist_ok=True)
+                    sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="down")
+                except Exception as sync_exc:
+                    sys.stderr.write(f"[synaploop-orchestrator] Warning: results sync_down failed: {sync_exc}\n")
+                if args.sync_data_down:
+                    try:
+                        (REPO_ROOT / "data_cache").mkdir(parents=True, exist_ok=True)
+                        sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="down")
+                    except Exception as sync_exc:
+                        sys.stderr.write(f"[synaploop-orchestrator] Warning: data_cache sync_down failed: {sync_exc}\n")
+                if args.sync_ckpt_down:
+                    try:
+                        (REPO_ROOT / "checkpoints").mkdir(parents=True, exist_ok=True)
+                        sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="down")
+                    except Exception as sync_exc:
+                        sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints sync_down failed: {sync_exc}\n")
+                try:
+                    snap1 = client.get_ccu_info(include_assignments=False)
+                    cu_after = snap1.current_balance
+                except Exception:
+                    cu_after = None
+    except BaseException as exc:
+        error_msg = f"{type(exc).__name__}: {exc}"
+        exit_code = exit_code if exit_code not in (None, 0) else 1
+        raise
+    finally:
+        wall_sec = round(time.monotonic() - t0, 2)
+        est_cu = _estimate_cu(args.gpu, wall_sec)
+        cu_delta = (
+            round(float(cu_before) - float(cu_after), 4)
+            if (cu_before is not None and cu_after is not None)
+            else None
+        )
+        effective_delta = cu_delta if (cu_delta is not None and cu_delta >= 0) else est_cu
+        _append_sanitized_ledger(
+            ledger_path,
+            {
+                "timestamp_utc": _utc_now(),
+                "started_at_utc": started_at,
+                "ended_at_utc": _utc_now(),
+                "stage": args.stage,
+                "gpu": args.gpu,
+                "remote_script": remote_script_rel,
+                "remote_args": remote_args_list,
+                "wall_seconds": wall_sec,
+                "cu_before": cu_before,
+                "cu_after": cu_after,
+                "cu_delta": cu_delta,
+                "estimated_cu": est_cu,
+                "cumulative_cu_after": round(cu_spent + effective_delta, 4),
+                "exec_ok": exec_ok,
+                "exit_code": exit_code,
+                "error": error_msg,
+            },
+        )
+
+    return 0 if (exec_ok and (exit_code == 0 or exit_code is None)) else (exit_code or 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
