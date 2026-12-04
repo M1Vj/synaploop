@@ -641,10 +641,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             if stopped_early_budget:
                 return 0
 
+            # Free training-only optimizer/compiled state before multi-K eval (prevents InfiLoop OOM on 16GB T4)
+            del optimizer, scheduler, train_model, train_loader, train_iter
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
             # Multi-K evaluation on eager model (cleanest & supports counterfactual hooks)
             by_k: Dict[str, Any] = {}
             for K_eval in eval_ks:
-                res_k = evaluate_at_k(model, eval_loader, K_eval, device, args.task, spec["task_type"])
+                cur_eval_loader = eval_loader
+                if arm == "infiloop" and device.type == "cuda" and hw["vram_gb"] < 28.0:
+                    safe_bs = min(
+                        args.eval_batch_size,
+                        max(16, int((16384 * 64) // max(1, spec["seq_len"] * K_eval))),
+                    )
+                    if safe_bs < args.eval_batch_size:
+                        cur_eval_loader = DataLoader(
+                            test_ds,
+                            batch_size=safe_bs,
+                            shuffle=False,
+                            num_workers=args.num_workers,
+                            pin_memory=True,
+                        )
+                res_k = evaluate_at_k(model, cur_eval_loader, K_eval, device, args.task, spec["task_type"])
                 by_k[str(K_eval)] = res_k
                 print(
                     f"  [eval {arm}/s{seed}] K={K_eval}: exact={res_k['exact_acc']:.4f} "
@@ -655,9 +674,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             cf_k = args.counterfactual_k if args.counterfactual_k in eval_ks else max(
                 [k for k in eval_ks if k <= args.counterfactual_k] or eval_ks
             )
+            cf_loader = eval_loader
+            if arm == "infiloop" and device.type == "cuda" and hw["vram_gb"] < 28.0:
+                safe_cf_bs = min(
+                    args.eval_batch_size,
+                    max(16, int((16384 * 64) // max(1, spec["seq_len"] * cf_k))),
+                )
+                if safe_cf_bs < args.eval_batch_size:
+                    cf_loader = DataLoader(
+                        test_ds,
+                        batch_size=safe_cf_bs,
+                        shuffle=False,
+                        num_workers=args.num_workers,
+                        pin_memory=True,
+                    )
             counterfactuals = evaluate_counterfactuals(
                 model=model,
-                dataloader=eval_loader,
+                dataloader=cf_loader,
                 K=cf_k,
                 device=device,
                 max_batches=args.counterfactual_batches,

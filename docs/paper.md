@@ -1,0 +1,457 @@
+# SYNAPLOOP: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking
+
+**Vj Mabansag**  
+Repository & Reproducible Artifacts: [github.com/M1Vj/synaploop](https://github.com/M1Vj/synaploop)  
+Pre-Registered Protocol: [PREREGISTRATION.md](../PREREGISTRATION.md) · License: Apache-2.0
+
+---
+
+## Abstract
+
+Recurrent-depth and looped transformers—including Huginn, Ouro, DeepLoop, OperLoop, and RLD—scale test-time compute by iterating a weight-tied transformer core over latent representations for $K$ steps. Despite strong progress in stability and halting, every existing looped transformer remains a **time-homogeneous autonomous dynamical system** whose synaptic weight matrices $\Theta_{\text{slow}}$ are strictly frozen across iterations $k = 0, \dots, K-1$. We identify two resulting bottlenecks under out-of-distribution test-time depth extrapolation ($K_{\text{test}} \gg K_{\text{train}}$): (i) **Tape–Program Entanglement**, where the hidden state $H^{(k)}$ must simultaneously carry working problem data and encode the active algorithmic phase, and (ii) **Synaptic Amnesia**, where a contractive autonomous map has no synaptic mechanism to mark locally consistent dead-end attractors as *taboo* and explore an orthogonal branch in $O(1)$ depth memory.
+
+We introduce **SYNAPLOOP**, which equips any looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^*$ ($W_f^{(0)} = \mathbf{0}$, reset per problem) evolving along the **recurrent depth axis $k$** under a **non-commutative Delta-Rule consolidation law** paired with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. We prove three formal guarantees: (1) exact token-indexed duality between sequence-pooled additive Hebbian fast weights and unnormalized linear depth-attention, alongside a strict 2-step non-commutativity and static-weight impossibility separation for the Delta-Rule (**Proposition 1**); (2) exact single-cluster monotone convergence to a strictly negative repulsive equilibrium ($a^* < 0$, zero cold-start singularity, zero sign-flip oscillation) and strict descent on a convex pooled repulsive energy without key-orthogonality assumptions (**Lemma 1**); and (3) sharp global BIBO stability on $\mathbb{R}^{d_f}$—including on $\ker(C) \cap \ker(T)$—plus a strict quartic ($p=4$) recurrent Frobenius-ball invariant $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ for all $K_{\text{test}} \to \infty$ (**Theorem 1**). For autoregressive looped language models, we derive a strictly causal-prefix cumulative-mean formulation (`SynapLoopCacheState`) with bit-exact future-token isolation, left-padded batch invariance, chunked prefill, exact prefill/decode parity, and direct late-step supervision bypassing `early_exit_gate` gradient starvation.
+
+All 34 mathematical, causal, iso-parameter ($\pm 0.08\%$), iso-FLOP ($\pm 2.8\%$), and oracle unit tests pass on CPU. Under our pre-registered evaluation suite across three Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\alpha_c = 4.26$, and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen `ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching RLD on GSM8K and MATH-500), empirical GPU measurements yield `[PENDING_GPU_RESULTS]` exact-match gain at $K_{\text{test}} = 4 \times K_{\text{train}}$ over iso-parameter autonomous and exogenous-clock baselines, `[PENDING_GPU_RESULTS]` gain from Anti-Hebbian Taboo backtracking on high-backtrack traps, and `[PENDING_GPU_RESULTS]` accuracy on `Ouro-1.4B` at $K \in \{12, 16\}$.
+
+---
+
+## 1. Introduction
+
+Scaling test-time computation in latent space by iterating a shared transformer block for $K$ recurrent depth steps has emerged as a parameter-efficient alternative to long chain-of-thought token generation [1–4, 9–14]. When trained with randomized loop counts $K_{\text{train}}$ and evaluated at $K_{\text{test}} \gg K_{\text{train}}$, recurrent-depth transformers promise to trade additional inference compute for deeper symbolic search and multi-step deduction. In practice, however, performance frequently plateaus or catastrophically collapses beyond $K_{\text{train}}$—for instance, `ByteDance/Ouro-1.4B` drops from `54.8%` to `3.6%` on GSM8K when unrolled from $K=8$ to $K=16$ [14].
+
+Existing remedies stabilize trajectories by enforcing contraction toward fixed points [7], tuning residual scaling [9], adding explicit loop-index conditioning, storing $O(KLd)$ past depth activations for softmax depth-attention [13], or attaching a static-weight recurrent depth modulator [14]. Yet across all of these methods, the core iteration remains an **autonomous time-homogeneous dynamical system**:
+$$H^{(k+1)} = \mathrm{Update}\!\Big(H^{(k)},\; \mathcal{F}\big(H^{(k)};\, \Theta_{\text{slow}}\big)\Big), \qquad k = 0, \dots, K-1,$$
+where every synaptic weight matrix in $\Theta_{\text{slow}}$ is 100% static across $k$.
+
+We argue that static depth-axis weights impose two fundamental computational bottlenecks on combinatorial and multi-phase reasoning:
+
+1. **Tape–Program Entanglement.** Because $\mathcal{F}(\cdot; \Theta_{\text{slow}})$ cannot reconfigure its linear operators between iterations, the hidden activation tensor $H^{(k)} \in \mathbb{R}^{L \times d}$ must simultaneously hold the mutable problem state (*the tape*, e.g., candidate digits or truth assignments) and encode which algorithmic subroutine is currently active (*the program counter*, e.g., constraint propagation, speculative branching, contradiction checking, or rollback).
+2. **Synaptic Amnesia and Attractor Trapping.** When iterative search enters a locally consistent but globally invalid dead-end basin—such as a wrong speculative guess in Sudoku-Extreme or an unsatisfiable partial assignment near the Random 3-SAT phase transition $\alpha_c = 4.26$—a contractive autonomous map lacks a synaptic trace recording which state-to-update transition already failed. Without a mechanism to erase the failed association and repel the trajectory away from the stagnant basin in $O(1)$ depth memory, extra test-time steps merely deepen the trap or drift into overthinking collapse.
+
+**SYNAPLOOP** addresses both bottlenecks by lifting fast-weight programming from the *sequence axis* $t$ [15–20] onto the **recurrent reasoning depth axis $k$**, while introducing a mathematically grounded **Anti-Hebbian Taboo** law triggered specifically by **high-uncertainty stagnation**.
+
+### Contributions
+
+1. **Non-Commutative Depth-Axis Fast Weights with $V \otimes K^*$ Anti-Hebbian Taboo.** We formulate `UnifiedSynapLoopPlasticity`, an ephemeral per-problem fast-weight operator $W_{f,g}^{(k)} \in V \otimes K^*$ ($W_{f,g}^{(0)} = \mathbf{0}$) updated in $O(1)$ depth memory via a transpose-consistent Column-Vector/Left-Action Delta-Rule combined with radial $L_2$-ball innovation squashing, $V$-space basin-anchor taboo repulsion, and a quartic ($p=4$) smooth Frobenius clamp in `fp32` master precision.
+2. **Exact Theoretical Guarantees (Proposition 1, Lemma 1, Theorem 1).** We prove (a) the exact token-indexed duality of sequence-pooled additive fast weights vs. strict 2-step non-commutativity and static-weight impossibility of the Delta-Rule, (b) non-oscillatory monotone convergence and convex energy descent of $V \otimes K^*$ Anti-Hebbian Taboo repulsion from cold start without orthogonality assumptions, and (c) sharp global BIBO stability on the entire space—including $\ker(C) \cap \ker(T)$—ensuring $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ and uniformly bounded residual outputs as $K_{\text{test}} \to \infty$.
+3. **Strictly Causal Autoregressive Retrofitting (`SynapLoopCacheState`).** We extend depth-axis plasticity to causal language models (`ByteDance/Ouro-1.4B`) using masked causal-prefix cumulative-mean operators gated by `attention_mask` (`seen_valid_tokens: (B,)`), chunked prefill (`chunk_len = 64`), exact `seq_len = 1` incremental decoding parity, monotone continuation uncertainty $u_t^{(k)} = 1 - \sigma(\mathrm{early\_exit\_gate}(\tilde{h}_t^{(k+1)}))$, and direct late-step supervision that eliminates `early_exit_gate` gradient starvation.
+4. **Pre-Registered, Confounder-Controlled Evaluation Protocol.** Prior to any GPU run, we lock exact iso-parameter ($\pm 0.5\%$) and iso-FLOP ($\pm 3.0\%$) baselines—including `OperLoop`, `IsoMem-FlatLoop`, `Loop-FiLM`, `InfiLoop`, `RLD`, `SynapLoop-Additive`, `SynapLoop-DeltaOnly`, and `SynapLoop-RandomKick`—paired with six falsifiable kill criteria (Early Stage A1 Gate and KC-1 through KC-5) and deterministic JSON-to-figure reporting with 10,000-resample paired bootstrap 95% CIs.
+
+### Explicit Non-Claims
+
+To maintain a strict novelty boundary, we explicitly do **not** claim: (i) to invent sequence-axis test-time training, linear transformers, or Delta-Rule sequence memory [15–19]; (ii) to surpass 70B+ frontier chain-of-thought models or claim state-of-the-art on high-variance few-shot suites such as ARC-AGI; or (iii) biological fidelity beyond formal mathematical analogy to Hebbian consolidation and anti-Hebbian synaptic depression.
+
+---
+
+## 2. Related Work
+
+### 2.1 Recurrent-Depth and Looped Transformers
+
+Weight-tied recurrent-depth architectures scale latent computation without growing parameter count. **Huginn** [1] demonstrated that a 3.5B recurrent-depth language model can iterate a shared 4-layer core dynamically at test time, while **Ouro** [2] pre-trained 1.4B and 2.6B Looped Language Models (LoopLMs) with an entropy-regularized `early_exit_gate` over 24 shared layers. On algorithmic puzzles, **HRM** [3] introduced dual-clock hierarchical recurrence on Sudoku-Extreme and mazes, and **TRM** [4] showed that a tiny recursive network outperforms HRM with static shared weights. **Continuous Thought Machines (CTM)** [5] maintain neuron-level temporal synchronization histories across internal ticks, but do not maintain or update 2D matrix-valued fast-weight operators via Delta-Rule overwriting or $V$-space taboo repulsion. **RLT** [11] pairs a parallel encoder with a recurrent decoder for state tracking while keeping recurrent weights fixed.
+
+### 2.2 Stability, Depth Extrapolation, and Loop-Axis Modulation
+
+Theoretical analyses show that recurrent self-attention Jacobians are strongly non-normal and non-conservative [6]—ruling out naive energy-conserving Hamiltonian/symplectic lifts—while LayerNorm induces implicit spectral gain control [8]. To stabilize large loop counts $K$, **FPRM** [7] enforces contractive fixed-point dynamics, **ImR** [12] studies ergodic invariant measures of static-weight recurrent maps, and **DeepLoop** [9] derives residual scaling laws ($p = 1/2$) that stabilize deep weight-tied iteration. None of these mutate the synaptic operator across $k$.
+
+Three recent works form our closest conceptual and architectural foils:
+- **OperLoop** [10] interprets the **1D activation vector $h^{(k)}$** as a fast state updated by weight decay, adaptive step size, and a delta objective, while keeping **all weight matrices 100% static**. We include `OperLoop` as a mandatory iso-parameter/iso-FLOP Track-1 baseline.
+- **InfiLoop** [13] introduces loop-native attention residuals: per-token softmax attention over stored past depth activations across steps $j < k$, requiring $O(K L d)$ depth-history memory. We prove in Proposition 1 how SYNAPLOOP differs algebraically (non-commutative matrix transitions in $O(1)$ depth memory vs. per-token softmax retrieval) and include `InfiLoop` directly in Track 1.
+- **RLD** [14] identifies `Ouro-1.4B`'s severe overthinking cliff at $K = 8 \to 16$ (`54.8% -> 3.6%` on GSM8K) and attaches a static-weight Recurrent Depth Modulator (`4.2M` parameters) to rectify latent drift. We match RLD's exact `4.20M` parameter budget in Track 2 as our primary open-weight comparator.
+
+### 2.3 Sequence-Axis Fast Weights and Test-Time Training
+
+Fast-weight programmers [20] and test-time training (TTT) update matrix- or MLP-valued memory along the **sequence axis $t$** to compress long contexts. **DeltaNet** [15] parallelizes the non-commutative Delta-Rule along token position $t$; **TTT** [16] treats RNN hidden states as self-supervised test-time learners; **Titans**, **MIRAS**, **ATLAS**, and **Nested Learning** [17] develop surprise-gated neural memories and nested optimization frameworks over sequence time and continual tasks; **LaCT** and **TTT-E2E** [18] scale sequence-chunk fast weights and end-to-end next-token compression for long context. Most closely related at the boundary, **uTTT** [19] shares a global sequence-chunk fast-weight pool across distinct layers of a **fixed-depth (non-looped)** transformer across chunks $t \to t+1$, without recurrent depth extrapolation ($K_{\text{test}} \gg K_{\text{train}}$) or Anti-Hebbian Taboo backtracking. SYNAPLOOP operates along the orthogonal **recurrent reasoning depth axis $k$**, resetting $W_f^{(0)} = \mathbf{0}$ per problem and combining non-commutative Delta-Rule consolidation with stagnation-triggered $V$-space taboo repulsion.
+
+---
+
+## 3. Method: SYNAPLOOP v2
+
+### 3.1 Unified Column-Vector / Left-Action Convention
+
+To prevent transpose mismatches between fast-weight writes and readouts, SYNAPLOOP enforces a single **Column-Vector / Left-Action** convention in $V \otimes K^* \cong \mathrm{Hom}(K, V)$ across every equation and tensor operation:
+
+- Batched hidden states store token vectors as rows: $H^{(k)} \in \mathbb{R}^{B \times L \times d}$, where row $(b, i)$ is $(h_{b,i}^{(k)})^\top$ with column vector $h_{b,i}^{(k)} \in \mathbb{R}^d$.
+- For $G$ parallel plasticity groups of width $d_f \ll d$, learnable projections are $P_{\text{in},g}, W_{K,g}, W_{V,g} \in \mathbb{R}^{d \times d_f}$, $P_{\text{out}} \in \mathbb{R}^{(G d_f) \times d}$, and residual gate $g_{\text{out}} \in \mathbb{R}^{d}$.
+- The ephemeral fast-weight state $W_f^{(k)}$ is maintained in **`fp32` master precision** (eliminating `bf16` norm drift and hard-clamp overshoot) and initialized to $W_f^{(0)} = \mathbf{0}$ for every input instance:
+  - **Track 1 (`mode="bidirectional"`):** $W_{f,g}^{(k)} \in \mathbb{R}^{B \times d_f \times d_f}$ with $G = 4, d_f = 64$ ($16{,}384$ scalars/instance; strictly $O(1)$ in both sequence length $L$ and depth $K$).
+  - **Track 2 (`mode="causal_prefix"`):** $W_{f,t,g}^{(k)} \in \mathbb{R}^{B \times L \times d_f \times d_f}$ with $G = 16, d_f = 32$ ($16{,}384$ scalars/token-step; `4,198,596` total trainable parameters matching `RLD`), maintained causally across autoregressive decoding via `SynapLoopCacheState`.
+
+### 3.2 Fast-Weight Readout and Saddle-Free Step-0 Identity
+
+At depth step $k$, normalized hidden states are projected into grouped query vectors $Q_g^{(k)} = \mathrm{SiLU}\!\big(\mathrm{RMSNorm}(H^{(k)}) P_{\text{in},g}\big) \in \mathbb{R}^{B \times L \times d_f}$. Casting the `fp32` master state to the backbone compute dtype (`bf16` on Ampere+ GPUs), left-action readout applies the explicit matrix transpose `(W_{f,g}^{(k)})^\top`:
+$$Y_g^{(k)} = Q_g^{(k)} \big(W_{f,g}^{(k)}\big)^\top \in \mathbb{R}^{B \times L \times d_f} \qquad \Big(\text{row } i:\; (y_{b,i,g}^{(k)})^\top = \big(W_{f,b,g}^{(k)} q_{b,i,g}^{(k)}\big)^\top\Big),$$
+$$\Delta_{\text{fast}}^{(k)}(H^{(k)}) = \Big[\bigoplus_{g=1}^G Y_g^{(k)}\Big] P_{\text{out}} \in \mathbb{R}^{B \times L \times d}.$$
+
+- **Track 1 (Bidirectional Core):**
+  $$\tilde{H}^{(k+1)} = H^{(k)} + \mathcal{F}\!\big(H^{(k)}, H^{(0)}; \Theta_{\text{slow}}\big) + \tanh(g_{\text{out}}) \odot \Delta_{\text{fast}}^{(k)}(H^{(k)}).$$
+- **Track 2 (Frozen `ByteDance/Ouro-1.4B` Core):**
+  $$\tilde{H}^{(k+1)} = \mathrm{Norm}_{\text{Ouro}}\!\big(\mathcal{F}_{\text{Ouro}}^{(k)}(H^{(k)})\big) + \tanh(g_{\text{out}}) \odot \Delta_{\text{fast}}^{(k)}(H^{(k)}),$$
+  where $Y_{b,t,g}^{(k)} = Q_{b,t,g}^{(k)} (W_{f,b,t,g}^{(k)})^\top$.
+
+**Saddle-Free Zero Initialization.** Zero-initializing both $g_{\text{out}}$ and $P_{\text{out}}$ creates a permanent zero-gradient saddle point at step 0 ($\partial \mathcal{L}/\partial g_{\text{out}} = 0$ and $\partial \mathcal{L}/\partial P_{\text{out}} = 0$). Instead, we zero-initialize **only $g_{\text{out}} = \mathbf{0}$** while keeping $P_{\text{out}}$ Kaiming/Xavier initialized. At step 0, $\tanh(g_{\text{out}}) = 0$ guarantees bit-exact behavioral identity with the frozen base model (`max_abs_diff = 0.0`), while for any $K \ge 2$, $\Delta_{\text{fast}}^{(k)} \ne 0$ provides a strictly non-zero step-0 gradient into $g_{\text{out}}$ (`test_zero_init_and_uncertainty_monotonicity`).
+
+### 3.3 Scale-Invariant Motion and Monotone Uncertainty Detection
+
+To distinguish **confident convergence** (low motion, low uncertainty $\implies$ preserve state) from **deceptive dead-end stagnation** (low motion, high uncertainty $\implies$ trigger Anti-Hebbian Taboo escape), SYNAPLOOP computes two dimensionless per-token observables at each depth step $k$:
+
+1. **Normalized State Velocity:**
+   $$\delta_{b,i}^{(k)} = \frac{\|\tilde{h}_{b,i}^{(k+1)} - h_{b,i}^{(k)}\|_2}{\|h_{b,i}^{(k)}\|_2 + \varepsilon} \in \mathbb{R}_{\ge 0}.$$
+2. **Monotone Unresolved Uncertainty $u_{b,i}^{(k)} \in [0, 1]$:**
+   - *Track 1 ($|\mathcal{V}| \le 128$):* Exact normalized predictive entropy over the output head logits:
+     $$u_{b,i}^{(k)} = \bar{\mathcal{H}}_{b,i}^{(k)} = \frac{-\sum_{v \in \mathcal{V}} P_{b,i,v}^{(k)} \log P_{b,i,v}^{(k)}}{\log |\mathcal{V}|} \in [0, 1].$$
+   - *Track 2 (`Ouro-1.4B`, $|\mathcal{V}| = 49{,}152$):* Rather than paying $O(L|\mathcal{V}|)$ per loop step—or using binary entropy $H(\lambda_k)$, which erroneously assigns $0$ uncertainty when the halt probability $\lambda_k \to 0$—we reuse `Ouro`'s native halt hazard $\lambda_{b,i}^{(k)} = \sigma(\mathrm{early\_exit\_gate}(\tilde{h}_{b,i}^{(k+1)}))$ directly as **monotone continuation uncertainty**:
+     $$u_{b,i}^{(k)} = 1 - \sigma\!\big(\mathrm{early\_exit\_gate}(\tilde{h}_{b,i}^{(k+1)})\big) \in (0, 1).$$
+     When `Ouro` is uncertain and not ready to exit ($\lambda \to 0$), $u \to 1$; when confident and ready to halt ($\lambda \to 1$), $u \to 0$, at $O(d)$ cost.
+3. **High-Uncertainty Stagnation Gate:**
+   $$s_{b,i}^{(k)} = \sigma\!\Big(\kappa_1 \big(u_{b,i}^{(k)} - \tau_u\big) - \kappa_2 \big(\delta_{b,i}^{(k)} - \tau_\delta\big)\Big) \in (0, 1),$$
+   strictly increasing in unresolved uncertainty $u$ and strictly decreasing in state motion $\delta$ (with learnable positive slopes $\kappa_1, \kappa_2 > 0$ parameterized via softplus and thresholds $\tau_u, \tau_\delta$).
+
+### 3.4 Radial $L_2$-Ball Innovation Squash & $V \otimes K^*$ Basin-Anchor Taboo
+
+All plasticity updates are computed in `fp32` from three bounded per-token vectors:
+
+1. **Exact Unit Keys:**
+   $$\hat{k}_{b,i,g}^{(k)} = \frac{h_{b,i}^{(k)} W_{K,g}}{\max\!\big(\|h_{b,i}^{(k)} W_{K,g}\|_2,\; \varepsilon\big)} \in K \qquad \big(\|\hat{k}_{b,i,g}^{(k)}\|_2 \in \{0, 1\}\big).$$
+2. **Smooth Radial $L_2$-Ball Innovation Squash ($M_v = 1.0$):**
+   $$\tilde{v}_{b,i,g}^{(k)} = \big(\tilde{h}_{b,i}^{(k+1)} - h_{b,i}^{(k)}\big) W_{V,g}, \qquad v_{b,i,g}^{(k)} = M_v \frac{\tilde{v}_{b,i,g}^{(k)}}{\sqrt{\|\tilde{v}_{b,i,g}^{(k)}\|_2^2 + M_v^2}} \in V \quad \Longrightarrow \quad \|v_{b,i,g}^{(k)}\|_2 < M_v.$$
+   Unlike `RMSNorm(Δh)`—which rescales arbitrarily tiny converged jitter $\|\tilde{v}\|_2 \approx 10^{-5}$ up to norm $\sqrt{d_f}$ and corrupts solved tokens—the radial $L_2$-ball squash satisfies $v(0) = 0$, $J_v(0) = I$, and strict uniform boundedness $\|v\|_2 < M_v$.
+3. **Unit Stagnant-Basin Anchor in $V$-Space:**
+   $$b_{b,i,g}^{(k)} = \mathrm{RMSNorm}\!\big(h_{b,i}^{(k)}\big) W_{V,g}, \qquad \hat{b}_{b,i,g}^{(k)} = \frac{b_{b,i,g}^{(k)}}{\sqrt{\|b_{b,i,g}^{(k)}\|_2^2 + \varepsilon^2}} \in V \quad \Longrightarrow \quad \|\hat{b}_{b,i,g}^{(k)}\|_2 < 1.$$
+   *Why Basin-Anchor Repulsion Instead of Normalized Readout $\widehat{W_f \hat{k}}$?* Repelling along $\widehat{W_f \hat{k}}$ fails in two ways: (a) at cold start ($W_f^{(0)} = 0$), the direction is undefined ($0/0$ or zero repulsion), and (b) once repulsion pushes $\langle W_f \hat{k}, \hat{b} \rangle < 0$, normalizing $W_f \hat{k}$ flips the sign of the repulsion vector on the very next step, causing sustained limit-cycle oscillation. Projecting the stagnant state $h_i^{(k)}$ into $V$-space via the shared value projection $W_{V,g}$ adds zero extra parameters, works cleanly from $W_f^{(0)} = 0$, and guarantees monotone non-oscillatory descent (Lemma 1).
+
+### 3.5 Bidirectional vs. Strictly Causal-Prefix Operators (`SynapLoopCacheState`)
+
+**Track 1 (`mode="bidirectional"`):** For each instance $b$ and group $g$, we form four $d_f \times d_f$ operators in $O(L d_f^2)$:
+$$C_{b,g}^{(k)} = \frac{1}{L}\sum_{i=1}^L (1-s_{b,i}^{(k)})\,\hat{k}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top, \qquad T_{b,g}^{(k)} = \frac{1}{L}\sum_{i=1}^L s_{b,i}^{(k)}\,\hat{k}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top,$$
+$$U_{b,g}^{(k)} = \frac{1}{L}\sum_{i=1}^L (1-s_{b,i}^{(k)})\,v_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top, \qquad R_{b,g}^{(k)} = \frac{1}{L}\sum_{i=1}^L s_{b,i}^{(k)}\,\hat{b}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top,$$
+with sequence-mean diagnostics $(\bar{\delta}_b^{(k)}, \bar{u}_b^{(k)}) = \frac{1}{L}\sum_{i=1}^L (\delta_{b,i}^{(k)}, u_{b,i}^{(k)})$.
+
+**Track 2 (`mode="causal_prefix"`):** Full-sequence pooling leaks future tokens $j > t$ into position $t$, breaking causal language modeling. Even "prompt-only prefill pooling" leaks future prompt tokens $j \in (t, L_{\text{prompt}}]$ into early prompt KV states and freezes $W_f$ during multi-step chain-of-thought decoding. Instead, for every token position $t \in \{1, \dots, L\}$ with binary valid-token mask $m_{b,i} \in \{0, 1\}$ (`attention_mask`) and cumulative valid count $N_{b,t} = \max\!\big(1, \sum_{i=1}^t m_{b,i}\big)$:
+$$C_{b,t,g}^{(k)} = \frac{1}{N_{b,t}}\sum_{i=1}^t m_{b,i}(1-s_{b,i}^{(k)})\,\hat{k}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top, \qquad T_{b,t,g}^{(k)} = \frac{1}{N_{b,t}}\sum_{i=1}^t m_{b,i}s_{b,i}^{(k)}\,\hat{k}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top,$$
+$$U_{b,t,g}^{(k)} = \frac{1}{N_{b,t}}\sum_{i=1}^t m_{b,i}(1-s_{b,i}^{(k)})\,v_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top, \qquad R_{b,t,g}^{(k)} = \frac{1}{N_{b,t}}\sum_{i=1}^t m_{b,i}s_{b,i}^{(k)}\,\hat{b}_{b,i,g}^{(k)}(\hat{k}_{b,i,g}^{(k)})^\top,$$
+with masked causal-prefix gate diagnostics $(\bar{\delta}_{b,t}^{(k)}, \bar{u}_{b,t}^{(k)}) = \frac{1}{N_{b,t}}\sum_{i=1}^t m_{b,i}(\delta_{b,i}^{(k)}, u_{b,i}^{(k)})$.
+
+During autoregressive inference alongside `UniversalTransformerCache`, **`SynapLoopCacheState`** stores only the 5 running prefix sums $(S_C^{(k)}, S_T^{(k)}, S_U^{(k)}, S_R^{(k)}, S_{\delta,u}^{(k)})$ and per-batch valid token counter `seen_valid_tokens: (B,)` per recurrent depth step $k$ (`1.0 MiB/seq` at $K=4$, `3.0 MiB/seq` at $K=12$, `4.0 MiB/seq` at $K=16$). This delivers three critical engineering properties verified in `tests/test_causal_track2.py`:
+1. **Bit-exact causal isolation** (`0.0` perturbation at $t' \le t$ when mutating any future token $j > t$).
+2. **Left-padded batch invariance** (`seen_valid_tokens` prevents pad tokens from diluting prefix denominators or injecting pad outer products during batched generation).
+3. **Chunked prefill & $O(1)$ decode equivalence** (prefill processes prompts in chunks of `chunk_len = 64` tokens via `SynapLoopCacheState`, mathematically identical to full-$L$ `cumsum` while capping the 5D plasticity prefill memory spike to `< 1 GiB` on A100-40GB, and matching full teacher-forced forward passes and `seq_len = 1` decoding to machine tolerance).
+
+We also implement a 1-seed `mode="token_local"` ablation where each token updates its own rank-1 operator without cross-position prefix pooling.
+
+### 3.6 Bipolar Plasticity Update and Quartic ($p=4$) Recurrent Clamp
+
+From the pooled (Track 1) or masked causal-prefix (Track 2) diagnostics $(\bar{\delta}, \bar{u})$, a lightweight two-layer gate MLP emits bounded per-group scalars:
+$$\alpha_g^{(k)} = \alpha_{\max}\sigma(z_{\alpha,g}^{(k)}) \in (0, 0.99], \quad \beta_g^{(k)} = \sigma(z_{\beta,g}^{(k)}) \in (0, 1], \quad \gamma_{\text{erase},g}^{(k)} = \sigma(z_{e,g}^{(k)}) \in (0, 1], \quad \gamma_{\text{repel},g}^{(k)} = \gamma_{\text{repel},\max}\sigma(z_{r,g}^{(k)}) \in (0, 1].$$
+
+The pre-clamp bipolar update combines non-commutative Delta-Rule consolidation, multiplicative stagnant erasure, and $V \otimes K^*$ Anti-Hebbian Taboo repulsion, followed by direct quartic ($p=4$) smooth Frobenius clamping on the `fp32` master state ($\rho_{\max} = 4.0$):
+$$W_{f,g}^{\text{pre},(k+1)} = \underbrace{\alpha_g^{(k)} W_{f,g}^{(k)}\Big(I_{d_f} - \beta_g^{(k)} C_g^{(k)} - \gamma_{\text{erase},g}^{(k)} T_g^{(k)}\Big) + \beta_g^{(k)} U_g^{(k)}}_{\text{Non-Commutative Delta-Rule Consolidation \& Stagnant Erasure}} \;-\; \underbrace{\gamma_{\text{repel},g}^{(k)} R_g^{(k)}}_{\text{Anti-Hebbian Taboo Repulsion in } V \otimes K^*},$$
+$$W_{f,g}^{(k+1)} = \mathcal{C}_{\rho_{\max}}^{(4)}\!\big(W_{f,g}^{\text{pre},(k+1)}\big) := \frac{\rho_{\max}\, W_{f,g}^{\text{pre},(k+1)}}{\Big(\big\|W_{f,g}^{\text{pre},(k+1)}\big\|_F^4 + \rho_{\max}^4\Big)^{1/4}}.$$
+
+### 3.7 Training Objectives: Full BPTT and Bypassing `early_exit_gate` Starvation
+
+- **Track 1 (Full BPTT with Per-Loop Checkpointing):** Truncated BPTT ($m=6$) zeroes out gradients to plasticity gates at early steps $k = 0, 1$ that set up downstream backtracking. We therefore run **Full BPTT** across randomized $K_{\text{train}} \sim \mathrm{Uniform}\{4, \dots, 16\}$ with per-loop `torch.utils.checkpoint.checkpoint`, applying deep-supervision cross-entropy across the final four steps $k \in \{K_{\text{train}}-3, \dots, K_{\text{train}}\}$.
+- **Track 2 (Direct Late-Step Supervision on Frozen `Ouro-1.4B`):** Passing `labels` directly into `OuroForCausalLM.forward` triggers `compute_expected_logits()`, which weights step-$k$ losses by the frozen `early_exit_gate` survival distribution—saturating by $k \le 3$ and starving late recurrent steps $k \ge 4$, even though generation decodes from `lm_head(outputs.last_hidden_state)` at $k = K - 1$. Track 2 therefore calls the backbone with `labels = None`, computes answer-only causal LM cross-entropy (prompt tokens masked to `-100`) directly on `lm_head(last_hidden_state)` with uniform late-step supervision across $k \in \{K-2, K-1\}$ identically for `SYNAPLOOP`, `RLD`, and `Loop-FiLM`, wraps per-UT plasticity updates inside activation checkpointing alongside `Ouro`'s gradient checkpointing, and locks `use_weighted_exit = False` across all evaluation depths $K \in \{4, 8, 12, 16\}$.
+
+---
+
+## 4. Theoretical Analysis
+
+We present self-contained proofs of the three theoretical properties governing SYNAPLOOP's expressivity, backtracking dynamics, and infinite-depth stability. Throughout, fix batch element $b$ and plasticity group $g$; omit subscripts $b, g$ for readability.
+
+### 4.1 Proposition 1: Exact Token-Indexed Duality and Non-Commutative Separation
+
+**Proposition 1 (Sequence-Pooled Additive Duality & Non-Commutative Delta-Rule Separation).** *Let $i, r \in \{1, \dots, L\}$ index tokens and $k \in \{0, \dots, K-1\}$ index recurrent depth steps.*
+
+*(a) Exact Duality of Sequence-Pooled Additive Hebbian Fast Weights.* *Under pure additive updates $W_{\text{add}}^{(0)} = \mathbf{0}$, $W_{\text{add}}^{(k+1)} = \alpha^{(k)} W_{\text{add}}^{(k)} + \frac{\beta^{(k)}}{L}\sum_{r=1}^L v_r^{(k)} (\hat{k}_r^{(k)})^\top$, the readout for every token $i \in \{1, \dots, L\}$ equals*
+$$y_{\text{add},i}^{(k)} = W_{\text{add}}^{(k)} q_i^{(k)} = \sum_{j=0}^{k-1} \underbrace{\left(\prod_{m=j+1}^{k-1} \alpha^{(m)}\right)\beta^{(j)}}_{w_{k,j}} \cdot \frac{1}{L}\sum_{r=1}^L \big\langle \hat{k}_r^{(j)},\; q_i^{(k)} \big\rangle \, v_r^{(j)},$$
+*(with the empty product $\prod_{m=k}^{k-1} := 1$). Consequently, sequence-pooled additive fast weights are algebraically identical to unnormalized linear depth-attention over sequence-pooled depth summaries $U^{(j)} = \frac{1}{L}\sum_{r=1}^L v_r^{(j)} (\hat{k}_r^{(j)})^\top$ in $O(d_f^2) = O(1)$ depth memory—distinct from `InfiLoop` [13], which performs per-token softmax depth-attention strictly at $r = i$ in $O(K L d)$ memory. When $\alpha^{(m)} \equiv 1$ and $\beta^{(j)} \equiv \beta$, $W_{\text{add}}^{(k)}$ is invariant to any permutation of write steps $j \in \{0, \dots, k-1\}$.*
+
+*(b) Strict Non-Commutative Separation of Bipolar Delta-Rule.* *Under the pre-clamp SYNAPLOOP recurrence $W_f^{(0)} = \mathbf{0}$, $W_f^{(k+1)} = W_f^{(k)} A^{(k)} + B^{(k)}$ with $A^{(k)} = \alpha^{(k)}(I - \beta^{(k)} C^{(k)} - \gamma_{\text{erase}}^{(k)} T^{(k)})$ and $B^{(k)} = \beta^{(k)} U^{(k)} - \gamma_{\text{repel}}^{(k)} R^{(k)}$, unrolling yields*
+$$W_f^{(k)} = \sum_{j=0}^{k-1} B^{(j)} \Phi_{k,j}, \qquad \Phi_{k,j} := \prod_{m=j+1}^{k-1} A^{(m)} = A^{(j+1)} A^{(j+2)} \cdots A^{(k-1)} \quad (\Phi_{k,k-1} := I_{d_f}),$$
+$$y_i^{(k)} = W_f^{(k)} q_i^{(k)} = \sum_{j=0}^{k-1} \frac{1}{L}\sum_{r=1}^L \Big\langle \hat{k}_r^{(j)},\; \Phi_{k,j} q_i^{(k)} \Big\rangle \Big((1-s_r^{(j)})\beta^{(j)} v_r^{(j)} - s_r^{(j)}\gamma_{\text{repel}}^{(j)} \hat{b}_r^{(j)}\Big).$$
+*Moreover, for $k=2$, $L=1$, $s=0$, $\alpha=\beta=1$ with unit keys $\hat{k}_1, \hat{k}_2$ ($c := \langle \hat{k}_1, \hat{k}_2 \rangle$) and values $v_1, v_2$: (i) the write-order commutator is $W_{1\to 2} - W_{2\to 1} = c(v_2 \hat{k}_1^\top - v_1 \hat{k}_2^\top) \ne 0$ whenever $c \ne 0$ and $v_2 \hat{k}_1^\top \ne v_1 \hat{k}_2^\top$, and (ii) no static linear combination $\widehat{W}^{(2)} = w_{2,0} U^{(0)} + w_{2,1} U^{(1)}$ (with scalars $w_{2,j}$ independent of key overlap $c$) can replicate $W_f^{(2)}$.*
+
+*Proof.*
+**(a)** By induction on $k$: the base case $k=0$ gives $W_{\text{add}}^{(0)} = \mathbf{0}$. Assuming $W_{\text{add}}^{(k)} = \sum_{j=0}^{k-1} w_{k,j} U^{(j)}$, we have
+$$W_{\text{add}}^{(k+1)} = \alpha^{(k)} \sum_{j=0}^{k-1} w_{k,j} U^{(j)} + \beta^{(k)} U^{(k)} = \sum_{j=0}^{k} w_{k+1,j} U^{(j)},$$
+since $\alpha^{(k)} w_{k,j} = w_{k+1,j}$ for $j < k$ and $w_{k+1,k} = \beta^{(k)}$. Right-multiplying by column query $q_i^{(k)}$ and using $(v_r^{(j)} (\hat{k}_r^{(j)})^\top) q_i^{(k)} = \langle \hat{k}_r^{(j)}, q_i^{(k)} \rangle v_r^{(j)}$ yields the claimed identity. For $\alpha^{(m)} \equiv 1, \beta^{(j)} \equiv \beta$, $W_{\text{add}}^{(k)} = \beta \sum_{j=0}^{k-1} U^{(j)}$, which is strictly symmetric in the write order.
+
+**(b)** By induction on $k$: for $k=0$, $W_f^{(0)} = \mathbf{0}$. Assuming $W_f^{(k)} = \sum_{j=0}^{k-1} B^{(j)} \Phi_{k,j}$, right-multiplying by $A^{(k)}$ and adding $B^{(k)}$ gives
+$$W_f^{(k+1)} = \sum_{j=0}^{k-1} B^{(j)} (\Phi_{k,j} A^{(k)}) + B^{(k)} I_{d_f} = \sum_{j=0}^{k} B^{(j)} \Phi_{k+1,j}.$$
+Applying $W_f^{(k)}$ to $q_i^{(k)}$ and expanding $B^{(j)} = \frac{1}{L}\sum_{r=1}^L [(1-s_r^{(j)})\beta^{(j)} v_r^{(j)} - s_r^{(j)}\gamma_{\text{repel}}^{(j)} \hat{b}_r^{(j)}](\hat{k}_r^{(j)})^\top$ yields the closed-form readout, where each past key $\hat{k}_r^{(j)}$ interacts with $q_i^{(k)}$ through the ordered matrix product $\Phi_{k,j}$.
+
+For the 2-step commutator ($L=1, s=0, \alpha=\beta=1$), writing $(\hat{k}_1, v_1)$ then $(\hat{k}_2, v_2)$ produces
+$$W_{1\to 2} = v_1 \hat{k}_1^\top (I - \hat{k}_2 \hat{k}_2^\top) + v_2 \hat{k}_2^\top = v_1 \hat{k}_1^\top + v_2 \hat{k}_2^\top - c\, v_1 \hat{k}_2^\top.$$
+Swapping write order gives $W_{2\to 1} = v_2 \hat{k}_2^\top + v_1 \hat{k}_1^\top - c\, v_2 \hat{k}_1^\top$, so subtracting yields $W_{1\to 2} - W_{2\to 1} = c(v_2 \hat{k}_1^\top - v_1 \hat{k}_2^\top)$.
+
+For static-weight impossibility, let $d_f \ge 2$ and choose orthonormal basis vectors $e_1, e_2$ with $\hat{k}_1 = v_1 = e_1$ and $v_2 = e_2$. Suppose $\widehat{W}^{(2)} = w_{2,0} v_1 \hat{k}_1^\top + w_{2,1} v_2 \hat{k}_2^\top$ equals $W_f^{(2)}$ for fixed scalars $(w_{2,0}, w_{2,1})$ independent of $c = \langle \hat{k}_1, \hat{k}_2 \rangle$.
+- *Case I ($\hat{k}_2 = e_1 \implies c = 1$):* $W_f^{(2)} e_1 = (e_1 e_1^\top (I - e_1 e_1^\top) + e_2 e_1^\top) e_1 = e_2$, whereas $\widehat{W}^{(2)} e_1 = w_{2,0} e_1 + w_{2,1} e_2$, forcing $w_{2,0} = 0$.
+- *Case II ($\hat{k}_2 = e_2 \implies c = 0$):* $W_f^{(2)} e_1 = (e_1 e_1^\top + e_2 e_2^\top) e_1 = e_1$, whereas $\widehat{W}^{(2)} e_1 = w_{2,0} e_1$, forcing $w_{2,0} = 1$.
+
+The contradiction $0 = 1$ proves no static linear depth-attention weighting replicates $W_f^{(2)}$. Reconstructing $\Phi_{k,j}$ explicitly from stored depth histories requires $\Omega(K)$ depth storage and ordered matrix products, whereas SYNAPLOOP maintains $\Phi_{k,j}$ implicitly in $O(G d_f^2) = O(1)$ memory in $K$. $\square$
+
+---
+
+### 4.2 Lemma 1: Exact $V$-Space Stagnant-Basin Erasure & Monotone Repulsion
+
+**Lemma 1 (Exact $V$-Space Stagnant-Basin Erasure & Monotone Repulsion).** *Fix $\alpha \in (0, \alpha_{\max}]$, $\gamma_{\text{erase}} \in (0, 1]$, and $\gamma_{\text{repel}} \in (0, \gamma_{\text{repel},\max}]$.*
+
+1. *(Single-Token / Coherent Stagnant Cluster: $L=1, s_1 = 1$, unit key $\hat{k}$, unit basin anchor $\hat{b}$ with $\|\hat{b}\|_2 = 1$.)* *Let $y^{(k)} = W_f^{(k)} \hat{k}$, basin alignment $a^{(k)} = \langle y^{(k)}, \hat{b} \rangle$, and orthogonal residual $y_\perp^{(k)} = y^{(k)} - a^{(k)} \hat{b}$. Then under the pre-clamp update:*
+   $$a^{\text{pre},(k+1)} = \alpha(1 - \gamma_{\text{erase}}) a^{(k)} - \gamma_{\text{repel}}, \qquad \|y_\perp^{\text{pre},(k+1)}\|_2 = \alpha(1 - \gamma_{\text{erase}}) \|y_\perp^{(k)}\|_2.$$
+   *For every $a^{(k)} \ge 0$ (including cold start $W_f^{(0)} = \mathbf{0}$), $a^{\text{pre},(k+1)} - a^{(k)} \le -\gamma_{\text{repel}} < 0$. Under repeated stagnation with fixed gates, $a^{(k)}$ converges monotonically with zero oscillation to the strictly negative equilibrium*
+   $$a^* = -\frac{\gamma_{\text{repel}}}{1 - \alpha(1 - \gamma_{\text{erase}})} < 0$$
+   *at geometric rate $r := \alpha(1 - \gamma_{\text{erase}}) \in [0, \alpha_{\max})$. Applying any positive radial clamp $\mathcal{C}_{\rho_{\max}}^{(p)}$ multiplies both $a^{\text{pre}}$ and $y_\perp^{\text{pre}}$ by a scalar $c_k \in (0, 1)$, strictly preserving sign reversal.*
+
+2. *(General Pooled Stagnant Step: $L \ge 1, s_i = 1\;\forall i$, arbitrary keys $\{\hat{k}_i\}_{i=1}^L$ with $\|\hat{k}_i\|_2 \le 1$ — no orthogonality required.)* *Define the convex repulsive-target energy with ratio $\nu := \gamma_{\text{repel}}/\gamma_{\text{erase}} > 0$:*
+   $$\widetilde{\mathcal{J}}_{\text{taboo}}(W) := \frac{1}{2L} \sum_{i=1}^L \big\|W \hat{k}_i + \nu \hat{b}_i\big\|_2^2.$$
+   *Let $\widetilde{W} := \alpha W^{(k)}$. Then the pre-clamp update $W^{\text{pre},(k+1)} = \widetilde{W}(I - \gamma_{\text{erase}} T) - \gamma_{\text{repel}} R$ is an exact gradient descent step on $\widetilde{\mathcal{J}}_{\text{taboo}}$ from $\widetilde{W}$ with step size $\gamma_{\text{erase}} \in (0, 1]$, guaranteeing strict energy descent:*
+   $$\widetilde{\mathcal{J}}_{\text{taboo}}\!\big(W^{\text{pre},(k+1)}\big) \;\le\; \widetilde{\mathcal{J}}_{\text{taboo}}\!\big(\alpha W^{(k)}\big) - \gamma_{\text{erase}}\Big(1 - \frac{\gamma_{\text{erase}}}{2}\Big)\big\|\alpha W^{(k)} T + \nu R\big\|_F^2 \;<\; \widetilde{\mathcal{J}}_{\text{taboo}}\!\big(\alpha W^{(k)}\big)$$
+   *whenever $\alpha W^{(k)} T + \nu R \ne \mathbf{0}$. Simultaneously, the stagnant-subspace energy $\mathcal{E}_T(W) := \mathrm{tr}(W T W^\top)$ under erasure contracts as $\mathcal{E}_T(\alpha W^{(k)}(I - \gamma_{\text{erase}} T)) \le \alpha^2(1 - \gamma_{\text{erase}} \lambda_{\min}^+(T))^2 \mathcal{E}_T(W^{(k)})$.*
+
+*Proof.*
+**(1)** When $L=1$ and $s_1 = 1$, $C = U = 0$, $T = \hat{k}\hat{k}^\top$, and $R = \hat{b}\hat{k}^\top$. Right-multiplying $W^{\text{pre},(k+1)} = \alpha W^{(k)}(I - \gamma_{\text{erase}}\hat{k}\hat{k}^\top) - \gamma_{\text{repel}}\hat{b}\hat{k}^\top$ by unit vector $\hat{k}$ yields
+$$y^{\text{pre},(k+1)} = \alpha(1 - \gamma_{\text{erase}}) y^{(k)} - \gamma_{\text{repel}} \hat{b}.$$
+Taking the inner product with $\hat{b}$ ($\|\hat{b}\|_2 = 1$) gives $a^{\text{pre},(k+1)} = r a^{(k)} - \gamma_{\text{repel}}$ where $r = \alpha(1 - \gamma_{\text{erase}}) \in [0, \alpha_{\max}) \subset [0, 1)$. Projecting onto $\hat{b}^\perp$ gives $y_\perp^{\text{pre},(k+1)} = r y_\perp^{(k)}$, so $\|y_\perp^{\text{pre},(k+1)}\|_2 = r \|y_\perp^{(k)}\|_2$. For any $a^{(k)} \ge 0$, $a^{\text{pre},(k+1)} - a^{(k)} = -(1 - r)a^{(k)} - \gamma_{\text{repel}} \le -\gamma_{\text{repel}} < 0$. Moreover, $a^{\text{pre},(k+1)} - a^* = r(a^{(k)} - a^*)$; because $r \ge 0$, the sign of $a^{(k)} - a^*$ never flips, guaranteeing monotone geometric convergence to $a^* = -\gamma_{\text{repel}}/(1-r) < 0$ with zero oscillation. Since $\mathcal{C}_{\rho_{\max}}^{(p)}(W) = c_k W$ for $c_k \in (0, 1)$, clamping scales $y^{\text{pre},(k+1)}$ positively and strictly preserves $a^{(k+1)} < 0$.
+
+**(2)** Expanding $\widetilde{\mathcal{J}}_{\text{taboo}}(W)$ gives $\frac{1}{2L}\sum_{i=1}^L (\hat{k}_i^\top W^\top W \hat{k}_i + 2\nu \hat{b}_i^\top W \hat{k}_i + \nu^2 \|\hat{b}_i\|_2^2)$. Its Euclidean gradient with respect to $W$ is
+$$\nabla_W \widetilde{\mathcal{J}}_{\text{taboo}}(W) = W\left(\frac{1}{L}\sum_{i=1}^L \hat{k}_i \hat{k}_i^\top\right) + \nu\left(\frac{1}{L}\sum_{i=1}^L \hat{b}_i \hat{k}_i^\top\right) = W T + \nu R.$$
+Substituting $\nu = \gamma_{\text{repel}}/\gamma_{\text{erase}}$ yields
+$$W^{\text{pre},(k+1)} = \widetilde{W} - \gamma_{\text{erase}} (\widetilde{W} T + \nu R) = \widetilde{W} - \gamma_{\text{erase}} \nabla_W \widetilde{\mathcal{J}}_{\text{taboo}}(\widetilde{W}).$$
+For any $W_1, W_2 \in \mathbb{R}^{d_f \times d_f}$, $\|\nabla_W \widetilde{\mathcal{J}}_{\text{taboo}}(W_1) - \nabla_W \widetilde{\mathcal{J}}_{\text{taboo}}(W_2)\|_F = \|(W_1 - W_2)T\|_F \le \|T\|_2 \|W_1 - W_2\|_F$. Since $T = \frac{1}{L}\sum_{i=1}^L \hat{k}_i \hat{k}_i^\top \succeq 0$ and $\|\hat{k}_i\|_2 \le 1$, $\|T\|_2 \le \frac{1}{L}\sum_{i=1}^L \|\hat{k}_i\|_2^2 \le 1$, so $\widetilde{\mathcal{J}}_{\text{taboo}}$ is $L_{\text{smooth}}$-smooth with $L_{\text{smooth}} = \|T\|_2 \le 1$. By the quadratic descent lemma for $L_{\text{smooth}}$-smooth functions with step size $\eta = \gamma_{\text{erase}} \in (0, 1]$:
+$$\widetilde{\mathcal{J}}_{\text{taboo}}(\widetilde{W} - \eta G) \le \widetilde{\mathcal{J}}_{\text{taboo}}(\widetilde{W}) - \eta\Big(1 - \frac{L_{\text{smooth}} \eta}{2}\Big)\|G\|_F^2 \le \widetilde{\mathcal{J}}_{\text{taboo}}(\widetilde{W}) - \gamma_{\text{erase}}\Big(1 - \frac{\gamma_{\text{erase}}}{2}\Big)\|G\|_F^2,$$
+where $G = \alpha W^{(k)} T + \nu R$. Because $\gamma_{\text{erase}} \in (0, 1]$, $\gamma_{\text{erase}}(1 - \gamma_{\text{erase}}/2) \ge \gamma_{\text{erase}}/2 > 0$, giving strict decrease whenever $G \ne \mathbf{0}$. Finally, decomposing $T = \sum_j \lambda_j u_j u_j^\top$ ($\lambda_j \in [0, 1]$),
+$$\mathcal{E}_T\!\big(\widetilde{W}(I - \gamma_{\text{erase}} T)\big) = \sum_{\lambda_j > 0} \lambda_j (1 - \gamma_{\text{erase}}\lambda_j)^2 \|\widetilde{W} u_j\|_2^2 \le \alpha^2 \big(1 - \gamma_{\text{erase}}\lambda_{\min}^+(T)\big)^2 \mathcal{E}_T(W^{(k)}),$$
+completing the proof. $\square$
+
+---
+
+### 4.3 Theorem 1: Global BIBO Stability for Arbitrary $K_{\text{test}} \to \infty$
+
+**Theorem 1 (Global BIBO Stability for Arbitrary $K_{\text{test}} \to \infty$).** *Suppose $W_{f,g}^{(0)} = \mathbf{0}$, $\alpha_{\max} = 0.99 < 1$, $\max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)}) \le 1$, $\|\hat{k}_{i,g}^{(k)}\|_2 \le 1$, $\|v_{i,g}^{(k)}\|_2 < M_v$, $\|\hat{b}_{i,g}^{(k)}\|_2 < 1$, and $s_i^{(k)} \in [0, 1]$ for all $i, g, k$ (with either bidirectional or valid-masked causal-prefix pooling). Then:*
+
+1. *(Sharp PSD Contraction Everywhere, Including $\ker(C) \cap \ker(T)$.)* *The symmetric matrix $M_g^{(k)} := \beta_g^{(k)} C_g^{(k)} + \gamma_{\text{erase},g}^{(k)} T_g^{(k)}$ satisfies $0 \preceq M_g^{(k)} \preceq \max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)}) I \preceq I$, so $0 \preceq I - M_g^{(k)} \preceq I$ and the full state-transition matrix $A_g^{(k)} = \alpha_g^{(k)}(I - M_g^{(k)})$ satisfies $\|A_g^{(k)}\|_2 \le \alpha_{\max} < 1$ uniformly across all directions, including $\ker(C_g^{(k)}) \cap \ker(T_g^{(k)})$.*
+2. *(Unclamped Steady-State BIBO Bound.)* *Let $M_B := \max(\beta_{\max} M_v, \gamma_{\text{repel},\max})$. Then $\|B_g^{(k)}\|_F \le M_B$ at every step, and even without clamping, the unclamped trajectory remains globally bounded for all $k \ge 0$:*
+   $$\big\|W_{f,g}^{\text{unclamped},(k)}\big\|_2 \le \big\|W_{f,g}^{\text{unclamped},(k)}\big\|_F \le \frac{1 - \alpha_{\max}^k}{1 - \alpha_{\max}} M_B < \frac{M_B}{1 - \alpha_{\max}}.$$
+3. *(Quartic $p=4$ Direct Recurrent-Clamp Invariant & Uniformly Bounded Output.)* *Under $\mathcal{C}_{\rho_{\max}}^{(4)}$ applied in `fp32` master precision, $\|W_{f,g}^{(k)}\|_2 \le \|W_{f,g}^{(k)}\|_F < \rho_{\max}$ strictly for every $k \in \{0, 1, \dots, \infty\}$. Moreover, the radial gain $g(r) = \rho_{\max} r (r^4 + \rho_{\max}^4)^{-1/4}$ has strictly positive derivative $g'(r) = (1 + (r/\rho_{\max})^4)^{-5/4} > 0$ everywhere (e.g., $g'(2\rho_{\max}) = 17^{-5/4} \approx 0.0290 > 0$) and induces only $1 - (1 + 0.25^4)^{-1/4} \approx 0.097\%$ interior shrinkage at $r = 0.25\rho_{\max}$ (over $30\times$ smaller than quadratic $p=2$ clamping, which shrinks by $2.98\%$). Finally, since $\mathrm{RMSNorm}(h)$ lies on a sphere of radius $\sqrt{d}$ and $\mathrm{SiLU}$ is Lipschitz on bounded sets, $\|q_{i,g}^{(k)}\|_2 \le M_Q < \infty$ uniformly in $k$, yielding a finite global residual bound:*
+   $$\big\|\tanh(g_{\text{out}}) \odot \Delta_{\text{fast},i}^{(k)}(H^{(k)})\big\|_2 \le \rho_{\max}\|P_{\text{out}}\|_2 \sqrt{G}\, M_Q < \infty \qquad \forall k \to \infty.$$
+
+*Proof.*
+**(1)** Let $u \in \mathbb{R}^{d_f}$ be any unit vector ($\|u\|_2 = 1$). Let $\{w_i\}_{i=1}^n$ denote the normalized pooling weights ($w_i = 1/L$ in Track 1, or $w_i = m_{b,i}/N_{b,t}$ in Track 2, satisfying $w_i \ge 0$ and $\sum_i w_i \le 1$). Then
+$$u^\top M_g^{(k)} u = \sum_{i} w_i \Big[(1 - s_i^{(k)})\beta_g^{(k)} + s_i^{(k)} \gamma_{\text{erase},g}^{(k)}\Big] \langle \hat{k}_{i,g}^{(k)}, u \rangle^2.$$
+Because $s_i^{(k)} \in [0, 1]$, the convex combination $(1 - s_i^{(k)})\beta_g^{(k)} + s_i^{(k)} \gamma_{\text{erase},g}^{(k)}$ lies in $[0, \max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)})] \subseteq [0, 1]$, and $\langle \hat{k}_{i,g}^{(k)}, u \rangle^2 \in [0, 1]$ by Cauchy–Schwarz. Summing with $\sum_i w_i \le 1$ gives $u^\top M_g^{(k)} u \in [0, 1]$ for every unit $u$. Hence $0 \preceq M_g^{(k)} \preceq I$, which implies $0 \preceq I - M_g^{(k)} \preceq I$ and $\|A_g^{(k)}\|_2 = \alpha_g^{(k)} \|I - M_g^{(k)}\|_2 \le \alpha_{\max} < 1$, including for $u \in \ker(C_g^{(k)}) \cap \ker(T_g^{(k)})$ where $M_g^{(k)} u = 0$ and $A_g^{(k)} u = \alpha_g^{(k)} u$.
+
+**(2)** For the driving term $B_g^{(k)} = \sum_i w_i \big[(1 - s_i^{(k)})\beta_g^{(k)} v_{i,g}^{(k)} - s_i^{(k)}\gamma_{\text{repel},g}^{(k)} \hat{b}_{i,g}^{(k)}\big] (\hat{k}_{i,g}^{(k)})^\top$, applying the triangle inequality for the Frobenius norm and $\|x y^\top\|_F = \|x\|_2 \|y\|_2$ yields
+$$\|B_g^{(k)}\|_F \le \sum_i w_i \Big[(1 - s_i^{(k)})\beta_{\max} M_v + s_i^{(k)} \gamma_{\text{repel},\max} \cdot 1\Big] \cdot 1 \le \sum_i w_i M_B \le M_B.$$
+Using the submultiplicative inequality $\|W A\|_F \le \|W\|_F \|A\|_2$ (since $\|W A\|_F^2 = \sum_j \|A^\top w_j\|_2^2 \le \|A\|_2^2 \|W\|_F^2$):
+$$\big\|W_{f,g}^{\text{unclamped},(k+1)}\big\|_F \le \big\|W_{f,g}^{\text{unclamped},(k)}\big\|_F \big\|A_g^{(k)}\big\|_2 + \big\|B_g^{(k)}\big\|_F \le \alpha_{\max}\big\|W_{f,g}^{\text{unclamped},(k)}\big\|_F + M_B.$$
+Unrolling this linear recurrence from $W_{f,g}^{(0)} = \mathbf{0}$ gives $\|W_{f,g}^{\text{unclamped},(k)}\|_F \le M_B \sum_{j=0}^{k-1} \alpha_{\max}^j = \frac{1 - \alpha_{\max}^k}{1 - \alpha_{\max}} M_B < \frac{M_B}{1 - \alpha_{\max}}$ for all $k \ge 0$, and $\|W\|_2 \le \|W\|_F$ completes Part (2).
+
+**(3)** Let $r = \|W_{\text{pre}}\|_F \ge 0$. Under $\mathcal{C}_{\rho_{\max}}^{(4)}$, $\|W\|_F = g(r) = \rho_{\max} r (r^4 + \rho_{\max}^4)^{-1/4} < \rho_{\max} r (r^4)^{-1/4} = \rho_{\max}$ strictly for every finite $r \ge 0$ (and $g(0) = 0$). Differentiating $g(r)$ directly:
+$$g'(r) = \rho_{\max}(r^4 + \rho_{\max}^4)^{-1/4} - \rho_{\max} r^4 (r^4 + \rho_{\max}^4)^{-5/4} = \frac{\rho_{\max}^5}{(r^4 + \rho_{\max}^4)^{5/4}} = \big(1 + (r/\rho_{\max})^4\big)^{-5/4} > 0.$$
+Evaluating at $r = 2\rho_{\max}$ gives $g'(2\rho_{\max}) = 17^{-5/4} \approx 0.0290 > 0$; at $r = 0.25\rho_{\max}$, the relative shrinkage is $1 - (1 + 2^{-8})^{-1/4} \approx 0.000974$ (`0.097%`), versus $1 - (1 + 2^{-4})^{-1/2} \approx 0.02986$ (`2.99%`) for $p = 2$. Finally, for any token $i$, $\mathrm{RMSNorm}(h_i)$ has norm bounded by $\sqrt{d}\,\|\gamma_{\text{rms}}\|_\infty$, so $\|q_{i,g}^{(k)}\|_2 = \|\mathrm{SiLU}(\mathrm{RMSNorm}(h_i^{(k)}) P_{\text{in},g})\|_2 \le M_Q$ uniformly across $k$. Therefore $\|y_{i,g}^{(k)}\|_2 = \|W_{f,g}^{(k)} q_{i,g}^{(k)}\|_2 \le \|W_{f,g}^{(k)}\|_2 M_Q < \rho_{\max} M_Q$, and since $|\tanh(g_{\text{out}})| < 1$ elementwise,
+$$\big\|\tanh(g_{\text{out}}) \odot \Delta_{\text{fast},i}^{(k)}(H^{(k)})\big\|_2 \le \big\|P_{\text{out}}\big\|_2 \left(\sum_{g=1}^G \|y_{i,g}^{(k)}\|_2^2\right)^{1/2} < \rho_{\max}\|P_{\text{out}}\|_2 \sqrt{G}\, M_Q < \infty,$$
+holding uniformly for all $k \to \infty$. $\square$
+
+### 4.4 CPU Mathematical & Engineering Property Verification
+
+Before running any GPU experiment, we verify every theorem, lemma, causal invariant, parity constraint, and oracle solver in an automated 34-test CPU suite (`tests/`, recorded in `results/stage_a0_pytest.json`: **34/34 passed in 2.91s, 0 failures, 0 skips**):
+
+| Test Module | Count | Verified Properties |
+|---|---:|---|
+| `tests/test_plasticity_math.py` | 6 | Left-action transpose & rank-1 overwrite; Prop. 1 non-commutativity & additive duality; Lemma 1 cold-start & monotone taboo descent; Thm. 1 1024-step BIBO stability (`fp32`/`bf16`/mixed); Full-BPTT $K=16$ non-zero early-gate gradients; strict batch isolation & $O(1)$ depth memory. |
+| `tests/test_causal_track2.py` | 22 | Bit-exact `0.0` future-token isolation across all 4 Track-2 adapters; prefill + `seq_len=1` decode equivalence; step-0 exact identity + non-zero `grad(g_out)` + monotone $u = 1 - \sigma(\mathrm{gate})$; non-zero step $k=7$ late-step gradient with/without checkpointing; left-padded batch invariance; chunked causal-prefix equivalence. |
+| `tests/test_iso_param_flop.py` | 2 | Exact iso-parameter ($\pm 0.5\%$) and iso-FLOP ($\pm 3.0\%$) parity across all 9 Track-1 arms (25.4M nominal) and all 4 Track-2 adapters (4.20M); checkpointed Full-BPTT forward/backward smoke test on every arm. |
+| `tests/test_datasets_oracles.py` | 4 | Exact Sudoku DLX solver & backtrack-depth stratification; exact 3-SAT DPLL oracle; exact $S_5$ Cayley table composition; GSM8K/MATH-500 answer extraction & symbolic equivalence grading. |
+
+---
+
+## 5. Experimental Setup & Pre-Registered Kill Criteria
+
+All datasets, parameter budgets, baselines, and falsification gates were locked in [PREREGISTRATION.md](../PREREGISTRATION.md) prior to GPU execution.
+
+### 5.1 Track 1: From-Scratch Controlled Extrapolation Suite (25.4M Nominal)
+
+**Backbone & Iso-Parameter/Iso-FLOP Parity.** Every Track-1 model shares a 4-layer bidirectional pre-RMSNorm Transformer core (`d_model = 640`, `10` attention heads, `d_head = 64`, RoPE, SwiGLU FFN, input injection $H^{(0)}$). In `SYNAPLOOP` (`G = 4, d_f = 64`), the core uses `d_ff = 2304`, yielding `25,340,852` total parameters on the 16-token reference schema (`test_iso_param_flop.py`). All eight comparator arms tune `d_ff` to match parameters within $\pm 0.08\%$ and per-loop FLOPs within $\pm 2.8\%$ (Table 1):
+
+**Table 1: Verified Track-1 Iso-Parameter & Iso-FLOP Parity (`vocab=16, num_classes=16, seq_len=81`).**
+
+| Arm | Control / Confounder Isolated | `d_ff` | Exact Params | $\Delta$ Params | Est. FLOPs / Loop | $\Delta$ FLOPs |
+|---|---|---:|---:|---:|---:|---:|
+| `FlatLoop` | Static autonomous looped baseline | 2392 | 25,360,000 | +0.076% | 4,172,912,640 | -0.760% |
+| `OperLoop` [10] | 1D state-space optimizer (static $\Theta$) | 2312 | 25,322,880 | -0.071% | 4,166,277,120 | -0.918% |
+| `IsoMem-FlatLoop` | Auxiliary registers matching $H + W_f$ bytes | 2260 | 25,348,481 | +0.030% | 4,089,189,888 | -2.751% |
+| `Loop-FiLM` | Exogenous loop-index FiLM/AdaLN clock | 2288 | 25,334,144 | -0.026% | 4,110,596,096 | -2.242% |
+| `InfiLoop` [13] | Per-token softmax depth attention ($O(KLd)$) | 2324 | 25,330,560 | -0.041% | 4,168,433,664 | -0.867% |
+| `SynapLoop-Additive` | Prop. 1 additive Hebbian duality ablation | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
+| `SynapLoop-DeltaOnly` | Delta-Rule without Taboo ($\gamma_{\text{erase}}=\gamma_{\text{repel}}=0$) | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
+| `SynapLoop-RandomKick` | Delta-Rule + matched-norm Gaussian kick (Sudoku & 3-SAT) | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
+| **`SYNAPLOOP` (Full)** | **Bipolar Delta-Rule + $V \otimes K^*$ Anti-Hebbian Taboo** | **2304** | **25,340,852** | **+0.000%** | **4,204,869,632** | **+0.000%** |
+
+**Benchmarks (Verified Deterministic Splits in `results/stage_a0_data_manifest.json`).**
+1. **Sudoku-Extreme (`sapientinc/sudoku-extreme`, $L = 81$):** Streaming-subsampled directly from CSV to **50,000 train** and **5,000 rating-stratified test** puzzles. Our exact Dancing Links (DLX) solver runs exclusively on the 5,000 test puzzles to stratify difficulty by exact search tree backtracks: `0 backtracks` (**1,245** puzzles), `1–4 backtracks` (**884** puzzles), and `≥5 backtracks` (**2,871** deceptive-trap puzzles).
+2. **Programmatic Random 3-SAT across $\alpha_c = 4.26$:** Zero-contamination DPLL-verified **50,000 train** instances ($\alpha \in [2.8, 4.0]$) and **5,000 test** instances spanning $\alpha \in [2.5, 4.5]$ (overall SAT rate `79.6%`, with **2,726** hard phase-transition instances in $\alpha \in [4.1, 4.4]$).
+3. **Programmatic Non-Solvable Group Word Composition ($S_5$):** Exact NC$^1$-complete circuit-depth test with **50,000 train** sequences ($N_{\text{train}} \in [8, 24]$) and **6,000 OOD test** sequences (**2,000** each at $N_{\text{test}} \in \{32, 48, 64\}$).
+
+**Optimization & Evaluation.** Each arm is trained across 3 random seeds (`42, 43, 44`) for 3,000 AdamW steps (`batch_size = 256`, `lr = 3e-4`, cosine decay with 5% warmup, `weight_decay = 0.01`, `grad_clip = 1.0`, `bf16` autocast with `fp32` plasticity master state), sampling $K_{\text{train}} \sim \mathrm{Uniform}\{4, \dots, 16\}$ with Full BPTT and deep supervision on the final 4 steps. Evaluation sweeps $K_{\text{test}} \in \{4, 8, 16, 32, 64, 128, 256\}$ (up to $16 \times K_{\text{train,max}}$; $K_{\text{test}} \le 128$ on $S_5$).
+
+### 5.2 Track 2: Strictly Causal Retrofit of Frozen `ByteDance/Ouro-1.4B`
+
+**Backbone Selection.** We adopt frozen `ByteDance/Ouro-1.4B` (`1.43B` parameters, 24 shared layers, `1.233B` active parameters per UT step, `16/16` MHA, native `early_exit_gate`, pinned `transformers==4.55.0`) over alternatives: `Huginn-0125` [1] executes `1.637B` active parameters/step (`1.33×` more FLOPs/step than `Ouro-1.4B`), scores only `11–12%` on Minerva MATH, and exhibits a flat late-loop curve; `Ouro-1.4B-Thinking` requires 2k–4k reasoning tokens incompatible with a 384-token budget; and `Ouro-2.6B` doubles FLOPs and KV cache without altering the core mechanism. Crucially, `Ouro-1.4B` exhibits a documented severe overthinking cliff at $K = 8 \to 16$ (`54.8% -> 3.6%` on GSM8K [14]), giving a direct published `4.2M`-parameter benchmark comparator (`RLD`).
+
+**Table 2: Verified Track-2 Causal Adapter Parameter Parity (`ByteDance/Ouro-1.4B`, `d_model=2048`).**
+
+| Adapter Arm | Trainable Params | $\Delta$ Params vs. `SYNAPLOOP` | Seeds | Mechanism |
+|---|---:|---:|---:|---|
+| `Ouro-1.4B (Vanilla)` | 0 | — | 1 | Unmodified frozen backbone |
+| **`SYNAPLOOP (causal_prefix)`** | **4,198,596** | **+0.000%** | **3** | Causal-prefix cumulative-mean (`G=16, d_f=32`, `SynapLoopCacheState`) |
+| `RLD` [14] | 4,200,960 | +0.056% | 3 | Static-weight Recurrent Depth Modulator |
+| `Loop-FiLM` | 4,198,912 | +0.008% | 1 | Exogenous loop-index FiLM depth-clock adapter |
+| `SynapLoop (token_local)` | 4,198,596 | +0.000% | 1 | Per-token rank-1 causal ablation |
+
+**Data & Evaluation.** Adapters train on **3,000 balanced math traces** (`1,500` `openai/gsm8k` train + `1,500` `SevenAIGmbH/MATH-lighteval` train, zero overlap with `HuggingFaceH4/MATH-500`) for 750 steps (`batch_size = 4`, `grad_accum = 4`, `max_len = 512`, `lr = 2e-4`, $K_{\text{train}} \sim \{4, 8\}$) under answer-only late-step CE supervision. Evaluation measures greedy decoding (`max_new_tokens = 384`, `prefill_chunk_len = 64`, `use_weighted_exit = False`) on stratified **300 GSM8K + 200 MATH-500** at $K \in \{4, 8, 12\}$ plus a targeted **$K = 16$ overthinking-cliff probe** (`150 GSM8K + 100 MATH-500`), respecting strict KV-cache batch caps (`bs = 32` for $K \le 8$ and `bs = 16` for $K \ge 12$ on 40 GB GPUs; `bs = 64/32` on 80 GB GPUs).
+
+### 5.3 Compute Accounting & Pre-Registered Kill Criteria
+
+The full study operates within a planned budget of **240.4 CU** (A100 Track 2; **264.7 CU** with H100 Track 2; **340.0 CU** hard cap) partitioned into atomic $\le 45$-minute resumable GPU leases. Every run writes an immutable JSON manifest recording git SHA, seed, parameter count, FLOPs/loop, wall time, estimated CU, per-example binary correctness bitstrings, and counterfactual telemetry; `scripts/build_tables_figures.py` compiles all tables, figures, 10,000-resample paired bootstrap 95% CIs, and SHA-256 hashes deterministically.
+
+Six pre-registered kill criteria govern all claims (exact thresholds from [PREREGISTRATION.md](../PREREGISTRATION.md)):
+- **Early Gate (Stage A1, 18 CU):** Single-seed 25.4M Sudoku-Extreme (`FlatLoop`, `Loop-FiLM`, `SYNAPLOOP`). Must achieve (i) zero `NaN`/`Inf` and $\|W_f^{(k)}\|_F < 4.0$ through $K_{\text{test}} = 128$, (ii) $\ge +2.5\%$ exact-match over both `FlatLoop` and `Loop-FiLM` at $K_{\text{test}} = 64$, and (iii) $\ge 5.0\%$ accuracy drop under batch-shuffling $W_f^{(k)}$ at $k = K/2$. At most one bounded diagnostic retry is permitted; if still failing, expansion halts and an honest negative characterization is published.
+- **KC-1 (Autonomous & Clock Confounder):** Beat `OperLoop`, `IsoMem-FlatLoop`, and `Loop-FiLM` by $\ge +5.0\%$ absolute exact-match (non-overlapping 95% CIs, 3 seeds) at $K_{\text{test}} = 64$ on $\ge 2/3$ Track-1 benchmarks.
+- **KC-2 (Non-Commutative Separation):** Beat both `SynapLoop-Additive` and `InfiLoop` by $\ge +3.0\%$ exact-match at $K_{\text{test}} \in \{32, 64\}$ on $\ge 2/3$ Track-1 benchmarks; otherwise downgrade claim to constant-memory approximation of depth-attention.
+- **KC-3 (Anti-Hebbian Taboo Backtracking):** Beat both `SynapLoop-DeltaOnly` and `SynapLoop-RandomKick` by $\ge +3.0\%$ exact-match on high-backtrack slices (Sudoku $\ge 5$ DLX backtracks; 3-SAT $\alpha_c = 4.26$).
+- **KC-4 (Mechanistic Phase-Switching):** Mean off-diagonal step cosine similarity $S_{k,k'}$ ($k \ge 2$) must be $\le 0.95$ AND batch-shuffle drop must be $\ge 3.0\%$.
+- **KC-5 (`Ouro-1.4B` Causal Transfer):** Causal `SYNAPLOOP` (`4.20M`) must beat both unmodified `Ouro-1.4B` and `RLD` (`4.20M`) by $\ge +2.0\%$ accuracy at $K \in \{12, 16\}$ with $\le 3.0\%$ degradation from $K = 8 \to 16$.
+
+---
+
+## 6. Results
+
+> **Status Note:** All tables and figures below follow our deterministic reporting contract. GPU experiment cells are marked `[PENDING_GPU_RESULTS]` until Stage A1–A4 manifests are generated and compiled via `scripts/build_tables_figures.py`.
+
+### 6.1 Stage A1 Early Kill-Gate (Sudoku-Extreme, Single Seed)
+
+**Table 3: Stage A1 Early Kill-Gate Verification (`sudoku-extreme`, 25.4M, Full BPTT $K_{\text{train}} \le 16$).**
+
+| Arm | $K=16$ Exact | $K=64$ Exact | $K=128$ Exact | $\max \|W_f^{(k)}\|_F$ | Any `NaN`/`Inf` | Batch-Shuffle Drop @ $K=64$ |
+|---|---:|---:|---:|---:|---:|---:|
+| `FlatLoop` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | — | `[PENDING_GPU_RESULTS]` | — |
+| `Loop-FiLM` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | — | `[PENDING_GPU_RESULTS]` | — |
+| **`SYNAPLOOP` (Full)** | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+
+### 6.2 Track 1: OOD Depth Extrapolation Across Combinatorial Benchmarks
+
+![Track 1 OOD Depth Extrapolation across Sudoku-Extreme, Random 3-SAT, and S5 Group Composition](figures/fig1_track1_depth_extrapolation.png)
+
+*Figure 1: Track 1 out-of-distribution test-time depth extrapolation ($K_{\text{test}} \in \{4, \dots, 256\}$ vs. $K_{\text{train,max}} = 16$) with 10,000-resample paired bootstrap 95% confidence bands across 3 seeds. Compiled deterministically from `results/runs/track1/*.json`.*
+
+**Table 4: Track 1 Multi-Seed Exact-Match Accuracy (%) with 95% Paired Bootstrap CIs (3 Seeds).**
+
+| Arm | Sudoku $K=16$ | Sudoku $K=64$ | Sudoku $K=256$ | 3-SAT $K=16$ | 3-SAT $K=64$ | 3-SAT $K=256$ | $S_5$ $K=16$ | $S_5$ $K=64$ | $S_5$ $K=128$ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `FlatLoop` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `OperLoop` [10] | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `IsoMem-FlatLoop` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `Loop-FiLM` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `InfiLoop` [13] | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-Additive` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-DeltaOnly` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-RandomKick` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | — *(N/A)* | — *(N/A)* | — *(N/A)* |
+| **`SYNAPLOOP` (Full)** | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+
+### 6.3 Backtrack Stratification & Anti-Hebbian Taboo Ablations
+
+![Sudoku DLX Backtrack Stratification and 3-SAT Phase-Transition Anti-Hebbian Taboo Ablation](figures/fig2_backtrack_and_ablation.png)
+
+*Figure 2: Left — Sudoku-Extreme accuracy at $K=64$ stratified by exact DLX backtrack count (`0`, `1–4`, `≥5`). Right — Random 3-SAT accuracy in the critical phase-transition regime ($\alpha_c = 4.26$) isolating Anti-Hebbian Taboo repulsion against `SynapLoop-DeltaOnly` and `SynapLoop-RandomKick`.*
+
+**Table 5: High-Backtrack & Phase-Transition Ablation Breakdown at $K_{\text{test}} = 64$ (KC-3 Slice).**
+
+| Arm | Sudoku `0` BT ($N=1{,}245$) | Sudoku `1–4` BT ($N=884$) | Sudoku `≥5` BT ($N=2{,}871$) | 3-SAT $\alpha \in [4.1, 4.4]$ ($N=2{,}726$) |
+|---|---:|---:|---:|---:|
+| `FlatLoop` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-Additive` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-DeltaOnly` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop-RandomKick` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **`SYNAPLOOP` (Full)** | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+
+### 6.4 Track 2: Strictly Causal Retrofit of Frozen `ByteDance/Ouro-1.4B`
+
+![Track 2 Frozen ByteDance/Ouro-1.4B GSM8K and MATH-500 Overthinking Cliff Evaluation](figures/fig3_track2_ouro_cliff.png)
+
+*Figure 3: Track 2 causal retrofit accuracy on frozen `ByteDance/Ouro-1.4B` across recurrent UT depths $K \in \{4, 8, 12\}$ (`300 GSM8K + 200 MATH-500`) and the targeted $K = 16$ overthinking-cliff probe (`150 GSM8K + 100 MATH-500`) at matched `4.20M` trainable adapter parameters.*
+
+**Table 6: Track 2 Frozen `ByteDance/Ouro-1.4B` Accuracy (%) Across $K \in \{4, 8, 12, 16\}$ (GSM8K / MATH-500).**
+
+| Arm (`4.20M` Params) | Seeds | $K=4$ (GSM8K / MATH-500) | $K=8$ (GSM8K / MATH-500) | $K=12$ (GSM8K / MATH-500) | $K=16$ Cliff (GSM8K / MATH-500) | $\Delta_{K=8\to 16}$ Combined |
+|---|---:|---:|---:|---:|---:|---:|
+| `Ouro-1.4B (Vanilla)` | 1 | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `Loop-FiLM` | 1 | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `RLD` [14] | 3 | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| `SynapLoop (token_local)` | 1 | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **`SYNAPLOOP (causal_prefix)`** | **3** | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+
+### 6.5 Mechanistic Evidence & Pre-Registered Kill-Criteria Verdict Summary
+
+![Mechanistic Evidence: W_f Cosine Phase Matrix, SVD Effective Rank, and Counterfactual Interventions](figures/fig4_mechanistic_wf_phase.png)
+
+*Figure 4: Left — Step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$ across $K=64$ depth iterations. Center — SVD Shannon-entropy effective rank of $W_f^{(k)}$ and mean stagnation taboo gate $s^{(k)}$ across depth. Right — Causal intervention accuracy at $k = K/2$ comparing clean inference, cross-instance batch-shuffle of $W_f^{(k)}$, and freezing $W_f^{(k)}$.*
+
+**Table 7: Pre-Registered Kill-Criteria Automated Verdict Table.**
+
+| Gate / Criterion | Required Threshold | Observed Value / 95% CI | Verdict |
+|---|---|---|---|
+| **Early Gate (Stage A1)** | Stable to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM`; shuffle drop $\ge 5.0\%$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **KC-1 (Autonomous & Clock)** | $\ge +5.0\%$ vs. `OperLoop`, `IsoMem-FlatLoop`, `Loop-FiLM` on $\ge 2/3$ tasks | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **KC-2 (Non-Commutative)** | $\ge +3.0\%$ vs. `SynapLoop-Additive` & `InfiLoop` on $\ge 2/3$ tasks | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **KC-3 (Anti-Hebbian Taboo)** | $\ge +3.0\%$ vs. `DeltaOnly` & `RandomKick` on Sudoku $\ge 5$ BT & 3-SAT $\alpha_c$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **KC-4 (Phase-Switching)** | Mean off-diag $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND shuffle drop $\ge 3.0\%$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+| **KC-5 (`Ouro-1.4B` Causal)** | $\ge +2.0\%$ vs. Vanilla & `RLD` at $K \in \{12, 16\}$; $K=8 \to 16$ drop $\le 3.0\%$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
+
+---
+
+## 7. Mechanistic Analysis, Scope Boundaries & Limitations
+
+### 7.1 Mechanistic Diagnostics
+
+To ensure that any accuracy gain is genuinely attributable to problem-specific fast-weight computation rather than a learned static depth bias, Stage A4 (`scripts/run_stage_a4_probes.py`) logs four mechanistic observables on trained checkpoints:
+1. **Step-by-Step Cosine Phase Matrix $S_{k,k'} = \langle W_f^{(k)}, W_f^{(k')} \rangle_F / (\|W_f^{(k)}\|_F \|W_f^{(k')}\|_F)$:** Distinguishes block-structured multi-phase algorithmic trajectories from degenerate rank-1 constant biases (KC-4).
+2. **SVD Shannon-Entropy Effective Rank:** Tracks $\exp(-\sum_j p_j \log p_j)$ of singular value proportions $p_j = \sigma_j / \sum_m \sigma_m$ of $W_f^{(k)}$ across $k$ to measure multi-mode program utilization.
+3. **Difficulty-Stratified Taboo Activation:** Measures mean stagnation trigger $s^{(k)}$ across DLX backtrack buckets (`0`, `1–4`, `≥5`) and 3-SAT clause-to-variable ratios $\alpha$, testing whether Anti-Hebbian Taboo fires selectively on deceptive traps while staying quiet on easy constraint-propagation instances.
+4. **Causal Counterfactual Interventions at $k = K/2$:** (i) *Batch-Shuffling* $W_f^{(k)}$ across distinct problems while leaving $H^{(k)}$ untouched tests whether $W_f^{(k)}$ encodes instance-specific working program state; (ii) *Freezing* $W_f^{(k)}$ from $k = K/2$ onward isolates the marginal utility of late-stage synaptic plasticity.
+
+### 7.2 Commitment to Honest Negative Reporting
+
+Every claim in this manuscript is bound to its pre-registered kill criterion. If Stage A1 fails after at most one bounded diagnostic pass, expansion stops immediately. If any of KC-1 through KC-5 fails on multi-seed GPU runs, the corresponding claim is explicitly downgraded or marked **KILLED** in both the compiled scoreboard and final manuscript text—without post-hoc metric substitution or cherry-picking.
+
+### 7.3 Scope Boundaries & Accepted Limitations
+
+1. **Bidirectional vs. Causal State Memory Footprint.** In Track 1 (`mode="bidirectional"`), $W_f^{(k)}$ requires $O(G d_f^2) = O(1)$ memory in both $L$ and $K$. In Track 2 (`mode="causal_prefix"`), strict autoregressive causality requires per-position prefix means during parallel training (mitigated via per-UT activation checkpointing) and `chunk_len = 64` chunked prefill at evaluation; incremental decoding remains $O(1)$ per generated token via `SynapLoopCacheState` (`1–4 MiB/seq`).
+2. **Capacity Trade-Off vs. Unbounded Depth History.** Maintaining $\Phi_{k,j}$ implicitly in fixed $d_f \times d_f$ matrices trades exact lossless recall of arbitrary past depth activations (as in `InfiLoop`'s $O(K L d)$ cache) for $O(1)$ depth memory and non-commutative state overwriting. KC-2 directly tests whether this inductive bias yields superior accuracy or serves primarily as a constant-memory approximation.
+3. **Frozen Backbone Constraint in Track 2.** Keeping `ByteDance/Ouro-1.4B` 100% frozen isolates the causal plasticity retrofit under strict `4.20M` parity with `RLD`, but prevents the slow weights $\Theta_{\text{slow}}$ from co-adapting with $W_f^{(k)}$ during pre-training. Joint pre-training of billion-scale SYNAPLOOP LoopLMs remains future work.
+4. **Benchmark Scope.** Track 1 focuses on exact, programmatically verifiable combinatorial and algebraic benchmarks (`sudoku-extreme`, Random 3-SAT, $S_5$); high-variance small-$N$ benchmarks such as ARC-AGI are intentionally excluded to preserve statistical power.
+
+---
+
+## References
+
+1. J. Geiping, S. McLeish, N. Jain, J. Kirchenbauer, S. Singh, B. R. Bartoldson, B. Kailkhura, A. Bhatele, and T. Goldstein. *Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach* (Huginn). NeurIPS 2025. [arXiv:2502.05171](https://arxiv.org/abs/2502.05171).
+2. R.-J. Zhu, Z. Wang, K. Hua, T. Zhang, Z. Li, H. Que, B. Wei, Z. Wen, F. Yin, H. Xing, L. Lu, W. Li, J. Chen, Y. Bengio, and W. Liu. *Scaling Latent Reasoning via Looped Language Models* (Ouro). October 2025. [arXiv:2510.25741](https://arxiv.org/abs/2510.25741).
+3. G. Wang, J. Li, Y. Sun, X. Chen, C. Liu, Y. Wu, M. Lu, S. Song, and Y. Abbasi Yadkori. *Hierarchical Reasoning Model* (HRM). June 2025. [arXiv:2506.21734](https://arxiv.org/abs/2506.21734).
+4. A. Jolicoeur-Martineau. *Less is More: Recursive Reasoning with Tiny Networks* (TRM). October 2025. [arXiv:2510.04871](https://arxiv.org/abs/2510.04871).
+5. L. Darlow, C. Regan, S. Risi, J. Seely, and L. Jones. *Continuous Thought Machines* (CTM). May 2025. [arXiv:2505.05522](https://arxiv.org/abs/2505.05522).
+6. A. Tomihari and R. Karakida. *Recurrent Self-Attention Dynamics: An Energy-Agnostic Perspective from Jacobians*. NeurIPS 2025. [arXiv:2505.19458](https://arxiv.org/abs/2505.19458).
+7. S. Movahedi, V. Milovanović, S. L. Feigin, T. K. Rusch, A. Orvieto, et al. *Fixed-Point Reasoners: Stable and Adaptive Deep Looped Transformers* (FPRM). June 2026. [arXiv:2606.18206](https://arxiv.org/abs/2606.18206).
+8. M. M. M. Buehlmaier. *Spectral Margins and Memory Routing in Looped Transformers*. July 2026. [arXiv:2607.10681](https://arxiv.org/abs/2607.10681).
+9. S. Li, Y. Zhang, J. Guo, Q. Gu, and M. Wang. *DeepLoop: Depth Scaling for Looped Transformers*. July 2026. [arXiv:2607.13491](https://arxiv.org/abs/2607.13491).
+10. Y. Huang, C. Jiang, Z. Zhou, X. Zhang, B. Cheng, et al. *Looped Transformers as Optimizers* (OperLoop). September 2026. [arXiv:2609.37379](https://arxiv.org/abs/2609.37379).
+11. Y. Zhang, J. Feng, S. Qin, et al. *Recurrent Looped Transformer* (RLT). October 2026. [arXiv:2610.07591](https://arxiv.org/abs/2610.07591).
+12. Y. Inui, T. Konishi, and Y. Kawahara. *Invariant-Measure Reasoners: Stable Representations for Latent Reasoning* (ImR). October 2026. [arXiv:2610.10996](https://arxiv.org/abs/2610.10996).
+13. P. Li, D. Muhtar, D. He, G. Su, L. Yin, S. Liu, et al. *Scaling to Tens of Thousands of Test-Time Iterations with Loop-Native Attention Residuals* (InfiLoop). October 2026. [arXiv:2610.11570](https://arxiv.org/abs/2610.11570).
+14. J. Liu, M. Guo, J. Wang, L. Wang, and Y. Wang. *Rectifying Latent Dynamics inside Looped Transformers* (RLD). November 2026. [arXiv:2611.37814](https://arxiv.org/abs/2611.37814).
+15. S. Yang, B. Wang, Y. Zhang, Y. Shen, and Y. Kim. *Parallelizing Linear Transformers with the Delta Rule over Sequence Length* (DeltaNet). June 2024. [arXiv:2406.06484](https://arxiv.org/abs/2406.06484).
+16. Y. Sun, X. Li, K. Dalal, J. Xu, A. Vikram, G. Zhang, Y. Dubois, X. Chen, X. Wang, S. Koyejo, T. Hashimoto, and C. Guestrin. *Learning to (Learn at Test Time): RNNs with Expressive Hidden States* (TTT). July 2024. [arXiv:2407.04620](https://arxiv.org/abs/2407.04620).
+17. A. Behrouz, P. Zhong, M. Razaviyayn, V. Mirrokni, et al. *Titans: Learning to Memorize at Test Time* ([arXiv:2501.00663](https://arxiv.org/abs/2501.00663), Jan 2025); *MIRAS* ([arXiv:2504.13173](https://arxiv.org/abs/2504.13173), Apr 2025); *ATLAS* ([arXiv:2505.23735](https://arxiv.org/abs/2505.23735), May 2025); and *Nested Learning* ([arXiv:2512.24695](https://arxiv.org/abs/2512.24695), NeurIPS 2025).
+18. T. Zhang et al., *Test-Time Training Done Right* (LaCT), May 2025 ([arXiv:2505.23884](https://arxiv.org/abs/2505.23884)); A. Tandon, Y. Sun, et al., *End-to-End Test-Time Training for Long Context* (TTT-E2E), December 2025 ([arXiv:2512.23675](https://arxiv.org/abs/2512.23675)).
+19. Z. Cai, Q. Hu, Z. Ma, H. Tan, and J. Hu. *Universal Test-Time Training* (uTTT). October 2026. [arXiv:2610.05484](https://arxiv.org/abs/2610.05484).
+20. K. Irie and S. J. Gershman. *Fast Weight Programmers and Linear Attention: A Unified Review*. August 2025. [arXiv:2508.08435](https://arxiv.org/abs/2508.08435).

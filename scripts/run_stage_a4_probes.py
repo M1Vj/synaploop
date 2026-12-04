@@ -118,6 +118,13 @@ def _quick_train_probe_model(
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
     model.train()
     amp_enabled = device.type == "cuda"
+    amp_dtype = (
+        (torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16)
+        if amp_enabled
+        else torch.float32
+    )
+    use_scaler = amp_enabled and amp_dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     rng = random.Random(seed + 13)
     for _step in range(steps):
         try:
@@ -125,21 +132,33 @@ def _quick_train_probe_model(
         except StopIteration:
             it = iter(loader)
             batch = next(it)
-        x, y, _ = _unpack_batch(batch)
+        x, y, meta = _unpack_batch(batch)
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
+        attn_mask = meta.get("attention_mask")
+        if isinstance(attn_mask, torch.Tensor):
+            attn_mask = attn_mask.to(device, non_blocking=True)
+        else:
+            attn_mask = None
         k_train = rng.randint(4, 12)
         opt.zero_grad(set_to_none=True)
-        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
-            logits, _ = _call_model_forward(model, x, k_train)
+        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+            logits, _ = _call_model_forward(model, x, k_train, attention_mask=attn_mask)
             if task_type == "token" or (logits.ndim == 3 and y.ndim == 2):
                 loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), y.reshape(-1), ignore_index=-100)
             else:
                 lg = logits[:, -1, :] if logits.ndim == 3 else logits
                 loss = F.cross_entropy(lg, y)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        if use_scaler:
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(opt)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
 
 
 @torch.no_grad()
@@ -175,6 +194,11 @@ def _probe_taboo_by_bucket(
 
     results: Dict[str, Any] = {}
     amp_enabled = device.type == "cuda"
+    amp_dtype = (
+        (torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16)
+        if amp_enabled
+        else torch.float32
+    )
     model.eval()
     for bname, indices in sorted(buckets.items()):
         if len(indices) < 2:
@@ -182,10 +206,15 @@ def _probe_taboo_by_bucket(
         sub_loader = DataLoader(Subset(test_ds, indices), batch_size=batch_size, shuffle=False)
         series_list: List[List[float]] = []
         for batch in sub_loader:
-            x, _, _ = _unpack_batch(batch)
+            x, _, meta = _unpack_batch(batch)
             x = x.to(device, non_blocking=True)
-            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
-                _, aux = _call_model_forward(model, x, K, record_trajectory=True)
+            attn_mask = meta.get("attention_mask")
+            if isinstance(attn_mask, torch.Tensor):
+                attn_mask = attn_mask.to(device, non_blocking=True)
+            else:
+                attn_mask = None
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+                _, aux = _call_model_forward(model, x, K, record_trajectory=True, attention_mask=attn_mask)
             taboo = _extract_step_series(
                 aux,
                 ("taboo_trigger_rate_by_step", "taboo_rates", "taboo_trigger_rates", "s_mean_by_step"),

@@ -579,11 +579,17 @@ class OuroSynapLoopWrapper(nn.Module):
 
             if is_plasticity:
                 assert isinstance(self.adapter, UnifiedSynapLoopPlasticity) and W_f is not None
-                hidden_states = hidden_states + self.adapter.readout(h_prev, W_f)
+                a_dt = self.adapter.P_in.weight.dtype
+                delta_fast = self.adapter.readout(h_prev.to(a_dt), W_f)
+                hidden_states = hidden_states + delta_fast.to(hidden_states.dtype)
             elif isinstance(self.adapter, RLDModulator):
-                hidden_states = hidden_states + self.adapter(h_prev, hidden_states)
+                a_dt = next(self.adapter.parameters()).dtype
+                delta_rld = self.adapter(h_prev.to(a_dt), hidden_states.to(a_dt))
+                hidden_states = hidden_states + delta_rld.to(hidden_states.dtype)
             elif isinstance(self.adapter, OuroLoopFiLMAdapter):
-                hidden_states = hidden_states + self.adapter(hidden_states, step_idx=current_ut)
+                a_dt = next(self.adapter.parameters()).dtype
+                delta_film = self.adapter(hidden_states.to(a_dt), step_idx=current_ut)
+                hidden_states = hidden_states + delta_film.to(hidden_states.dtype)
 
             exit_logits = inner.early_exit_gate(hidden_states)
             hidden_states_list.append(hidden_states)

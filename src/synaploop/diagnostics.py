@@ -324,7 +324,11 @@ def evaluate_counterfactuals(
     n_batches = 0
 
     amp_enabled = dev.type == "cuda"
-    amp_dtype = torch.bfloat16 if amp_enabled else torch.float32
+    if amp_enabled:
+        major, _ = torch.cuda.get_device_capability(dev)
+        amp_dtype = torch.bfloat16 if major >= 8 else torch.float16
+    else:
+        amp_dtype = torch.float32
 
     try:
         for batch_idx, batch in enumerate(dataloader):

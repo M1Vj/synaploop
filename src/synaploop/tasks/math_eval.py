@@ -235,8 +235,6 @@ def prepare_math_datasets(
     seed: int = 42,
 ) -> Dict[str, Path]:
     """Download and save deterministic JSONL splits for GSM8K, SevenAIGmbH/MATH-lighteval, MATH-500."""
-    from datasets import load_dataset
-
     out_dir = Path(cache_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -248,6 +246,8 @@ def prepare_math_datasets(
     rng = random.Random(seed)
 
     if not paths["train"].exists():
+        from datasets import load_dataset
+
         gsm_tr = load_dataset("openai/gsm8k", "main", split="train")
         math_tr = load_dataset("SevenAIGmbH/MATH-lighteval", split="train")
 
@@ -287,6 +287,8 @@ def prepare_math_datasets(
         _write_jsonl(paths["train"], combined)
 
     if not paths["gsm8k_eval"].exists():
+        from datasets import load_dataset
+
         gsm_te = load_dataset("openai/gsm8k", "main", split="test")
         idx = list(range(len(gsm_te)))
         rng.shuffle(idx)
@@ -304,6 +306,8 @@ def prepare_math_datasets(
         _write_jsonl(paths["gsm8k_eval"], rows)
 
     if not paths["math500_eval"].exists():
+        from datasets import load_dataset
+
         m500 = load_dataset("HuggingFaceH4/MATH-500", split="test")
         # Stratify across MATH difficulty levels 1..5
         by_level: Dict[str, List[Dict[str, Any]]] = {}

@@ -168,14 +168,17 @@ class UnifiedSynapLoopPlasticity(nn.Module):
     def readout(self, H: torch.Tensor, W_f: torch.Tensor) -> torch.Tensor:
         """Column-vector / left-action fast-weight readout: Y_g = Q_g @ W_{f,g}^T."""
         B, L, _ = H.shape
-        Q = F.silu(self.P_in(self.rms_in(H))).view(B, L, self.G, self.d_f)
+        orig_dtype = H.dtype
+        H_in = H.to(self.rms_in.weight.dtype) if not torch.is_autocast_enabled() else H
+        Q = F.silu(self.P_in(self.rms_in(H_in))).view(B, L, self.G, self.d_f)
         W_cast = W_f.to(Q.dtype)
         if self.mode == "bidirectional":
             Y = torch.einsum("blgd,bgod->blgo", Q, W_cast)
         else:
             Y = torch.einsum("blgd,blgod->blgo", Q, W_cast)
         Y = Y.reshape(B, L, self.G * self.d_f)
-        return torch.tanh(self.g_out).to(Y.dtype) * self.P_out(Y)
+        out = torch.tanh(self.g_out).to(Y.dtype) * self.P_out(Y)
+        return out.to(orig_dtype) if not torch.is_autocast_enabled() else out
 
     def _compute_gates(
         self, du_pool: torch.Tensor, is_seq_indexed: bool
@@ -214,6 +217,9 @@ class UnifiedSynapLoopPlasticity(nn.Module):
         B, L, _ = H_prev.shape
         eps = 1e-6
         W_f32 = W_f.float()
+        w_dt = self.W_K.weight.dtype
+        H_prev_in = H_prev.to(w_dt)
+        H_next_in = H_next.to(w_dt)
 
         if attention_mask is not None:
             mask = attention_mask[:, -L:].to(device=H_prev.device, dtype=torch.float32)
@@ -221,19 +227,19 @@ class UnifiedSynapLoopPlasticity(nn.Module):
             mask = torch.ones((B, L), device=H_prev.device, dtype=torch.float32)
         mask_bool = mask > 0.5
 
-        delta_H = H_next - H_prev
-        delta = delta_H.float().norm(dim=-1) / (H_prev.float().norm(dim=-1) + eps)  # [B, L]
+        delta_H = H_next_in - H_prev_in
+        delta = delta_H.float().norm(dim=-1) / (H_prev_in.float().norm(dim=-1) + eps)  # [B, L]
         u_f = u.float()
         s = self.compute_taboo_gate(u_f, delta)  # [B, L] in (0, 1)
 
         # Unit keys, radially squashed innovation values, and unit V-space stagnant basin anchors.
         K_hat = F.normalize(
-            self.W_K(H_prev).view(B, L, self.G, self.d_f).float(), p=2, dim=-1, eps=eps
+            self.W_K(H_prev_in).view(B, L, self.G, self.d_f).float(), p=2, dim=-1, eps=eps
         )
         V_tilde = self.W_V(delta_H).view(B, L, self.G, self.d_f).float()
         V = radial_ball_squash(V_tilde, self.M_v)
 
-        B_anchor_raw = self.W_V(self.rms_in(H_prev)).view(B, L, self.G, self.d_f).float()
+        B_anchor_raw = self.W_V(self.rms_in(H_prev_in.to(self.rms_in.weight.dtype)).to(w_dt)).view(B, L, self.G, self.d_f).float()
         B_anchor = B_anchor_raw * torch.rsqrt(
             (B_anchor_raw * B_anchor_raw).sum(dim=-1, keepdim=True) + eps * eps
         )
@@ -435,55 +441,57 @@ class UnifiedSynapLoopPlasticity(nn.Module):
         matching unchunked cumsum to floating-point precision (< 1e-5).
         """
         B, L, _ = H_prev.shape
+        dev_type = H_prev.device.type if H_prev.device.type in ("cuda", "cpu") else "cpu"
 
-        if self.mode == "causal_prefix" and chunk_len is not None and chunk_len > 0 and L > chunk_len:
-            curr_cache = cache_state
-            w_chunks = []
-            mask_seq = (
-                attention_mask[:, -L:]
-                if attention_mask is not None
-                else None
-            )
-            stat_lists: Dict[str, list[torch.Tensor]] = {
-                "delta": [],
-                "u_f": [],
-                "s": [],
-                "alpha": [],
-                "beta": [],
-                "g_erase": [],
-                "g_repel": [],
-            }
-            for start in range(0, L, chunk_len):
-                end = min(start + chunk_len, L)
-                m_slice = mask_seq[:, start:end] if mask_seq is not None else None
-                w_c, curr_cache, st = self._update_single_chunk(
-                    H_prev=H_prev[:, start:end],
-                    H_next=H_next[:, start:end],
-                    u=u[:, start:end],
-                    W_f=W_f[:, start:end],
-                    cache_state=curr_cache,
-                    attention_mask=m_slice,
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            if self.mode == "causal_prefix" and chunk_len is not None and chunk_len > 0 and L > chunk_len:
+                curr_cache = cache_state
+                w_chunks = []
+                mask_seq = (
+                    attention_mask[:, -L:]
+                    if attention_mask is not None
+                    else None
                 )
-                w_chunks.append(w_c)
-                if return_telemetry:
-                    for key in stat_lists:
-                        stat_lists[key].append(st[key])
-            W_new = torch.cat(w_chunks, dim=1)
-            new_cache = curr_cache
-            if not return_telemetry:
-                return W_new, new_cache
-            stats = {key: torch.cat(vals, dim=1) for key, vals in stat_lists.items()}
-        else:
-            W_new, new_cache, stats = self._update_single_chunk(
-                H_prev=H_prev,
-                H_next=H_next,
-                u=u,
-                W_f=W_f,
-                cache_state=cache_state,
-                attention_mask=attention_mask,
-            )
-            if not return_telemetry:
-                return W_new, new_cache
+                stat_lists: Dict[str, list[torch.Tensor]] = {
+                    "delta": [],
+                    "u_f": [],
+                    "s": [],
+                    "alpha": [],
+                    "beta": [],
+                    "g_erase": [],
+                    "g_repel": [],
+                }
+                for start in range(0, L, chunk_len):
+                    end = min(start + chunk_len, L)
+                    m_slice = mask_seq[:, start:end] if mask_seq is not None else None
+                    w_c, curr_cache, st = self._update_single_chunk(
+                        H_prev=H_prev[:, start:end],
+                        H_next=H_next[:, start:end],
+                        u=u[:, start:end],
+                        W_f=W_f[:, start:end],
+                        cache_state=curr_cache,
+                        attention_mask=m_slice,
+                    )
+                    w_chunks.append(w_c)
+                    if return_telemetry:
+                        for key in stat_lists:
+                            stat_lists[key].append(st[key])
+                W_new = torch.cat(w_chunks, dim=1)
+                new_cache = curr_cache
+                if not return_telemetry:
+                    return W_new, new_cache
+                stats = {key: torch.cat(vals, dim=1) for key, vals in stat_lists.items()}
+            else:
+                W_new, new_cache, stats = self._update_single_chunk(
+                    H_prev=H_prev,
+                    H_next=H_next,
+                    u=u,
+                    W_f=W_f,
+                    cache_state=cache_state,
+                    attention_mask=attention_mask,
+                )
+                if not return_telemetry:
+                    return W_new, new_cache
 
         wf_frob = W_new.detach().norm(dim=(-2, -1))
         telemetry: Dict[str, Any] = {

@@ -187,6 +187,11 @@ def _encode_train_example(
     prompt_ids = tokenizer.encode(prompt, add_special_tokens=True)
     answer_ids = tokenizer.encode(" " + solution + (tokenizer.eos_token or ""), add_special_tokens=False)
 
+    # Reserve room for answer tokens so labels are never all -100 (prevents CE NaN)
+    if len(prompt_ids) + len(answer_ids) > max_len:
+        max_prompt = max(16, max_len - min(len(answer_ids), max_len // 2))
+        prompt_ids = prompt_ids[:max_prompt]
+
     full_ids = (prompt_ids + answer_ids)[:max_len]
     prompt_len = min(len(prompt_ids), len(full_ids))
     labels = ([-100] * prompt_len) + full_ids[prompt_len:]
@@ -492,7 +497,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    encoded_train = [_encode_train_example(tokenizer, r, args.max_len) for r in train_rows]
+    encoded_train = [
+        pair for pair in (_encode_train_example(tokenizer, r, args.max_len) for r in train_rows)
+        if any(lb != -100 for lb in pair[1])
+    ]
 
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
@@ -519,9 +527,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ).to(device)
     for p in base_model.parameters():
         p.requires_grad_(False)
-    if hasattr(base_model, "gradient_checkpointing_enable"):
+    # Rely solely on OuroSynapLoopWrapper's per-UT/per-layer grad_checkpoint (avoid double checkpointing)
+    if hasattr(base_model, "gradient_checkpointing_disable"):
         try:
-            base_model.gradient_checkpointing_enable()
+            base_model.gradient_checkpointing_disable()
         except Exception:
             pass
     base_param_count = sum(p.numel() for p in base_model.parameters())
@@ -567,11 +576,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             train_loss_history: List[Dict[str, Any]] = []
 
             if arm != "vanilla" and args.train_steps > 0 and trainable_params:
-                if hasattr(base_model, "gradient_checkpointing_enable"):
-                    try:
-                        base_model.gradient_checkpointing_enable()
-                    except Exception:
-                        pass
                 optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
                 warmup = max(1, int(0.05 * args.train_steps))
 
@@ -617,6 +621,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             enabled=(device.type == "cuda"),
                         ):
                             loss = _forward_causal_lm(wrapped, input_ids, attn_mask, labels, k_train) / eff_grad_accum
+                        if not torch.isfinite(loss):
+                            continue
                         if use_scaler:
                             scaler.scale(loss).backward()
                         else:

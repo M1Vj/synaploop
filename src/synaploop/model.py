@@ -349,7 +349,9 @@ class Track1LoopedTransformer(nn.Module):
                         wf_next = wf_in
                     else:
                         u = self._compute_entropy_u(tok_logits)
-                        wf_next, _ = self.plasticity.update(h_in, h_next, u, wf_in)  # type: ignore[union-attr]
+                        wf_next, _ = self.plasticity.update(
+                            h_in, h_next, u, wf_in, attention_mask=attention_mask
+                        )  # type: ignore[union-attr]
                     return h_next, wf_next, tok_logits
 
                 if use_ckpt and not record_trajectory:
@@ -374,11 +376,11 @@ class Track1LoopedTransformer(nn.Module):
                     else:
                         if record_trajectory:
                             W_f, _, step_telemetry = self.plasticity.update(
-                                H, H_next, u, W_f, return_telemetry=True
+                                H, H_next, u, W_f, attention_mask=attention_mask, return_telemetry=True
                             )
                             step_telemetry["step"] = k
                         else:
-                            W_f, _ = self.plasticity.update(H, H_next, u, W_f)
+                            W_f, _ = self.plasticity.update(H, H_next, u, W_f, attention_mask=attention_mask)
                     H = H_next
 
             elif self.operloop is not None:
