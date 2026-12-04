@@ -612,7 +612,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         flush=True,
                     )
 
-                if args.ckpt_every > 0 and (step + 1) % args.ckpt_every == 0 and (step + 1) < args.steps:
+                hit_budget = ((step + 1) % 100 == 0) and ((time.monotonic() - t_global) >= args.time_budget_sec)
+                if (args.ckpt_every > 0 and (step + 1) % args.ckpt_every == 0 and (step + 1) < args.steps) or hit_budget:
                     torch.save(
                         {
                             "step": step + 1,
@@ -627,7 +628,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         },
                         run_ckpt_path,
                     )
-                    if (time.monotonic() - t_global) >= args.time_budget_sec:
+                    if hit_budget or (time.monotonic() - t_global) >= args.time_budget_sec:
                         print(
                             f"[run_track1] Time budget hit mid-run at step {step+1}. Saved resumable checkpoint.",
                             flush=True,
@@ -637,6 +638,27 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             if stopped_early_budget:
                 return 0
+
+            # Always persist final trained weights before multi-K eval (in case eval exceeds remaining burst budget)
+            if args.save_ckpt and start_step < args.steps:
+                torch.save(
+                    {
+                        "step": args.steps,
+                        "arm": arm,
+                        "task": args.task,
+                        "seed": seed,
+                        "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
+                        "model_state_dict": model.state_dict(),
+                        "train_loss_history": train_loss_history,
+                    },
+                    run_ckpt_path,
+                )
+                if (time.monotonic() - t_global) >= args.time_budget_sec:
+                    print(
+                        f"[run_track1] Time budget hit after finishing training ({args.steps} steps); saved weights for eval burst.",
+                        flush=True,
+                    )
+                    return 0
 
             # Free training-only optimizer/compiled state before multi-K eval (prevents InfiLoop OOM on 16GB T4)
             del optimizer, scheduler, train_model, train_loader, train_iter

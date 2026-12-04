@@ -46,7 +46,7 @@ from synaploop.tasks.math_eval import (  # noqa: E402
 
 TARGET_TRANSFORMERS_VERSION = "4.55.0"
 OURO_MODEL_ID = "ByteDance/Ouro-1.4B"
-GPU_CU_PER_HOUR = {"H100": 18.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
+GPU_CU_PER_HOUR = {"H100": 18.0, "G4": 10.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
 
 
 def _ensure_transformers_version(skip_check: bool = False) -> str:
@@ -119,12 +119,35 @@ def _detect_hardware() -> Dict[str, Any]:
 
 
 def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
-    """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA."""
-    if vram_gb < 20.0:
-        return 8 if K <= 8 else 4
-    if vram_gb < 50.0:
-        return 32 if K <= 8 else 16
-    return 64 if K <= 4 else 32
+    """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA (~0.1875 MB/tok/loop)."""
+    if vram_gb < 20.0:  # T4 16GB
+        if K <= 4:
+            return 12
+        if K <= 8:
+            return 8
+        return 4
+    if vram_gb < 30.0:  # L4 24GB
+        if K <= 4:
+            return 24
+        if K <= 8:
+            return 12
+        if K <= 12:
+            return 8
+        return 6
+    if vram_gb < 50.0:  # A100-40GB
+        if K <= 4:
+            return 32
+        if K <= 8:
+            return 24
+        if K <= 12:
+            return 16
+        return 12
+    # H100-80GB / G4-96GB
+    if K <= 4:
+        return 64
+    if K <= 12:
+        return 32
+    return 24
 
 
 def _call_with_supported_kwargs(fn: Any, *pos_args: Any, **candidate_kwargs: Any) -> Any:
@@ -594,8 +617,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                             wrapped.load_adapter_state_dict(ck["adapter_state_dict"])
                         else:
                             wrapped.load_state_dict(ck["adapter_state_dict"], strict=False)
-                        optimizer.load_state_dict(ck["optimizer_state_dict"])
-                        scheduler.load_state_dict(ck["scheduler_state_dict"])
+                        if "optimizer_state_dict" in ck:
+                            optimizer.load_state_dict(ck["optimizer_state_dict"])
+                        if "scheduler_state_dict" in ck:
+                            scheduler.load_state_dict(ck["scheduler_state_dict"])
                         start_step = int(ck.get("step", 0))
                         train_loss_history = list(ck.get("train_loss_history", []))
                         print(f"[run_track2] Resumed adapter {adapter_ckpt.name} at step {start_step}", flush=True)
@@ -649,7 +674,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             flush=True,
                         )
 
-                    if (step + 1) % 250 == 0 and (step + 1) < args.train_steps:
+                    hit_budget = ((step + 1) % 25 == 0) and ((time.monotonic() - t_global) >= args.time_budget_sec)
+                    if ((step + 1) % 100 == 0 and (step + 1) < args.train_steps) or hit_budget:
                         state_dict = (
                             wrapped.adapter_state_dict()
                             if hasattr(wrapped, "adapter_state_dict")
@@ -667,17 +693,63 @@ def main(argv: Optional[List[str]] = None) -> int:
                             },
                             adapter_ckpt,
                         )
-                        if (time.monotonic() - t_global) >= args.time_budget_sec:
-                            print("[run_track2] Time budget hit mid-training; checkpoint saved.", flush=True)
+                        if hit_budget:
+                            print(
+                                f"[run_track2] Time budget hit mid-training at step {step+1}/{args.train_steps}; checkpoint saved.",
+                                flush=True,
+                            )
                             return 0
 
-            # Evaluation across eval_ks + cliff_k
+                # Persist trained adapter before evaluation so eval bursts can resume cleanly
+                state_dict = (
+                    wrapped.adapter_state_dict()
+                    if hasattr(wrapped, "adapter_state_dict")
+                    else {k: v.cpu() for k, v in wrapped.state_dict().items() if k in {n for n, p in wrapped.named_parameters() if p.requires_grad}}
+                )
+                torch.save(
+                    {
+                        "step": args.train_steps,
+                        "arm": arm,
+                        "seed": seed,
+                        "adapter_state_dict": state_dict,
+                        "train_loss_history": train_loss_history,
+                    },
+                    adapter_ckpt,
+                )
+                del optimizer, scheduler
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+            # Evaluation across eval_ks + cliff_k (with incremental per-K resume cache)
+            partial_path = results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.partial.json"
             by_k: Dict[str, Any] = {}
+            if partial_path.is_file():
+                try:
+                    cached = json.loads(partial_path.read_text(encoding="utf-8"))
+                    if isinstance(cached.get("by_k"), dict):
+                        by_k = cached["by_k"]
+                        print(
+                            f"[run_track2] Resumed partial eval {partial_path.name} with K={sorted(by_k.keys())}",
+                            flush=True,
+                        )
+                except Exception as exc:
+                    print(f"[run_track2] Warning: failed to load {partial_path.name}: {exc}", flush=True)
+
             all_ks = list(eval_ks)
             if args.cliff_k and args.cliff_k not in all_ks:
                 all_ks.append(args.cliff_k)
 
             for K_eval in all_ks:
+                if str(K_eval) in by_k:
+                    print(f"  [eval {arm}/s{seed}] Skipping already-cached K={K_eval}", flush=True)
+                    continue
+                if (time.monotonic() - t_global) >= args.time_budget_sec:
+                    print(
+                        f"[run_track2] Time budget hit before eval K={K_eval}; partial results saved at {partial_path.name}.",
+                        flush=True,
+                    )
+                    return 0
+
                 eval_bs = _vram_safe_eval_batch_size(hw["vram_gb"], K_eval)
                 is_cliff = (K_eval == args.cliff_k) and (K_eval not in eval_ks)
                 g_rows = gsm8k_eval_rows[: args.cliff_gsm8k_n] if is_cliff else gsm8k_eval_rows
@@ -722,12 +794,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "gsm8k": g_res,
                     "math500": m_res,
                 }
+                partial_path.parent.mkdir(parents=True, exist_ok=True)
+                partial_path.write_text(json.dumps({"by_k": by_k}, indent=2), encoding="utf-8")
                 print(
                     f"  [eval {arm}/s{seed}] K={K_eval} (bs={eval_bs}): "
                     f"GSM8K={g_res['accuracy']:.4f} MATH-500={m_res['accuracy']:.4f} "
                     f"combined={combined_acc:.4f} peak_vram={max(g_res['peak_vram_gb'], m_res['peak_vram_gb']):.2f}GB",
                     flush=True,
                 )
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+            if partial_path.is_file():
+                try:
+                    partial_path.unlink()
+                except OSError:
+                    pass
 
             if args.save_ckpt and arm != "vanilla":
                 state_dict = (
