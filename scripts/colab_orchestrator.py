@@ -33,6 +33,7 @@ DEFAULT_CU_HARD_CAP = 340.0
 # Verified Colab hourly CU burn rates (fallback if balance delta unavailable)
 GPU_CU_PER_HOUR: Dict[str, float] = {
     "H100": 18.0,
+    "G4": 9.5,
     "A100": 7.2,
     "L4": 1.71,
     "T4": 1.17,
@@ -187,7 +188,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         choices=["a0", "a1", "a2a", "a2b", "a2c", "a3", "a4", "custom"],
         help="Execution stage determining default remote entrypoint.",
     )
-    p.add_argument("--gpu", default="H100", choices=["L4", "A100", "H100", "T4"])
+    p.add_argument("--gpu", default="H100", choices=["L4", "A100", "G4", "H100", "T4"])
     p.add_argument("--high-mem", action="store_true", help="Request high-RAM VM shape if supported.")
     p.add_argument("--remote-script", default=None, help="Relative script path (required for --stage custom).")
     p.add_argument("--remote-args", default="", help="Shell-quoted CLI args forwarded to remote script.")

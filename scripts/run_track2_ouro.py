@@ -89,6 +89,14 @@ def _set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def _select_amp_dtype(device: torch.device) -> torch.dtype:
+    """Use bf16 on Ampere+ (sm_80+) and fp16 on Turing (T4 sm_75); fp32 on CPU."""
+    if device.type != "cuda":
+        return torch.float32
+    major, _ = torch.cuda.get_device_capability(device)
+    return torch.bfloat16 if major >= 8 else torch.float16
+
+
 def _detect_hardware() -> Dict[str, Any]:
     if torch.cuda.is_available():
         props = torch.cuda.get_device_properties(0)
@@ -99,17 +107,21 @@ def _detect_hardware() -> Dict[str, Any]:
             if gpu_key in name.upper():
                 rate = r
                 break
+        amp_dt = _select_amp_dtype(torch.device("cuda"))
         return {
             "device": "cuda",
             "gpu_name": name,
             "vram_gb": vram_gb,
             "cu_per_hour": rate,
+            "amp_dtype": str(amp_dt).replace("torch.", ""),
         }
-    return {"device": "cpu", "gpu_name": "cpu", "vram_gb": 0.0, "cu_per_hour": 0.0}
+    return {"device": "cpu", "gpu_name": "cpu", "vram_gb": 0.0, "cu_per_hour": 0.0, "amp_dtype": "float32"}
 
 
 def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
     """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA."""
+    if vram_gb < 20.0:
+        return 8 if K <= 8 else 4
     if vram_gb < 50.0:
         return 32 if K <= 8 else 16
     return 64 if K <= 4 else 32
@@ -345,7 +357,8 @@ def _generate_batch(
         elif "chunk_len" in params:
             gen_kwargs["chunk_len"] = prefill_chunk_len
 
-        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+        amp_dtype = _select_amp_dtype(device)
+        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
             output_ids = gen_fn(**gen_kwargs)
         gen_tokens = output_ids[:, prompt_len:]
         return tokenizer.batch_decode(gen_tokens, skip_special_tokens=True)
@@ -485,11 +498,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
     eval_ks = [int(k.strip()) for k in args.eval_ks.split(",") if k.strip()]
 
+    amp_dtype = _select_amp_dtype(device)
+    # Keep effective batch size identical on 16GB T4 by halving micro-batch and doubling grad_accum
+    eff_bs = args.batch_size
+    eff_grad_accum = args.grad_accum
+    if device.type == "cuda" and hw["vram_gb"] < 20.0 and eff_bs > 2:
+        eff_grad_accum = eff_grad_accum * max(1, eff_bs // 2)
+        eff_bs = 2
+        print(
+            f"[run_track2] 16GB VRAM detected: using micro_bs={eff_bs}, grad_accum={eff_grad_accum} (same eff_bs={eff_bs*eff_grad_accum})",
+            flush=True,
+        )
+
     # Load frozen Ouro-1.4B once and reuse across arms (base weights never mutate)
-    print(f"[run_track2] Loading frozen {args.model_id} in bf16...", flush=True)
+    print(f"[run_track2] Loading frozen {args.model_id} in {amp_dtype}...", flush=True)
     base_model = AutoModelForCausalLM.from_pretrained(
         args.model_id,
-        torch_dtype=torch.bfloat16 if device.type == "cuda" else torch.float32,
+        torch_dtype=amp_dtype,
         trust_remote_code=True,
     ).to(device)
     for p in base_model.parameters():
@@ -574,27 +599,38 @@ def main(argv: Optional[List[str]] = None) -> int:
                         print(f"[run_track2] Warning: adapter resume failed: {exc}", flush=True)
 
                 wrapped.train()
+                use_scaler = device.type == "cuda" and amp_dtype == torch.float16
+                scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
                 rng = random.Random(seed + 4099)
                 for step in range(start_step, args.train_steps):
                     optimizer.zero_grad(set_to_none=True)
                     accum_loss = 0.0
-                    for _micro in range(args.grad_accum):
-                        batch_items = [encoded_train[rng.randrange(len(encoded_train))] for _ in range(args.batch_size)]
+                    for _micro in range(eff_grad_accum):
+                        batch_items = [encoded_train[rng.randrange(len(encoded_train))] for _ in range(eff_bs)]
                         input_ids, attn_mask, labels = _collate_train_batch(
                             batch_items, tokenizer.pad_token_id, device
                         )
                         k_train = rng.choice([4, 8])
                         with torch.amp.autocast(
                             device_type=device.type,
-                            dtype=torch.bfloat16,
+                            dtype=amp_dtype,
                             enabled=(device.type == "cuda"),
                         ):
-                            loss = _forward_causal_lm(wrapped, input_ids, attn_mask, labels, k_train) / args.grad_accum
-                        loss.backward()
+                            loss = _forward_causal_lm(wrapped, input_ids, attn_mask, labels, k_train) / eff_grad_accum
+                        if use_scaler:
+                            scaler.scale(loss).backward()
+                        else:
+                            loss.backward()
                         accum_loss += float(loss.item())
 
-                    torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
-                    optimizer.step()
+                    if use_scaler:
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+                        optimizer.step()
                     scheduler.step()
 
                     if (step + 1) % 100 == 0 or step == start_step or (step + 1) == args.train_steps:

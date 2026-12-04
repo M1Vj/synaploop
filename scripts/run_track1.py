@@ -50,6 +50,14 @@ def _set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def _select_amp_dtype(device: torch.device) -> torch.dtype:
+    """Use bf16 on Ampere+ (sm_80+) and fp16 on Turing (T4 sm_75); fp32 on CPU."""
+    if device.type != "cuda":
+        return torch.float32
+    major, _ = torch.cuda.get_device_capability(device)
+    return torch.bfloat16 if major >= 8 else torch.float16
+
+
 def _detect_hardware() -> Dict[str, Any]:
     if torch.cuda.is_available():
         props = torch.cuda.get_device_properties(0)
@@ -59,13 +67,15 @@ def _detect_hardware() -> Dict[str, Any]:
             if gpu_key in name.upper():
                 rate = r
                 break
+        amp_dt = _select_amp_dtype(torch.device("cuda"))
         return {
             "device": "cuda",
             "gpu_name": name,
             "vram_gb": round(props.total_memory / (1024**3), 2),
             "cu_per_hour": rate,
+            "amp_dtype": str(amp_dt).replace("torch.", ""),
         }
-    return {"device": "cpu", "gpu_name": "cpu", "vram_gb": 0.0, "cu_per_hour": 0.0}
+    return {"device": "cpu", "gpu_name": "cpu", "vram_gb": 0.0, "cu_per_hour": 0.0, "amp_dtype": "float32"}
 
 
 def _call_with_supported_kwargs(fn: Any, *pos_args: Any, **candidate_kwargs: Any) -> Any:
@@ -273,7 +283,7 @@ def evaluate_at_k(
     """Evaluate exact match, token accuracy, stratified buckets, stability, and per-item correctness."""
     model.eval()
     amp_enabled = device.type == "cuda"
-    amp_dtype = torch.bfloat16 if amp_enabled else torch.float32
+    amp_dtype = _select_amp_dtype(device)
 
     all_exact: List[int] = []
     bucket_exact: Dict[str, List[int]] = defaultdict(list)
@@ -434,7 +444,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     amp_enabled = device.type == "cuda"
-    amp_dtype = torch.bfloat16 if amp_enabled else torch.float32
+    amp_dtype = _select_amp_dtype(device)
     eval_loader = DataLoader(
         test_ds,
         batch_size=args.eval_batch_size,
@@ -533,6 +543,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             rng = random.Random(seed + 10007)
 
             train_model.train()
+            use_scaler = amp_enabled and amp_dtype == torch.float16
+            scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
             stopped_early_budget = False
             for step in range(start_step, args.steps):
                 try:
@@ -581,9 +593,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                     print(f"[run_track1] WARNING: Non-finite loss at step {step} for {arm}/seed{seed}", flush=True)
                     break
 
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
-                optimizer.step()
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+                    optimizer.step()
                 scheduler.step()
 
                 if (step + 1) % 250 == 0 or step == start_step or (step + 1) == args.steps:
