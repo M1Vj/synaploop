@@ -532,6 +532,8 @@ class OuroSynapLoopWrapper(nn.Module):
         )
         use_ckpt = self.training and self.config.use_checkpointing and not use_cache
 
+        cur_token_mask = attention_mask[:, -L:] if attention_mask is not None else None
+
         hidden_states_list: List[torch.Tensor] = []
         gate_list: List[torch.Tensor] = []
 
@@ -540,17 +542,38 @@ class OuroSynapLoopWrapper(nn.Module):
             for decoder_layer in inner.layers[:n_layers]:
                 attn_type = getattr(decoder_layer, "attention_type", "full_attention")
                 layer_mask = causal_masks.get(attn_type, causal_masks.get("full_attention"))
-                layer_out = decoder_layer(
-                    hidden_states,
-                    attention_mask=layer_mask,
-                    position_ids=position_ids,
-                    past_key_value=kv_caches if use_cache else None,
-                    use_cache=use_cache,
-                    cache_position=cache_position,
-                    position_embeddings=position_embeddings,
-                    current_ut=current_ut,
-                )
-                hidden_states = layer_out[0] if isinstance(layer_out, tuple) else layer_out
+                if use_ckpt and hidden_states.requires_grad:
+                    def _run_layer(
+                        hs: torch.Tensor,
+                        _layer: nn.Module = decoder_layer,
+                        _mask: Optional[torch.Tensor] = layer_mask,
+                        _ut: int = current_ut,
+                    ) -> torch.Tensor:
+                        out_l = _layer(
+                            hs,
+                            attention_mask=_mask,
+                            position_ids=position_ids,
+                            past_key_value=None,
+                            use_cache=False,
+                            cache_position=cache_position,
+                            position_embeddings=position_embeddings,
+                            current_ut=_ut,
+                        )
+                        return out_l[0] if isinstance(out_l, tuple) else out_l
+
+                    hidden_states = grad_checkpoint(_run_layer, hidden_states, use_reentrant=False)
+                else:
+                    layer_out = decoder_layer(
+                        hidden_states,
+                        attention_mask=layer_mask,
+                        position_ids=position_ids,
+                        past_key_value=kv_caches if use_cache else None,
+                        use_cache=use_cache,
+                        cache_position=cache_position,
+                        position_embeddings=position_embeddings,
+                        current_ut=current_ut,
+                    )
+                    hidden_states = layer_out[0] if isinstance(layer_out, tuple) else layer_out
 
             hidden_states = inner.norm(hidden_states)
 
@@ -588,7 +611,7 @@ class OuroSynapLoopWrapper(nn.Module):
                             u=u_in,
                             W_f=wf_in,
                             cache_state=None,
-                            attention_mask=attention_mask,
+                            attention_mask=cur_token_mask,
                             chunk_len=eff_chunk_len,
                         )
                         return wf_next
@@ -604,7 +627,7 @@ class OuroSynapLoopWrapper(nn.Module):
                         u=u,
                         W_f=W_f,
                         cache_state=prev_cache,
-                        attention_mask=attention_mask,
+                        attention_mask=cur_token_mask,
                         chunk_len=eff_chunk_len,
                     )
                 if new_synap_caches is not None:
