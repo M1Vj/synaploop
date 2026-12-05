@@ -596,7 +596,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_FIG4 -->
 ![Mechanistic Evidence: W_f Cosine Phase Matrix, SVD Effective Rank, and Counterfactual Interventions](figures/fig4_mechanistic_wf_phase.png)
 
-*Figure 4: Left — Step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$ across $K=64$ depth iterations. Center — SVD Shannon-entropy effective rank of $W_f^{(k)}$ and mean stagnation taboo gate $s^{(k)}$ across depth. Right — Causal intervention accuracy at $k = K/2$ comparing clean inference, cross-instance batch-shuffle of $W_f^{(k)}$, and freezing $W_f^{(k)}$.*
+*Figure 4: Left — Step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$ across $K=64$ depth iterations. Center — SVD Shannon-entropy effective rank of $W_f^{(k)}$ and mean stagnation taboo gate $s^{(k)}$ across depth. Right — Causal intervention accuracy at $k = K/2$ comparing clean inference, cross-instance batch-shuffle of $W_f^{(k)}$, and freezing $W_f^{(k)}$. Panel (c) displays difficulty-stratified `taboo_by_bucket` curves (`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`.*
 <!-- AUTO:RESULTS:END:PAPER_FIG4 -->
 
 <!-- AUTO:RESULTS:START:PAPER_MECHANISTIC_PROBES -->
@@ -604,9 +604,13 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 
 | Task | Arm | Source | $K$ | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-$W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ ($k \ge 2$) | $\max \lVert W_f \rVert_F$ |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | manifest (`a1`) | 64 | 9.26% | 9.26% (+0.00%) | 9.26% (+0.00%) | 0.8337 | 0.5942 |
+| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | Stage A4 probe | 64 | 8.89% | 8.89% (+0.00%) | 8.89% (+0.00%) | 0.8345 | 0.5936 |
 
-*Difficulty-stratified `taboo_by_bucket` telemetry (`backtrack_0` / `backtrack_1_4` / `backtrack_ge5`) populates automatically once `results/runs/probes/stage_a4_probes.json` is committed.*
+**Table 7b: Stage A4 Difficulty-Stratified Anti-Hebbian Taboo Activation (`results/runs/probes/stage_a4_probes.json`).**
+
+| Task | Arm | `0` BT Mean $s^{(k)}$ | `1–4` BT Mean $s^{(k)}$ | `≥5` BT Mean $s^{(k)}$ | Additional Buckets |
+|---|---|---:|---:|---:|---|
+| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | 0.2442 (N=256) | 0.2581 (N=256) | 0.3018 (N=256) | — |
 <!-- AUTO:RESULTS:END:PAPER_MECHANISTIC_PROBES -->
 
 **Table 7: Pre-Registered Kill-Criteria Automated Verdict Table.**
@@ -618,7 +622,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
 | **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
 | **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | [PENDING_GPU_RESULTS] | **PENDING** |
-| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8337; shuffle drop: 0.00% | **FAIL** |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8341; shuffle drop: 0.00% | **FAIL** |
 | **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | [PENDING_GPU_RESULTS] | **PENDING** |
 <!-- AUTO:RESULTS:END:PAPER_KILL_CRITERIA -->
 

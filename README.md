@@ -164,7 +164,7 @@ All scientific claims are governed by six falsification gates locked prior to GP
 | **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
 | **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
 | **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | **PENDING** | [PENDING_GPU_RESULTS] |
-| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | **FAIL** | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8337; shuffle drop: 0.00% |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | **FAIL** | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8341; shuffle drop: 0.00% |
 | **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | **PENDING** | [PENDING_GPU_RESULTS] |
 <!-- AUTO:RESULTS:END:README_KILL_CRITERIA -->
 

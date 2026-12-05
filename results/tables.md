@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-05T11:27:12.078651+00:00`
-- Git SHA: `0774b0df5bea8e7c7343d047bc9e600d6719e232`
+- Generated UTC: `2026-12-05T14:28:10.401187+00:00`
+- Git SHA: `f59408216f138583f161ef291dc1e1e1e32f4695`
 - Manifests Compiled: `3`
-- Cumulative CU Logged: `74.17 CU` across `22` leases
+- Cumulative CU Logged: `79.33 CU` across `24` leases
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -13,7 +13,7 @@
 | KC-1 (Autonomous & Clock Confounder) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
-| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8337, shuffle_drop=0.00% |
+| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8341, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **PENDING** | K=8->16 drop=— |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
@@ -44,4 +44,10 @@ _No Track 2 run manifests found yet._
 |---|---|---:|---:|---:|---:|---:|---:|
 | sudoku | FlatLoop | 64 | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
 | sudoku | Loop-FiLM | 64 | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
-| sudoku | SYNAPLOOP (Attempt 1) | 64 | 9.26% | 9.26% (0.00%) | 9.26% (0.00%) | 0.8337 | 0.594 |
+| sudoku | SYNAPLOOP (Attempt 1) | 64 | 8.89% | 8.89% (0.00%) | 8.89% (0.00%) | 0.8345 | 0.594 |
+
+### Difficulty-Stratified Anti-Hebbian Taboo Activation (`stage_a4_probes.json`)
+
+| Task | Arm | 0 Backtracks (Easy) | 1-4 Backtracks (Medium) | >=5 Backtracks (Hard) | Other Buckets |
+|---|---|---:|---:|---:|---|
+| sudoku | SYNAPLOOP (Attempt 1) | 0.2442 (N=256) | 0.2581 (N=256) | 0.3018 (N=256) | — |
