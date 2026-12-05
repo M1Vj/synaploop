@@ -16,9 +16,9 @@ from typing import Any, Dict, List, Optional
 
 
 def _write_jsonl(path: Path, rows: List[Dict[str, Any]]) -> None:
-    with path.open("w", encoding="utf-8") as f:
+    with path.open("w", encoding="utf-8", newline="\n") as f:
         for row in rows:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.write(json.dumps(row, ensure_ascii=True) + "\n")
 
 
 def extract_last_boxed(text: str) -> Optional[str]:
