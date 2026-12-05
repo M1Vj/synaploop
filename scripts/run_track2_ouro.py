@@ -136,12 +136,14 @@ def _detect_hardware() -> Dict[str, Any]:
 
 def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
     """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA (~0.1875 MB/tok/loop)."""
-    if vram_gb < 20.0:  # T4 16GB
+    if vram_gb < 20.0:  # T4 16GB (avoid allocator thrashing on 15.6 GiB usable)
         if K <= 4:
-            return 12
-        if K <= 8:
             return 8
-        return 4
+        if K <= 8:
+            return 6
+        if K <= 12:
+            return 4
+        return 2
     if vram_gb < 30.0:  # L4 24GB
         if K <= 4:
             return 24
@@ -422,6 +424,12 @@ def evaluate_math_dataset(
     max_new_tokens: int,
     device: torch.device,
     prefill_chunk_len: int = 64,
+    *,
+    resume_state: Optional[Dict[str, Any]] = None,
+    on_progress: Optional[Any] = None,
+    t_global: Optional[float] = None,
+    time_budget_sec: Optional[float] = None,
+    empty_cache_each_batch: bool = False,
 ) -> Dict[str, Any]:
     model.eval()
     if device.type == "cuda":
@@ -430,7 +438,62 @@ def evaluate_math_dataset(
 
     correct_flags: List[int] = []
     extracted_non_empty = 0
-    for start in range(0, len(rows), eval_bs):
+    prev_wall = 0.0
+    prev_peak = 0.0
+    if isinstance(resume_state, dict):
+        bits = str(resume_state.get("correct_bits") or "")
+        correct_flags = [1 if ch == "1" else 0 for ch in bits]
+        extracted_non_empty = int(resume_state.get("extracted_non_empty", 0))
+        prev_wall = float(resume_state.get("wall_seconds", 0.0))
+        prev_peak = float(resume_state.get("peak_vram_gb", 0.0))
+
+    start_idx = len(correct_flags)
+    if start_idx > 0 and start_idx < len(rows):
+        print(
+            f"    [eval K={K} {dataset_name}] Resuming from {start_idx}/{len(rows)} examples...",
+            flush=True,
+        )
+
+    def _snapshot(completed: bool) -> Dict[str, Any]:
+        elapsed = round(prev_wall + (time.monotonic() - t0), 2)
+        cur_peak = (
+            round(torch.cuda.max_memory_allocated(device) / (1024**3), 2) if device.type == "cuda" else 0.0
+        )
+        peak_vram_gb = round(max(prev_peak, cur_peak), 2)
+        n = len(correct_flags)
+        acc = float(np.mean(correct_flags)) if n > 0 else 0.0
+        return {
+            "completed": completed,
+            "done": n,
+            "extracted_non_empty": extracted_non_empty,
+            "dataset": dataset_name,
+            "K": int(K),
+            "num_examples": n,
+            "batch_size": int(eval_bs),
+            "accuracy": round(acc, 6),
+            "extraction_rate": round(extracted_non_empty / max(1, n), 6),
+            "wall_seconds": elapsed,
+            "sec_per_example": round(elapsed / max(1, n), 4),
+            "peak_vram_gb": peak_vram_gb,
+            "correct_bits": "".join("1" if c else "0" for c in correct_flags),
+        }
+
+    for start in range(start_idx, len(rows), eval_bs):
+        if (
+            t_global is not None
+            and time_budget_sec is not None
+            and len(correct_flags) > start_idx
+            and (time.monotonic() - t_global) >= time_budget_sec
+        ):
+            snap = _snapshot(completed=False)
+            if on_progress is not None:
+                on_progress(snap)
+            print(
+                f"    [eval K={K} {dataset_name}] Time budget hit at {len(correct_flags)}/{len(rows)}; partial progress saved.",
+                flush=True,
+            )
+            return snap
+
         chunk = rows[start : start + eval_bs]
         prompts = [
             r.get("prompt") or _format_prompt(r.get("question", r.get("problem", "")), dataset_name)
@@ -452,24 +515,22 @@ def evaluate_math_dataset(
             ok = bool(grade_math_answer(pred_ans, gold_ans))
             correct_flags.append(1 if ok else 0)
 
-    elapsed = round(time.monotonic() - t0, 2)
-    peak_vram_gb = (
-        round(torch.cuda.max_memory_allocated(device) / (1024**3), 2) if device.type == "cuda" else 0.0
-    )
-    n = len(correct_flags)
-    acc = float(np.mean(correct_flags)) if n > 0 else 0.0
-    return {
-        "dataset": dataset_name,
-        "K": int(K),
-        "num_examples": n,
-        "batch_size": int(eval_bs),
-        "accuracy": round(acc, 6),
-        "extraction_rate": round(extracted_non_empty / max(1, n), 6),
-        "wall_seconds": elapsed,
-        "sec_per_example": round(elapsed / max(1, n), 4),
-        "peak_vram_gb": peak_vram_gb,
-        "correct_bits": "".join("1" if c else "0" for c in correct_flags),
-    }
+        if empty_cache_each_batch and device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        snap = _snapshot(completed=(len(correct_flags) >= len(rows)))
+        if on_progress is not None:
+            on_progress(snap)
+        batch_num = (start // eval_bs) + 1
+        if batch_num == 1 or batch_num % 4 == 0 or len(correct_flags) >= len(rows):
+            print(
+                f"    [eval K={K} {dataset_name}] {len(correct_flags)}/{len(rows)} "
+                f"acc={snap['accuracy']:.4f} elapsed={snap['wall_seconds']:.1f}s "
+                f"peak_vram={snap['peak_vram_gb']:.2f}GB",
+                flush=True,
+            )
+
+    return _snapshot(completed=True)
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -751,27 +812,45 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
-            # Evaluation across eval_ks + cliff_k (with incremental per-K resume cache)
+            # Evaluation across eval_ks + cliff_k (with incremental per-K and mid-dataset resume cache)
             partial_path = results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.partial.json"
             by_k: Dict[str, Any] = {}
+            in_progress: Dict[str, Any] = {}
             if partial_path.is_file():
                 try:
                     cached = json.loads(partial_path.read_text(encoding="utf-8"))
                     if isinstance(cached.get("by_k"), dict):
                         by_k = cached["by_k"]
+                    if isinstance(cached.get("in_progress"), dict):
+                        in_progress = cached["in_progress"]
+                    if by_k or in_progress:
                         print(
-                            f"[run_track2] Resumed partial eval {partial_path.name} with K={sorted(by_k.keys())}",
+                            f"[run_track2] Resumed partial eval {partial_path.name} "
+                            f"completed_K={sorted(by_k.keys())} in_progress_K={sorted(in_progress.keys())}",
                             flush=True,
                         )
                 except Exception as exc:
                     print(f"[run_track2] Warning: failed to load {partial_path.name}: {exc}", flush=True)
+
+            def _save_partial() -> None:
+                partial_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = partial_path.with_suffix(".partial.tmp")
+                tmp.write_text(
+                    json.dumps({"by_k": by_k, "in_progress": in_progress}, indent=2),
+                    encoding="utf-8",
+                )
+                tmp.replace(partial_path)
+
+            def _strip_eval_meta(rec: Dict[str, Any]) -> Dict[str, Any]:
+                return {k: v for k, v in rec.items() if k not in {"completed", "done", "extracted_non_empty"}}
 
             all_ks = list(eval_ks)
             if args.cliff_k and args.cliff_k not in all_ks:
                 all_ks.append(args.cliff_k)
 
             for K_eval in all_ks:
-                if str(K_eval) in by_k:
+                k_key = str(K_eval)
+                if k_key in by_k:
                     print(f"  [eval {arm}/s{seed}] Skipping already-cached K={K_eval}", flush=True)
                     continue
                 if (time.monotonic() - t_global) >= args.time_budget_sec:
@@ -792,6 +871,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     except Exception:
                         pass
 
+                k_prog = in_progress.setdefault(k_key, {})
+                low_vram = hw["vram_gb"] > 0 and hw["vram_gb"] < 20.0
+
+                def _on_g_prog(snap: Dict[str, Any], _kp: Dict[str, Any] = k_prog) -> None:
+                    _kp["gsm8k"] = snap
+                    _save_partial()
+
                 g_res = evaluate_math_dataset(
                     wrapped,
                     tokenizer,
@@ -802,7 +888,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                     args.max_new_tokens,
                     device,
                     prefill_chunk_len=args.prefill_chunk_len,
+                    resume_state=k_prog.get("gsm8k"),
+                    on_progress=_on_g_prog,
+                    t_global=t_global,
+                    time_budget_sec=args.time_budget_sec,
+                    empty_cache_each_batch=low_vram,
                 )
+                if not g_res.get("completed", True):
+                    return 0
+
+                if (time.monotonic() - t_global) >= args.time_budget_sec:
+                    print(
+                        f"[run_track2] Time budget hit after gsm8k K={K_eval}; partial results saved at {partial_path.name}.",
+                        flush=True,
+                    )
+                    return 0
+
+                def _on_m_prog(snap: Dict[str, Any], _kp: Dict[str, Any] = k_prog) -> None:
+                    _kp["math500"] = snap
+                    _save_partial()
+
                 m_res = evaluate_math_dataset(
                     wrapped,
                     tokenizer,
@@ -813,24 +918,34 @@ def main(argv: Optional[List[str]] = None) -> int:
                     args.max_new_tokens,
                     device,
                     prefill_chunk_len=args.prefill_chunk_len,
+                    resume_state=k_prog.get("math500"),
+                    on_progress=_on_m_prog,
+                    t_global=t_global,
+                    time_budget_sec=args.time_budget_sec,
+                    empty_cache_each_batch=low_vram,
                 )
-                total_n = g_res["num_examples"] + m_res["num_examples"]
-                total_ok = g_res["correct_bits"].count("1") + m_res["correct_bits"].count("1")
+                if not m_res.get("completed", True):
+                    return 0
+
+                g_clean = _strip_eval_meta(g_res)
+                m_clean = _strip_eval_meta(m_res)
+                total_n = g_clean["num_examples"] + m_clean["num_examples"]
+                total_ok = g_clean["correct_bits"].count("1") + m_clean["correct_bits"].count("1")
                 combined_acc = round(total_ok / max(1, total_n), 6)
-                by_k[str(K_eval)] = {
+                by_k[k_key] = {
                     "K": int(K_eval),
                     "is_cliff_probe": bool(is_cliff),
                     "eval_batch_size": int(eval_bs),
                     "combined_acc": combined_acc,
-                    "gsm8k": g_res,
-                    "math500": m_res,
+                    "gsm8k": g_clean,
+                    "math500": m_clean,
                 }
-                partial_path.parent.mkdir(parents=True, exist_ok=True)
-                partial_path.write_text(json.dumps({"by_k": by_k}, indent=2), encoding="utf-8")
+                in_progress.pop(k_key, None)
+                _save_partial()
                 print(
                     f"  [eval {arm}/s{seed}] K={K_eval} (bs={eval_bs}): "
-                    f"GSM8K={g_res['accuracy']:.4f} MATH-500={m_res['accuracy']:.4f} "
-                    f"combined={combined_acc:.4f} peak_vram={max(g_res['peak_vram_gb'], m_res['peak_vram_gb']):.2f}GB",
+                    f"GSM8K={g_clean['accuracy']:.4f} MATH-500={m_clean['accuracy']:.4f} "
+                    f"combined={combined_acc:.4f} peak_vram={max(g_clean['peak_vram_gb'], m_clean['peak_vram_gb']):.2f}GB",
                     flush=True,
                 )
                 if device.type == "cuda":
