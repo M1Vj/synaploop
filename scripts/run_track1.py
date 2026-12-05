@@ -492,10 +492,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 flush=True,
             )
 
+            decay_params = [p for p in model.parameters() if p.requires_grad and p.ndim >= 2]
+            no_decay_params = [p for p in model.parameters() if p.requires_grad and p.ndim < 2]
             optimizer = torch.optim.AdamW(
-                model.parameters(),
+                [
+                    {"params": decay_params, "weight_decay": args.weight_decay},
+                    {"params": no_decay_params, "weight_decay": 0.0},
+                ],
                 lr=args.lr,
-                weight_decay=args.weight_decay,
                 betas=(0.9, 0.95),
             )
             scheduler = torch.optim.lr_scheduler.LambdaLR(

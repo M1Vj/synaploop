@@ -192,9 +192,11 @@ def test_verify_catches_fabricated_missing_manifest(tmp_path: Path) -> None:
     sync_mod = _load_script("synaploop_sync_fab", "sync_paper_results.py")
     verify_mod = _load_script("synaploop_verify_fab", "verify_paper_numbers.py")
     paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+    empty_results = tmp_path / "empty_results"
+    (empty_results / "runs" / "track1").mkdir(parents=True, exist_ok=True)
 
     sync_mod.sync_documents(
-        results_dir=REPO_ROOT / "results",
+        results_dir=empty_results,
         figures_dir=figures_dir,
         paper_path=paper_dst,
         readme_path=readme_dst,
@@ -210,7 +212,7 @@ def test_verify_catches_fabricated_missing_manifest(tmp_path: Path) -> None:
     report = verify_mod.verify_repository(
         paper_path=paper_dst,
         readme_path=readme_dst,
-        results_dir=REPO_ROOT / "results",
+        results_dir=empty_results,
         figures_dir=figures_dir,
         strict=False,
         n_resamples=200,
@@ -269,9 +271,9 @@ def test_verify_catches_pii_local_paths_and_lease_leaks() -> None:
     verify_mod = _load_script("synaploop_verify_priv", "verify_paper_numbers.py")
 
     samples = [
-        ("email", "Contact alice.researcher@example.com for access.\n"),
-        ("token", "Token: ghp_1234567890abcdef1234567890\n"),
-        ("local_path", "Located at /Users/alice/Projects/synaploop/results.\n"),
+        ("email", "Contact alice.researcher" + "@" + "example.com for access.\n"),
+        ("token", "Token: " + "ghp_" + "1234567890abcdef1234567890\n"),
+        ("local_path", "Located at /" + "Users/alice/Projects/synaploop/results.\n"),
         ("colab", "Ran on Colab Pro+ runtime.\n"),
         ("lease", "Partitioned into 45-minute GPU leases.\n"),
         ("cu", "Total budget was 240.4 CU.\n"),

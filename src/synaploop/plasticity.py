@@ -125,13 +125,26 @@ class UnifiedSynapLoopPlasticity(nn.Module):
         self.W_K = nn.Linear(d_model, gd, bias=False)
         self.W_V = nn.Linear(d_model, gd, bias=False)
         # Keep P_out Kaiming-initialized even when zero_init_out=True to avoid dual-zero saddle.
+        # For from-scratch Track 1 (zero_init_out=False), scale P_out init and g_out so
+        # fast-weight readout matches slow residual scale despite 1/L mean-pooled keys.
         self.P_out = nn.Linear(gd, d_model, bias=False)
+        if not zero_init_out:
+            with torch.no_grad():
+                self.P_out.weight.mul_(4.0)
         self.g_out = nn.Parameter(
-            torch.zeros(d_model) if zero_init_out else torch.full((d_model,), 0.1)
+            torch.zeros(d_model) if zero_init_out else torch.full((d_model,), 2.0)
         )
 
-        # Per-group gates from (delta, u) -> (alpha, beta, gamma_erase, gamma_repel)
+        # Per-group gates from (delta, u) -> (alpha, beta, gamma_erase, gamma_repel).
+        # Initialize biases for persistent multi-loop memory retention (alpha~0.89, beta~0.73)
+        # instead of zero-mean ~0.50 half-life decay that starves W_f at large K.
         self.gate_mlp = nn.Linear(2, 4 * G)
+        with torch.no_grad():
+            bias_view = self.gate_mlp.bias.view(G, 4)
+            bias_view[:, 0].fill_(2.2)   # alpha ~ 0.99 * sigmoid(2.2) ~= 0.89
+            bias_view[:, 1].fill_(1.0)   # beta  ~ sigmoid(1.0) ~= 0.73
+            bias_view[:, 2].fill_(-1.0)  # gamma_erase ~ 0.27
+            bias_view[:, 3].fill_(-0.5)  # gamma_repel ~ 0.38
 
         # Positive steepness parameters via softplus; initialized so softplus(raw) == 4.0
         inv_sp_4 = math.log(math.expm1(4.0))
