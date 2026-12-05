@@ -774,7 +774,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[run_track1] Wrote manifest -> {manifest_path} ({wall_sec:.1f}s)", flush=True)
 
             if device.type == "cuda":
-                del model, train_model, optimizer, scheduler
+                del model
                 torch.cuda.empty_cache()
 
     print(f"[run_track1] Done. Completed {completed_runs} runs in {time.monotonic() - t_global:.1f}s.", flush=True)

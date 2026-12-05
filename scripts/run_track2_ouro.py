@@ -71,10 +71,26 @@ def _ensure_transformers_version(skip_check: bool = False) -> str:
             flush=True,
         )
         subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", f"transformers=={TARGET_TRANSFORMERS_VERSION}"]
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--no-cache-dir",
+                f"transformers=={TARGET_TRANSFORMERS_VERSION}",
+                "huggingface-hub>=0.34.0,<0.36.0",
+            ]
         )
         # Reload if already imported
-        for mod_name in [k for k in list(sys.modules) if k == "transformers" or k.startswith("transformers.")]:
+        for mod_name in [
+            k
+            for k in list(sys.modules)
+            if k == "transformers"
+            or k.startswith("transformers.")
+            or k == "huggingface_hub"
+            or k.startswith("huggingface_hub.")
+        ]:
             del sys.modules[mod_name]
     import transformers
 
@@ -517,7 +533,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         flush=True,
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id, trust_remote_code=True)
+    model_source = args.model_id
+    use_local_only = False
+    if not args.skip_version_check and not Path(model_source).exists():
+        from huggingface_hub import snapshot_download
+
+        print(f"[run_track2] Downloading snapshot for {args.model_id}...", flush=True)
+        model_source = snapshot_download(repo_id=args.model_id)
+        use_local_only = True
+
+    tok_kwargs: Dict[str, Any] = {"trust_remote_code": True}
+    if use_local_only:
+        tok_kwargs["local_files_only"] = True
+    tokenizer = AutoTokenizer.from_pretrained(model_source, **tok_kwargs)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -544,10 +572,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # Load frozen Ouro-1.4B once and reuse across arms (base weights never mutate)
     print(f"[run_track2] Loading frozen {args.model_id} in {amp_dtype}...", flush=True)
+    model_kwargs: Dict[str, Any] = {"torch_dtype": amp_dtype, "trust_remote_code": True}
+    if use_local_only:
+        model_kwargs["local_files_only"] = True
     base_model = AutoModelForCausalLM.from_pretrained(
-        args.model_id,
-        torch_dtype=amp_dtype,
-        trust_remote_code=True,
+        model_source,
+        **model_kwargs,
     ).to(device)
     for p in base_model.parameters():
         p.requires_grad_(False)
