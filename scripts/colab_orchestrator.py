@@ -1,4 +1,4 @@
-#!/Users/vjmabansag/.local/share/uv/tools/google-colab-cli/bin/python
+#!/usr/bin/env python3
 """Local-side resumable Colab GPU lease orchestrator for SYNAPLOOP.
 
 Loads the external lease broker dynamically via --lease-broker or COLAB_LEASE_BROKER

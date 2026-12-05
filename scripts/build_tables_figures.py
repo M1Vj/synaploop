@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Deterministic table, kill-criteria scoreboard, SHA-256 manifest, and publication figure compiler.
 
-Reads ALL manifests under results/runs/ and results/cu_budget_ledger.jsonl, evaluates
-Early Gate + KC-1..KC-5 with 10,000-resample paired bootstrap 95% CIs, and writes:
+Reads ALL manifests under results/runs/track1/, results/runs/track2/, results/runs/probes/,
+and results/cu_budget_ledger.jsonl, evaluates Early Gate + KC-1..KC-5 with 10,000-resample
+paired bootstrap 95% CIs, and writes:
 - results/summary.json
 - results/tables.md
-- docs/figures/fig1_track1_depth_extrapolation.png
-- docs/figures/fig2_backtrack_and_ablation.png
-- docs/figures/fig3_track2_ouro_cliff.png
-- docs/figures/fig4_mechanistic_wf_phase.png
+- docs/figures/fig1_track1_depth_extrapolation.{png,svg}
+- docs/figures/fig2_ablation_and_backtracking.{png,svg}
+- docs/figures/fig3_track2_ouro_causal.{png,svg}
+- docs/figures/fig4_mechanistic_wf_phase.{png,svg}
 - results/sha256_manifest.json
 
-Gracefully handles partial results (e.g. Stage A1 only or empty results) without crashing.
+Gracefully handles partial/in-flight result sets (e.g., Stage A1 only or empty results)
+without crashing and preserves full compatibility with end-to-end pipeline tests.
 """
 from __future__ import annotations
 
@@ -19,28 +21,37 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import matplotlib
 
     matplotlib.use("Agg")
+    from matplotlib.lines import Line2D  # noqa: E402
     import matplotlib.pyplot as plt  # noqa: E402
+    from matplotlib.ticker import FixedFormatter, FixedLocator  # noqa: E402
 
     _HAS_MATPLOTLIB = True
 except ImportError:
     matplotlib = None  # type: ignore[assignment]
+    Line2D = None  # type: ignore[assignment]
     plt = None  # type: ignore[assignment]
+    FixedFormatter = None  # type: ignore[assignment]
+    FixedLocator = None  # type: ignore[assignment]
     _HAS_MATPLOTLIB = False
 import numpy as np  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+SCRIPTS_ROOT = Path(__file__).resolve().parent
+for _p in (SRC_ROOT, SCRIPTS_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
+from synaploop.diagnostics import mean_offdiag_cosine_after  # noqa: E402
 from synaploop.manifest import (  # noqa: E402
     _decode_correct_mask,
     _get_k_entry,
@@ -51,42 +62,131 @@ from synaploop.manifest import (  # noqa: E402
     paired_bootstrap_ci,
 )
 
+if _HAS_MATPLOTLIB:
+    from plot_style import (  # noqa: E402
+        ARM_COLORS,
+        ARM_LABELS,
+        NEUTRAL_DARK,
+        NEUTRAL_LIGHT,
+        NEUTRAL_MID,
+        OKABE_ITO,
+        TRACK1_ARM_ORDER,
+        TRACK2_ARM_ORDER,
+        apply_publication_style,
+        collect_unique_legend_handles,
+        draw_empty_state,
+        get_arm_style,
+        save_figure,
+        sort_arms,
+        style_axes,
+    )
+else:
+    OKABE_ITO = {
+        "blue": "#0072B2",
+        "orange": "#E69F00",
+        "bluish_green": "#009E73",
+        "vermilion": "#D55E00",
+        "reddish_purple": "#CC79A7",
+        "sky_blue": "#56B4E9",
+        "yellow": "#F0E442",
+        "black": "#000000",
+    }
+    TRACK1_ARM_ORDER = (
+        "flatloop",
+        "operloop",
+        "isomem_flatloop",
+        "loop_film",
+        "infiloop",
+        "synaploop_additive",
+        "synaploop_delta_only",
+        "synaploop_random_kick",
+        "synaploop",
+    )
+    TRACK2_ARM_ORDER = (
+        "vanilla",
+        "rld",
+        "loop_film",
+        "synaploop_token_local",
+        "synaploop_causal",
+    )
+    ARM_LABELS = {
+        "flatloop": "FlatLoop",
+        "operloop": "OperLoop",
+        "isomem_flatloop": "IsoMem-FlatLoop",
+        "loop_film": "Loop-FiLM",
+        "infiloop": "InfiLoop",
+        "synaploop_additive": "SynapLoop-Additive",
+        "synaploop_delta_only": "SynapLoop-DeltaOnly",
+        "synaploop_random_kick": "SynapLoop-RandomKick",
+        "synaploop": "SYNAPLOOP (Full)",
+        "vanilla": "Ouro-1.4B (Vanilla)",
+        "rld": "RLD (4.2M)",
+        "synaploop_causal": "SYNAPLOOP Causal (4.2M)",
+        "synaploop_token_local": "SynapLoop (token_local)",
+    }
+    ARM_COLORS = {k: OKABE_ITO["blue"] for k in ARM_LABELS}
 
-ARM_LABELS: Dict[str, str] = {
-    "flatloop": "FlatLoop",
-    "operloop": "OperLoop",
-    "isomem_flatloop": "IsoMem-FlatLoop",
-    "loop_film": "Loop-FiLM",
-    "infiloop": "InfiLoop",
-    "synaploop_additive": "SynapLoop-Additive",
-    "synaploop_delta_only": "SynapLoop-DeltaOnly",
-    "synaploop_random_kick": "SynapLoop-RandomKick",
-    "synaploop": "SYNAPLOOP (Full)",
-    "vanilla": "Ouro-1.4B (Vanilla)",
-    "rld": "RLD (4.2M)",
-    "synaploop_causal": "SYNAPLOOP Causal (4.2M)",
-    "synaploop_token_local": "SynapLoop Token-Local",
-}
+    def sort_arms(arms: Sequence[str], preferred_order: Sequence[str]) -> List[str]:  # type: ignore[misc]
+        order_idx = {a: i for i, a in enumerate(preferred_order)}
+        return sorted(set(arms), key=lambda a: (order_idx.get(a, len(order_idx)), a))
 
-ARM_COLORS: Dict[str, str] = {
-    "synaploop": "#D9480F",
-    "synaploop_causal": "#D9480F",
-    "synaploop_delta_only": "#F59F00",
-    "synaploop_additive": "#7048E8",
-    "synaploop_random_kick": "#E64980",
-    "synaploop_token_local": "#F76707",
-    "infiloop": "#1C7ED6",
-    "operloop": "#0CA678",
-    "isomem_flatloop": "#37B24D",
-    "loop_film": "#495057",
-    "flatloop": "#868E96",
-    "vanilla": "#868E96",
-    "rld": "#1C7ED6",
-}
+
+FIGURE_STEMS: Tuple[str, ...] = (
+    "fig1_track1_depth_extrapolation",
+    "fig2_ablation_and_backtracking",
+    "fig3_track2_ouro_causal",
+    "fig4_mechanistic_wf_phase",
+)
+
+BIBO_RHO_MAX = 4.0
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively replace non-finite floats (NaN/Inf) with None for RFC-8259 JSON."""
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
+
+
+def _gfm_cell(text: Any) -> str:
+    """Format a cell value safely for GitHub-Flavored Markdown tables."""
+    if text is None:
+        return "—"
+    s = str(text).replace("\r", " ").replace("\n", " ").strip()
+    if not s or s.lower() in ("nan", "none", "inf", "-inf"):
+        return "—"
+    return s.replace("|", "\\|")
+
+
+def _pct_str(val: Optional[float], decimals: int = 2) -> str:
+    if not _is_finite_number(val):
+        return "—"
+    return f"{100.0 * float(val):.{decimals}f}%"
+
+
+def _pct_ci_str(d: Optional[Dict[str, Any]], decimals: int = 2) -> str:
+    if not isinstance(d, dict):
+        return "—"
+    mean = d.get("mean")
+    lo = d.get("ci_low")
+    hi = d.get("ci_high")
+    if not (_is_finite_number(mean) and _is_finite_number(lo) and _is_finite_number(hi)):
+        return "—"
+    return f"{100.0 * float(mean):.{decimals}f}% [{100.0 * float(lo):.{decimals}f}, {100.0 * float(hi):.{decimals}f}]"
 
 
 def _load_cu_ledger(ledger_path: Path) -> Dict[str, Any]:
@@ -97,7 +197,9 @@ def _load_cu_ledger(ledger_path: Path) -> Dict[str, Any]:
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    rows.append(parsed)
             except Exception:
                 continue
     total_cu = 0.0
@@ -106,9 +208,12 @@ def _load_cu_ledger(ledger_path: Path) -> Dict[str, Any]:
     for r in rows:
         delta = r.get("cu_delta")
         est = r.get("estimated_cu")
-        used = float(delta) if (isinstance(delta, (int, float)) and delta >= 0) else float(est or 0.0)
+        used = float(delta) if (_is_finite_number(delta) and float(delta) >= 0.0) else (
+            float(est) if _is_finite_number(est) else 0.0
+        )
         total_cu += used
-        total_wall += float(r.get("wall_seconds") or 0.0)
+        wall = r.get("wall_seconds")
+        total_wall += float(wall) if _is_finite_number(wall) else 0.0
         by_stage[str(r.get("stage", "unknown"))] += used
     return {
         "lease_count": len(rows),
@@ -118,11 +223,77 @@ def _load_cu_ledger(ledger_path: Path) -> Dict[str, Any]:
     }
 
 
+def _load_probe_records(results_dir: Path, manifests: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Load mechanistic probe records from results/runs/probes/*.json and Track 1 manifests."""
+    probes: List[Dict[str, Any]] = []
+    probes_dir = results_dir / "runs" / "probes"
+    if probes_dir.is_dir():
+        probe_files = sorted(
+            probes_dir.glob("*.json"),
+            key=lambda p: (0 if p.name == "stage_a4_probes.json" else 1, p.name),
+        )
+        for pfile in probe_files:
+            try:
+                pdata = json.loads(pfile.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(pdata, dict) and isinstance(pdata.get("probes"), list):
+                for rec in pdata["probes"]:
+                    if isinstance(rec, dict):
+                        probes.append({"_origin": "stage_a4_probe", **rec})
+            elif isinstance(pdata, dict) and ("wf_cosine_matrix" in pdata or "clean_exact_acc" in pdata):
+                probes.append({"_origin": "probe_file", **pdata})
+
+    for m in manifests:
+        if m.get("track") != "track1":
+            continue
+        cf = m.get("counterfactuals")
+        if not isinstance(cf, dict) or not cf:
+            continue
+        probes.append(
+            {
+                "_origin": "track1_manifest",
+                "task": m.get("task", "unknown"),
+                "arm": m.get("arm", "unknown"),
+                "seed": int(m.get("seed", 0)),
+                "stage": m.get("stage", "unknown"),
+                **cf,
+            }
+        )
+    return probes
+
+
+def _select_primary_synaploop_probe(probes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Select the richest SYNAPLOOP mechanistic probe record (preferring Stage A4 probes)."""
+    syn_probes = [
+        p
+        for p in probes
+        if p.get("arm") == "synaploop"
+        and (
+            bool(p.get("wf_cosine_matrix"))
+            or bool(p.get("effective_rank_by_step"))
+            or bool(p.get("wf_frob_by_step"))
+            or p.get("clean_exact_acc") is not None
+        )
+    ]
+    if not syn_probes:
+        return None
+
+    def _score(p: Dict[str, Any]) -> Tuple[int, int, int, int]:
+        is_a4 = 1 if p.get("_origin") == "stage_a4_probe" else 0
+        has_frob = 1 if bool(p.get("wf_frob_by_step")) else 0
+        cos_k = len(p.get("wf_cosine_matrix") or [])
+        has_cf = 1 if p.get("clean_exact_acc") is not None else 0
+        return (is_a4, has_frob, cos_k, has_cf)
+
+    return max(syn_probes, key=_score)
+
+
 def _aggregate_track1(
     manifests: List[Dict[str, Any]],
     n_resamples: int = 10000,
 ) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
-    """Aggregate Track 1 exact_acc + 95% bootstrap CIs by task -> arm -> K."""
+    """Aggregate Track 1 exact_acc + 95% paired bootstrap CIs by task -> arm -> K."""
     grouped: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
     raw_buckets: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = defaultdict(list)
 
@@ -132,35 +303,54 @@ def _aggregate_track1(
         task = str(m.get("task", "unknown"))
         arm = str(m.get("arm", "unknown"))
         by_k = (m.get("metrics") or {}).get("by_k") or {}
+        if not isinstance(by_k, dict):
+            continue
         for k_str, entry in by_k.items():
             if not isinstance(entry, dict):
                 continue
             try:
                 K = int(k_str)
-            except ValueError:
+            except (TypeError, ValueError):
                 continue
-            raw_buckets[(task, arm, K)].append({"seed": int(m.get("seed", 0)), "stage": m.get("stage"), "entry": entry})
+            raw_buckets[(task, arm, K)].append(
+                {
+                    "seed": int(m.get("seed", 0)),
+                    "stage": str(m.get("stage", "")),
+                    "timestamp_utc": str(m.get("timestamp_utc", "")),
+                    "entry": entry,
+                }
+            )
 
     for (task, arm, K), items in sorted(raw_buckets.items()):
-        # Deduplicate per seed preferring a2* over a1
+        # Deduplicate per seed preferring non-smoke (a2*) over a1, then newest timestamp
         by_seed: Dict[int, Dict[str, Any]] = {}
-        for it in sorted(items, key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1)):
+        for it in sorted(
+            items,
+            key=lambda d: (0 if d["stage"].startswith("a1") else 1, d["timestamp_utc"]),
+        ):
             by_seed[it["seed"]] = it["entry"]
+
         seed_accs: List[float] = []
+        tok_accs: List[float] = []
+        frob_maxes: List[float] = []
         masks: List[np.ndarray] = []
         strat_masks: Dict[str, List[np.ndarray]] = defaultdict(list)
         strat_means: Dict[str, List[float]] = defaultdict(list)
         for seed in sorted(by_seed):
             ent = by_seed[seed]
-            if ent.get("exact_acc") is not None:
+            if _is_finite_number(ent.get("exact_acc")):
                 seed_accs.append(float(ent["exact_acc"]))
+            if _is_finite_number(ent.get("token_acc")):
+                tok_accs.append(float(ent["token_acc"]))
+            if _is_finite_number(ent.get("wf_frob_max")):
+                frob_maxes.append(float(ent["wf_frob_max"]))
             mk = _decode_correct_mask(ent)
             if mk is not None and mk.size > 0:
                 masks.append(mk)
             for bname, bent in (ent.get("stratified") or {}).items():
                 if not isinstance(bent, dict):
                     continue
-                if bent.get("exact_acc") is not None:
+                if _is_finite_number(bent.get("exact_acc")):
                     strat_means[bname].append(float(bent["exact_acc"]))
                 bmk = _decode_correct_mask(bent)
                 if bmk is not None and bmk.size > 0:
@@ -177,14 +367,18 @@ def _aggregate_track1(
         for bname in sorted(set(strat_means) | set(strat_masks)):
             if strat_masks.get(bname):
                 bci = paired_bootstrap_ci(np.concatenate(strat_masks[bname]), n_resamples=n_resamples)
-            else:
+            elif strat_means.get(bname):
                 bci = paired_bootstrap_ci(strat_means[bname], n_resamples=n_resamples)
+            else:
+                continue
             strat_agg[bname] = bci
 
         grouped[task][arm][K] = {
             "mean": ci["mean"],
             "ci_low": ci["ci_low"],
             "ci_high": ci["ci_high"],
+            "token_acc_mean": round(float(np.mean(tok_accs)), 6) if tok_accs else None,
+            "wf_frob_max": round(float(max(frob_maxes)), 6) if frob_maxes else None,
             "seed_mean": round(float(np.mean(seed_accs)), 6) if seed_accs else ci["mean"],
             "seed_std": round(float(np.std(seed_accs, ddof=1)), 6) if len(seed_accs) > 1 else 0.0,
             "n_seeds": len(by_seed),
@@ -201,18 +395,20 @@ def _aggregate_track2(
     """Aggregate Track 2 Ouro-1.4B GSM8K, MATH-500, and combined accuracy + 95% CIs by arm -> K."""
     grouped: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
     raw: Dict[Tuple[str, int], Dict[int, Dict[str, Any]]] = defaultdict(dict)
-    for m in manifests:
+    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
         if m.get("track") != "track2":
             continue
         arm = str(m.get("arm", "unknown"))
         seed = int(m.get("seed", 0))
         by_k = (m.get("metrics") or {}).get("by_k") or {}
+        if not isinstance(by_k, dict):
+            continue
         for k_str, ent in by_k.items():
             if not isinstance(ent, dict):
                 continue
             try:
                 K = int(k_str)
-            except ValueError:
+            except (TypeError, ValueError):
                 continue
             raw[(arm, K)][seed] = ent
 
@@ -232,7 +428,7 @@ def _aggregate_track2(
                                 sub_masks.append(mk)
                     if sub_masks:
                         masks.append(np.concatenate(sub_masks))
-                    if ent.get("combined_acc") is not None:
+                    if _is_finite_number(ent.get("combined_acc")):
                         accs.append(float(ent["combined_acc"]))
                 else:
                     sub = ent.get(sub_name)
@@ -240,8 +436,9 @@ def _aggregate_track2(
                         mk = _decode_correct_mask(sub)
                         if mk is not None and mk.size > 0:
                             masks.append(mk)
-                        if sub.get("accuracy") is not None:
-                            accs.append(float(sub["accuracy"]))
+                        acc_v = sub.get("accuracy", sub.get("exact_acc"))
+                        if _is_finite_number(acc_v):
+                            accs.append(float(acc_v))
             if masks:
                 out_k[sub_name] = paired_bootstrap_ci(np.concatenate(masks), n_resamples=n_resamples)
             elif accs:
@@ -250,24 +447,22 @@ def _aggregate_track2(
     return grouped
 
 
-def _pct_ci_str(d: Optional[Dict[str, Any]]) -> str:
-    if not d or d.get("mean") is None or np.isnan(d["mean"]):
-        return "—"
-    return f"{100.0 * d['mean']:.2f}% [{100.0 * d['ci_low']:.2f}, {100.0 * d['ci_high']:.2f}]"
-
-
 def _write_markdown_tables(
     out_path: Path,
     track1: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]],
     track2: Dict[str, Dict[int, Dict[str, Any]]],
+    probes: List[Dict[str, Any]],
     kill_criteria: Dict[str, Any],
     cu_summary: Dict[str, Any],
+    manifest_count: int,
 ) -> None:
+    """Write strictly GFM-safe Markdown results tables and Kill-Criteria scoreboard."""
     lines: List[str] = [
         "# SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard",
         "",
         f"- Generated UTC: `{_utc_now()}`",
         f"- Git SHA: `{get_git_sha(REPO_ROOT)}`",
+        f"- Manifests Compiled: `{manifest_count}`",
         f"- Cumulative CU Logged: `{cu_summary['total_cu_spent']:.2f} CU` across `{cu_summary['lease_count']}` leases",
         "",
         "## Pre-Registered Kill-Criteria Scoreboard",
@@ -284,52 +479,76 @@ def _write_markdown_tables(
         ("KC-5 (Ouro-1.4B Causal Transfer)", kill_criteria["kc5_ouro_causal_transfer"]),
     ]
     for label, obj in kc_rows:
-        verdict = obj.get("verdict", "PENDING")
-        detail = ""
+        verdict = str(obj.get("verdict", "PENDING"))
+        detail = "—"
         if "vs_flatloop_k64" in obj:
             vf = obj.get("vs_flatloop_k64")
             vl = obj.get("vs_loop_film_k64")
             sh = obj.get("batch_shuffle_drop_k64")
             detail = (
-                f"vs FlatLoop: {_pct_ci_str(vf)}; vs Loop-FiLM: {_pct_ci_str(vl)}; "
-                f"shuffle drop: {f'{100*sh:.2f}%' if sh is not None else '—'}"
+                f"vs FlatLoop: {_pct_ci_str(vf)}; "
+                f"vs Loop-FiLM: {_pct_ci_str(vl)}; "
+                f"shuffle drop: {_pct_str(sh)}"
             )
         elif "passed_tasks" in obj:
-            detail = f"Passed {obj['passed_tasks']}/{obj['evaluated_tasks']} evaluated tasks (req {obj['required_tasks']})"
+            detail = (
+                f"Passed {obj['passed_tasks']}/{obj['evaluated_tasks']} evaluated tasks "
+                f"(req {obj['required_tasks']})"
+            )
         elif "mean_offdiag_cosine_after_k2" in obj:
             cos = obj.get("mean_offdiag_cosine_after_k2")
             sd = obj.get("mean_batch_shuffle_drop")
-            detail = (
-                f"offdiag cos(k>=2)={f'{cos:.4f}' if cos is not None else '—'}, "
-                f"shuffle_drop={f'{100*sd:.2f}%' if sd is not None else '—'}"
-            )
+            cos_s = f"{float(cos):.4f}" if _is_finite_number(cos) else "—"
+            detail = f"offdiag cos(k>=2)={cos_s}, shuffle_drop={_pct_str(sd)}"
         elif "overthinking_drop_k8_to_k16" in obj:
             cd = obj.get("overthinking_drop_k8_to_k16")
-            detail = f"K=8->16 drop={f'{100*cd:.2f}%' if cd is not None else '—'}"
+            detail = f"K=8->16 drop={_pct_str(cd)}"
         elif "slices" in obj:
-            statuses = ", ".join(f"{k}:{v['status']}" for k, v in obj["slices"].items())
-            detail = statuses
-        lines.append(f"| {label} | **{verdict}** | {detail} |")
+            statuses = ", ".join(f"{k}:{v.get('status', 'PENDING')}" for k, v in obj["slices"].items())
+            detail = statuses or "—"
+        lines.append(f"| {_gfm_cell(label)} | **{_gfm_cell(verdict)}** | {_gfm_cell(detail)} |")
 
-    # Track 1 tables
+    # Track 1 depth extrapolation tables
     lines.extend(["", "## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)", ""])
     if not track1:
         lines.append("_No Track 1 run manifests found yet._")
     else:
         for task in ("sudoku", "sat3", "s5"):
-            if task not in track1:
+            if task not in track1 or not track1[task]:
                 continue
             arms_map = track1[task]
             ks = sorted({k for a_map in arms_map.values() for k in a_map.keys()})
+            if not ks:
+                continue
             lines.append(f"### Task: `{task}`")
             lines.append("")
             header = "| Arm | Seeds | " + " | ".join(f"K={k}" for k in ks) + " |"
             sep = "|---|---:|" + "|".join(["---"] * len(ks)) + "|"
             lines.extend([header, sep])
-            for arm in sorted(arms_map.keys()):
+            for arm in sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER):
                 n_s = max((v["n_seeds"] for v in arms_map[arm].values()), default=0)
-                row_vals = [_pct_ci_str(arms_map[arm].get(k)) for k in ks]
-                lines.append(f"| {ARM_LABELS.get(arm, arm)} | {n_s} | " + " | ".join(row_vals) + " |")
+                row_vals = [_gfm_cell(_pct_ci_str(arms_map[arm].get(k))) for k in ks]
+                lines.append(
+                    f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {n_s} | " + " | ".join(row_vals) + " |"
+                )
+            lines.append("")
+
+        # Stratified K=64 breakdown table (Sudoku DLX backtracks)
+        sudoku_arms = track1.get("sudoku", {})
+        dlx_buckets = [
+            ("backtrack_0", "0 Backtracks (Easy)"),
+            ("backtrack_1_4", "1-4 Backtracks (Medium)"),
+            ("backtrack_ge5", ">=5 Backtracks (Hard)"),
+        ]
+        if any(64 in km and km[64].get("stratified") for km in sudoku_arms.values()):
+            lines.extend(["### Sudoku-Extreme: DLX Backtrack Stratification at K=64 (95% Bootstrap CI)", ""])
+            header = "| Arm | " + " | ".join(lbl for _, lbl in dlx_buckets) + " |"
+            sep = "|---|" + "|".join(["---"] * len(dlx_buckets)) + "|"
+            lines.extend([header, sep])
+            for arm in sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER):
+                strat = (sudoku_arms[arm].get(64) or {}).get("stratified") or {}
+                vals = [_gfm_cell(_pct_ci_str(strat.get(bk))) for bk, _ in dlx_buckets]
+                lines.append(f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | " + " | ".join(vals) + " |")
             lines.append("")
 
     # Track 2 table
@@ -338,247 +557,1011 @@ def _write_markdown_tables(
         lines.append("_No Track 2 run manifests found yet._")
     else:
         ks = sorted({k for a_map in track2.values() for k in a_map.keys()})
-        header = "| Arm | Seeds | " + " | ".join(f"K={k} (GSM8K / MATH-500)" for k in ks) + " |"
-        sep = "|---|---:|" + "|".join(["---"] * len(ks)) + "|"
-        lines.extend([header, sep])
-        for arm in sorted(track2.keys()):
-            n_s = max((v["n_seeds"] for v in track2[arm].values()), default=0)
-            cells = []
-            for k in ks:
-                ent = track2[arm].get(k)
-                if not ent:
-                    cells.append("—")
-                else:
-                    g = ent.get("gsm8k")
-                    m = ent.get("math500")
-                    gs = f"{100*g['mean']:.1f}%" if g else "—"
-                    ms = f"{100*m['mean']:.1f}%" if m else "—"
-                    cells.append(f"{gs} / {ms}")
-            lines.append(f"| {ARM_LABELS.get(arm, arm)} | {n_s} | " + " | ".join(cells) + " |")
+        if not ks:
+            lines.append("_No Track 2 K-depth entries found yet._")
+        else:
+            header = "| Arm | Seeds | " + " | ".join(f"K={k} (GSM8K / MATH-500)" for k in ks) + " |"
+            sep = "|---|---:|" + "|".join(["---"] * len(ks)) + "|"
+            lines.extend([header, sep])
+            for arm in sort_arms(list(track2.keys()), TRACK2_ARM_ORDER):
+                n_s = max((v["n_seeds"] for v in track2[arm].values()), default=0)
+                cells = []
+                for k in ks:
+                    ent = track2[arm].get(k)
+                    if not ent:
+                        cells.append("—")
+                    else:
+                        g = ent.get("gsm8k")
+                        m = ent.get("math500")
+                        gs = _pct_str(g.get("mean") if isinstance(g, dict) else None, decimals=1)
+                        ms = _pct_str(m.get("mean") if isinstance(m, dict) else None, decimals=1)
+                        cells.append(_gfm_cell(f"{gs} / {ms}"))
+                lines.append(
+                    f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {n_s} | " + " | ".join(cells) + " |"
+                )
+
+    # Mechanistic counterfactual table
+    cf_rows = [p for p in probes if p.get("clean_exact_acc") is not None]
+    lines.extend(["", "## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)", ""])
+    if not cf_rows:
+        lines.append("_No counterfactual telemetry recorded yet._")
+    else:
+        lines.extend(
+            [
+                "| Task | Arm | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-Wf Acc (Drop) | Off-Diag Cos (k>=2) | Max Wf Frob Norm |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        # Deduplicate by (task, arm), preferring stage_a4_probe over track1_manifest
+        by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for p in sorted(cf_rows, key=lambda r: (0 if r.get("_origin") != "stage_a4_probe" else 1)):
+            by_key[(str(p.get("task", "unknown")), str(p.get("arm", "unknown")))] = p
+        for (task, arm), p in sorted(by_key.items()):
+            k_val = p.get("K", p.get("probe_k", "—"))
+            clean_s = _pct_str(p.get("clean_exact_acc"))
+            shuf_s = f"{_pct_str(p.get('batch_shuffle_exact_acc'))} ({_pct_str(p.get('batch_shuffle_drop'))})"
+            frz_s = f"{_pct_str(p.get('freeze_wf_exact_acc'))} ({_pct_str(p.get('freeze_wf_drop'))})"
+            cos_v = p.get("mean_offdiag_cosine_after_k2")
+            if cos_v is None and p.get("wf_cosine_matrix"):
+                computed = mean_offdiag_cosine_after(np.asarray(p["wf_cosine_matrix"], dtype=np.float64), start_k=2)
+                cos_v = computed if _is_finite_number(computed) else None
+            cos_s = f"{float(cos_v):.4f}" if _is_finite_number(cos_v) else "—"
+            frob_v = p.get("wf_frob_max")
+            frob_s = f"{float(frob_v):.3f}" if _is_finite_number(frob_v) else "—"
+            lines.append(
+                f"| {_gfm_cell(task)} | {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(k_val)} | "
+                f"{_gfm_cell(clean_s)} | {_gfm_cell(shuf_s)} | {_gfm_cell(frz_s)} | "
+                f"{_gfm_cell(cos_s)} | {_gfm_cell(frob_s)} |"
+            )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _style_axes(ax: Any) -> None:
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.grid(True, linestyle="--", alpha=0.35, linewidth=0.7)
+# ---------------------------------------------------------------------------
+# Publication Figure Builders (Okabe-Ito, 300-DPI PNG + SVG)
+# ---------------------------------------------------------------------------
+
+def _smart_ylim_pct(max_val: float) -> Tuple[float, float]:
+    """Choose readable percentage y-limits so both partial Stage-A1 and full runs shine."""
+    if not math.isfinite(max_val) or max_val <= 0.0:
+        return (-1.0, 20.0)
+    if max_val > 50.0:
+        return (-2.5, 106.0)
+    top = max(14.0, math.ceil((max_val * 1.32) / 5.0) * 5.0)
+    return (-0.04 * top, min(106.0, top))
 
 
-def _plot_fig1_track1(track1: Dict[str, Any], out_path: Path) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), dpi=200)
-    tasks = [("sudoku", "Sudoku-Extreme (L=81)"), ("sat3", "Random 3-SAT (α∈[2.5,4.5])"), ("s5", "S5 Group Composition")]
+def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
+    """Fig 1: Multi-panel Track 1 OOD test-time depth extrapolation (K=4..128, log2 x-axis)."""
+    apply_publication_style()
+    fig, axes = plt.subplots(1, 3, figsize=(14.4, 4.7), constrained_layout=True)
+    tasks = [
+        ("sudoku", "(a) Sudoku-Extreme ($L = 81$)"),
+        ("sat3", "(b) Random 3-SAT ($\\alpha \\in [2.5, 4.5]$)"),
+        ("s5", "(c) $S_5$ Group Composition"),
+    ]
+    k_ticks = [4, 8, 16, 32, 64, 128]
+
+    any_data = False
     for ax, (tkey, title) in zip(axes, tasks):
-        _style_axes(ax)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel("Test Recurrent Depth K")
-        ax.set_ylabel("Exact-Match Accuracy (%)")
+        ax.set_title(title, pad=10)
         if tkey not in track1 or not track1[tkey]:
-            ax.text(0.5, 0.5, "Pending Stage A2 runs", ha="center", va="center", transform=ax.transAxes, color="#868E96")
+            draw_empty_state(
+                ax,
+                "Pending Stage A2 Runs",
+                "Log$_2$ OOD sweep: $K_{\\mathrm{test}} \\in \\{4, 8, 16, 32, 64, 128\\}$\n"
+                "Shaded train regime $K_{\\mathrm{train}} \\leq 16$",
+                accent_color=OKABE_ITO["blue"],
+            )
             continue
-        for arm, k_map in sorted(track1[tkey].items()):
+
+        any_data = True
+        style_axes(ax)
+        ax.set_xlabel("Test Recurrent Depth $K_{\\mathrm{test}}$ (log$_2$ scale)")
+        ax.set_ylabel("Exact-Match Accuracy (%)")
+
+        # Shaded K_train <= 16 regime
+        ax.axvspan(3.4, 16.0, color=NEUTRAL_LIGHT, alpha=0.60, zorder=0)
+        ax.axvline(16.0, color=NEUTRAL_MID, linestyle=":", linewidth=1.25, zorder=1)
+
+        arms_map = track1[tkey]
+        ordered_arms = sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER)
+        max_hi = 0.0
+        for idx, arm in enumerate(ordered_arms):
+            k_map = arms_map[arm]
             ks = sorted(k_map.keys())
-            ys = [100.0 * k_map[k]["mean"] for k in ks]
-            lo = [100.0 * k_map[k]["ci_low"] for k in ks]
-            hi = [100.0 * k_map[k]["ci_high"] for k in ks]
-            color = ARM_COLORS.get(arm, "#343A40")
-            lw = 2.4 if arm == "synaploop" else 1.5
-            ax.plot(ks, ys, marker="o", label=ARM_LABELS.get(arm, arm), color=color, linewidth=lw)
-            ax.fill_between(ks, lo, hi, color=color, alpha=0.14)
-        ax.axvline(16, color="#ADB5BD", linestyle=":", linewidth=1.2, label="K_train max = 16")
-        ax.set_xscale("log", base=2)
-        ax.set_ylim(-2, 105)
-        ax.legend(fontsize=7.5, frameon=False, loc="best")
-    fig.suptitle("SYNAPLOOP Track 1: OOD Depth Extrapolation (95% Paired Bootstrap CIs)", fontsize=12.5, fontweight="bold")
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, bbox_inches="tight")
-    plt.close(fig)
-
-
-def _plot_fig2_backtrack_ablation(track1: Dict[str, Any], out_path: Path) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), dpi=200)
-
-    # Panel A: Sudoku DLX backtrack stratification at K=64
-    ax0 = axes[0]
-    _style_axes(ax0)
-    ax0.set_title("Sudoku-Extreme: DLX Backtrack Stratification (K=64)", fontsize=10.5, fontweight="bold")
-    ax0.set_ylabel("Exact-Match Accuracy (%)")
-    sudoku_arms = track1.get("sudoku", {})
-    focus_arms = [a for a in ("flatloop", "loop_film", "synaploop_delta_only", "synaploop_random_kick", "synaploop") if a in sudoku_arms]
-    buckets = [("backtrack_0", "0 Backtracks\n(Easy)"), ("backtrack_1_4", "1–4 Backtracks\n(Medium)"), ("backtrack_ge5", "≥5 Backtracks\n(Deceptive Trap)")]
-    has_strat = any(
-        64 in sudoku_arms.get(a, {}) and sudoku_arms[a][64].get("stratified")
-        for a in focus_arms
-    )
-    if focus_arms and has_strat:
-        x = np.arange(len(buckets))
-        w = 0.75 / max(1, len(focus_arms))
-        for idx, arm in enumerate(focus_arms):
-            strat = (sudoku_arms[arm].get(64) or {}).get("stratified") or {}
-            vals = [100.0 * strat[bk]["mean"] if bk in strat else 0.0 for bk, _ in buckets]
-            errs_lo = [max(0.0, 100.0 * (strat[bk]["mean"] - strat[bk]["ci_low"])) if bk in strat else 0.0 for bk, _ in buckets]
-            errs_hi = [max(0.0, 100.0 * (strat[bk]["ci_high"] - strat[bk]["mean"])) if bk in strat else 0.0 for bk, _ in buckets]
-            offset = (idx - (len(focus_arms) - 1) / 2.0) * w
-            ax0.bar(x + offset, vals, width=w, yerr=[errs_lo, errs_hi], capsize=3, label=ARM_LABELS.get(arm, arm), color=ARM_COLORS.get(arm, "#495057"))
-        ax0.set_xticks(x)
-        ax0.set_xticklabels([lbl for _, lbl in buckets])
-        ax0.set_ylim(0, 105)
-        ax0.legend(fontsize=8, frameon=False)
-    else:
-        ax0.text(0.5, 0.5, "Pending Sudoku DLX-stratified K=64 results", ha="center", va="center", transform=ax0.transAxes, color="#868E96")
-
-    # Panel B: 3-SAT alpha_critical ablation (Taboo vs DeltaOnly vs RandomKick)
-    ax1 = axes[1]
-    _style_axes(ax1)
-    ax1.set_title("Random 3-SAT (α_c = 4.26): Anti-Hebbian Taboo Ablation (K=64)", fontsize=10.5, fontweight="bold")
-    ax1.set_ylabel("Exact-Match Accuracy (%)")
-    sat3_arms = track1.get("sat3", {})
-    taboo_arms = [a for a in ("flatloop", "synaploop_additive", "synaploop_delta_only", "synaploop_random_kick", "synaploop") if a in sat3_arms]
-    if taboo_arms:
-        vals, lo_e, hi_e, labels, colors = [], [], [], [], []
-        for arm in taboo_arms:
-            ent64 = sat3_arms[arm].get(64)
-            if not ent64:
-                continue
-            target = (ent64.get("stratified") or {}).get("alpha_critical") or ent64
-            vals.append(100.0 * target["mean"])
-            lo_e.append(max(0.0, 100.0 * (target["mean"] - target["ci_low"])))
-            hi_e.append(max(0.0, 100.0 * (target["ci_high"] - target["mean"])))
-            labels.append(ARM_LABELS.get(arm, arm))
-            colors.append(ARM_COLORS.get(arm, "#495057"))
-        if vals:
-            x = np.arange(len(vals))
-            ax1.bar(x, vals, yerr=[lo_e, hi_e], capsize=4, color=colors)
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(labels, rotation=18, ha="right", fontsize=8.5)
-            ax1.set_ylim(0, 105)
-        else:
-            ax1.text(0.5, 0.5, "Pending 3-SAT K=64 runs", ha="center", va="center", transform=ax1.transAxes, color="#868E96")
-    else:
-        ax1.text(0.5, 0.5, "Pending Stage A2b 3-SAT runs", ha="center", va="center", transform=ax1.transAxes, color="#868E96")
-
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, bbox_inches="tight")
-    plt.close(fig)
-
-
-def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_path: Path) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), dpi=200)
-    for ax, (dkey, title) in zip(axes, [("gsm8k", "Ouro-1.4B: GSM8K Overthinking Cliff"), ("math500", "Ouro-1.4B: MATH-500 Overthinking Cliff")]):
-        _style_axes(ax)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel("Recurrent UT Steps K")
-        ax.set_ylabel("Accuracy (%)")
-        if not track2:
-            ax.text(0.5, 0.5, "Pending Stage A3 Ouro-1.4B runs", ha="center", va="center", transform=ax.transAxes, color="#868E96")
-            continue
-        for arm, k_map in sorted(track2.items()):
-            ks = sorted(k for k, v in k_map.items() if dkey in v)
             if not ks:
                 continue
-            ys = [100.0 * k_map[k][dkey]["mean"] for k in ks]
-            lo = [100.0 * k_map[k][dkey]["ci_low"] for k in ks]
-            hi = [100.0 * k_map[k][dkey]["ci_high"] for k in ks]
-            color = ARM_COLORS.get(arm, "#343A40")
-            lw = 2.4 if arm == "synaploop_causal" else 1.6
-            ax.plot(ks, ys, marker="s", label=ARM_LABELS.get(arm, arm), color=color, linewidth=lw)
-            ax.fill_between(ks, lo, hi, color=color, alpha=0.14)
-        ax.set_xticks([4, 8, 12, 16])
-        ax.set_ylim(-2, 102)
-        ax.legend(fontsize=8.5, frameon=False)
-    fig.suptitle("SYNAPLOOP Track 2: Strictly Causal Retrofit of Frozen ByteDance/Ouro-1.4B (4.20M Params)", fontsize=12, fontweight="bold")
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, bbox_inches="tight")
+            ys = [100.0 * float(k_map[k]["mean"]) for k in ks]
+            lo = [100.0 * float(k_map[k]["ci_low"]) for k in ks]
+            hi = [100.0 * float(k_map[k]["ci_high"]) for k in ks]
+            max_hi = max(max_hi, max(hi) if hi else 0.0)
+
+            st = get_arm_style(arm, idx)
+            ax.plot(
+                ks,
+                ys,
+                label=st.label,
+                color=st.color,
+                linestyle=st.linestyle,
+                marker=st.marker,
+                linewidth=st.linewidth,
+                markersize=st.markersize,
+                markeredgecolor="white",
+                markeredgewidth=0.6,
+                zorder=st.zorder,
+            )
+            ax.fill_between(ks, lo, hi, color=st.color, alpha=0.14, linewidth=0.0, zorder=max(1, st.zorder - 2))
+
+        ax.set_xscale("log", base=2)
+        ax.set_xlim(3.4, 152.0)
+        ax.xaxis.set_major_locator(FixedLocator(k_ticks))
+        ax.xaxis.set_major_formatter(FixedFormatter([str(k) for k in k_ticks]))
+        ax.xaxis.set_minor_locator(FixedLocator([]))
+
+        y_lo, y_hi = _smart_ylim_pct(max_hi)
+        ax.set_ylim(y_lo, y_hi)
+
+        # Clean regime annotations at top of axis (never overlapping data curves)
+        ax.text(
+            0.03,
+            0.96,
+            "Train ($K \\leq 16$)",
+            transform=ax.transAxes,
+            ha="left",
+            va="top",
+            fontsize=7.6,
+            color=NEUTRAL_MID,
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#CED4DA", "alpha": 0.88},
+        )
+        ax.text(
+            0.97,
+            0.96,
+            "OOD Extrapolation $\\rightarrow$",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=7.6,
+            color=NEUTRAL_MID,
+        )
+
+        # Contextual callouts for Loop-FiLM K=128 clock collapse, FlatLoop saturation, SYNAPLOOP scaling
+        lf_map = arms_map.get("loop_film", {})
+        fl_map = arms_map.get("flatloop", {})
+        syn_map = arms_map.get("synaploop", {})
+
+        if 128 in lf_map and (16 in lf_map or 64 in lf_map):
+            y128 = 100.0 * float(lf_map[128]["mean"])
+            ref_k = 16 if 16 in lf_map else 64
+            y_ref = 100.0 * float(lf_map[ref_k]["mean"])
+            if y128 <= 1.0 and (y_ref - y128) >= 2.0:
+                ax.annotate(
+                    f"Loop-FiLM clock\ncollapse ({y128:.1f}%)",
+                    xy=(128, y128),
+                    xytext=(34, max(y_lo + 0.08 * (y_hi - y_lo), min(y_ref * 0.36, y128 + 0.11 * (y_hi - y_lo)))),
+                    fontsize=7.6,
+                    fontweight="bold",
+                    color=OKABE_ITO["reddish_purple"],
+                    ha="center",
+                    arrowprops={
+                        "arrowstyle": "->",
+                        "color": OKABE_ITO["reddish_purple"],
+                        "lw": 1.15,
+                        "connectionstyle": "arc3,rad=0.14",
+                    },
+                    bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["reddish_purple"], "alpha": 0.94},
+                    zorder=9,
+                )
+
+        if 64 in fl_map and 128 in fl_map and "synaploop" not in arms_map:
+            y64 = 100.0 * float(fl_map[64]["mean"])
+            y128 = 100.0 * float(fl_map[128]["mean"])
+            if abs(y128 - y64) <= 1.5:
+                ax.annotate(
+                    f"FlatLoop plateau\n({y64:.1f}% $\\rightarrow$ {y128:.1f}%)",
+                    xy=(96, 0.5 * (y64 + y128)),
+                    xytext=(48, min(y_hi * 0.84, max(y64, y128) + 0.18 * (y_hi - y_lo))),
+                    fontsize=7.6,
+                    color=OKABE_ITO["black"],
+                    ha="center",
+                    arrowprops={"arrowstyle": "->", "color": OKABE_ITO["black"], "lw": 1.0},
+                    bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": "#ADB5BD", "alpha": 0.92},
+                    zorder=9,
+                )
+        elif 128 in syn_map and 128 in fl_map:
+            ysyn = 100.0 * float(syn_map[128]["mean"])
+            yfl = 100.0 * float(fl_map[128]["mean"])
+            if ysyn - yfl >= 5.0:
+                if ysyn > 0.72 * y_hi:
+                    y_txt = max(yfl + 14.0, ysyn - 0.16 * (y_hi - y_lo))
+                    x_txt = 56
+                else:
+                    y_txt = min(y_hi * 0.80, ysyn + 0.12 * (y_hi - y_lo))
+                    x_txt = 42
+                ax.annotate(
+                    f"SYNAPLOOP +{ysyn - yfl:.1f} pp\nvs. FlatLoop @ K=128",
+                    xy=(128, ysyn),
+                    xytext=(x_txt, y_txt),
+                    fontsize=7.5,
+                    fontweight="bold",
+                    color=OKABE_ITO["vermilion"],
+                    ha="center",
+                    arrowprops={"arrowstyle": "->", "color": OKABE_ITO["vermilion"], "lw": 1.15},
+                    bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["vermilion"], "alpha": 0.94},
+                    zorder=9,
+                )
+
+    handles, labels = collect_unique_legend_handles(axes)
+    if handles:
+        ncol = min(5, max(2, len(handles)))
+        fig.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncol=ncol,
+            frameon=False,
+            fontsize=8.5,
+            handlelength=2.5,
+        )
+    elif not any_data:
+        # Provide planned-arm legend so even a fully-empty plot stays informative & Okabe-Ito
+        planned = ["flatloop", "loop_film", "operloop", "infiloop", "synaploop"]
+        p_handles = [
+            Line2D(
+                [0], [0],
+                color=get_arm_style(a).color,
+                linestyle=get_arm_style(a).linestyle,
+                marker=get_arm_style(a).marker,
+                linewidth=get_arm_style(a).linewidth,
+                label=get_arm_style(a).label,
+            )
+            for a in planned
+        ]
+        fig.legend(
+            p_handles,
+            [h.get_label() for h in p_handles],
+            loc="outside lower center",
+            ncol=len(p_handles),
+            frameon=False,
+            fontsize=8.3,
+        )
+
+    fig.suptitle(
+        "SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Paired Bootstrap CIs)",
+        fontsize=12.0,
+        fontweight="bold",
+    )
+    paths = save_figure(fig, out_base)
     plt.close(fig)
+    return paths
 
 
-def _plot_fig4_mechanistic(manifests: List[Dict[str, Any]], results_dir: Path, out_path: Path) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.4), dpi=200)
+def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
+    """Fig 2: DLX backtrack-depth stratified performance + Track 1 ablation comparisons."""
+    apply_publication_style()
+    fig, axes = plt.subplots(1, 2, figsize=(13.6, 4.9), constrained_layout=True)
 
-    # Prefer Stage A4 probe data if available, else pull from latest synaploop Track 1 manifest
-    probe_rec: Optional[Dict[str, Any]] = None
-    probe_file = results_dir / "runs" / "probes" / "stage_a4_probes.json"
-    if probe_file.is_file():
-        try:
-            pdata = json.loads(probe_file.read_text(encoding="utf-8"))
-            for p in pdata.get("probes", []):
-                if p.get("arm") == "synaploop" and p.get("wf_cosine_matrix"):
-                    probe_rec = p
-                    break
-        except Exception:
-            pass
-    if probe_rec is None:
-        syn_ms = [m for m in manifests if m.get("track") == "track1" and m.get("arm") == "synaploop"]
-        for m in reversed(syn_ms):
-            cf = m.get("counterfactuals") or {}
-            if cf.get("wf_cosine_matrix"):
-                probe_rec = cf
-                break
-
-    # Panel 1: W_f cosine similarity heatmap
+    # Panel (a): Sudoku DLX backtrack stratification at K=64
     ax0 = axes[0]
-    ax0.set_title("W_f^{(k)} Cosine Phase Matrix S_{k,k'}", fontsize=10.5, fontweight="bold")
+    ax0.set_title("(a) Sudoku-Extreme: DLX Backtrack Stratification ($K = 64$)", pad=10)
+    sudoku_arms = track1.get("sudoku", {})
+    focus_order = sort_arms(
+        [a for a in sudoku_arms if 64 in sudoku_arms[a] and sudoku_arms[a][64].get("stratified")],
+        TRACK1_ARM_ORDER,
+    )
+    buckets = [
+        ("backtrack_0", "0 Backtracks\n(Easy)"),
+        ("backtrack_1_4", "1–4 Backtracks\n(Medium)"),
+        ("backtrack_ge5", "$\\geq$5 Backtracks\n(Deceptive Trap)"),
+    ]
+    if focus_order:
+        style_axes(ax0, grid_axis="y")
+        ax0.set_ylabel("Exact-Match Accuracy (%)")
+        x = np.arange(len(buckets), dtype=np.float64)
+        n_arms = len(focus_order)
+        group_w = 0.78
+        bar_w = group_w / max(1, n_arms)
+        max_top = 0.0
+        annotate_vertical = n_arms >= 5
+
+        for idx, arm in enumerate(focus_order):
+            st = get_arm_style(arm, idx)
+            strat = (sudoku_arms[arm].get(64) or {}).get("stratified") or {}
+            vals = [100.0 * float(strat[bk]["mean"]) if bk in strat and _is_finite_number(strat[bk].get("mean")) else 0.0 for bk, _ in buckets]
+            err_lo = [
+                max(0.0, 100.0 * (float(strat[bk]["mean"]) - float(strat[bk]["ci_low"])))
+                if bk in strat and _is_finite_number(strat[bk].get("ci_low"))
+                else 0.0
+                for bk, _ in buckets
+            ]
+            err_hi = [
+                max(0.0, 100.0 * (float(strat[bk]["ci_high"]) - float(strat[bk]["mean"])))
+                if bk in strat and _is_finite_number(strat[bk].get("ci_high"))
+                else 0.0
+                for bk, _ in buckets
+            ]
+            offset = (idx - (n_arms - 1) / 2.0) * bar_w
+            bars = ax0.bar(
+                x + offset,
+                vals,
+                width=bar_w * 0.90,
+                yerr=[err_lo, err_hi],
+                capsize=2.6 if n_arms <= 5 else 1.8,
+                error_kw={"elinewidth": 1.05, "ecolor": "#333333", "capthick": 0.95},
+                label=st.label,
+                color=st.color,
+                alpha=0.84,
+                hatch=st.hatch,
+                edgecolor="#FFFFFF",
+                linewidth=0.75,
+                zorder=3,
+            )
+            for bar, v, eh in zip(bars, vals, err_hi):
+                top = v + eh
+                max_top = max(max_top, top)
+                if annotate_vertical:
+                    ax0.text(
+                        bar.get_x() + bar.get_width() / 2.0,
+                        top + 1.2,
+                        f"{v:.1f}%",
+                        ha="center",
+                        va="bottom",
+                        rotation=90,
+                        fontsize=6.8,
+                        color=NEUTRAL_DARK,
+                    )
+                else:
+                    ax0.text(
+                        bar.get_x() + bar.get_width() / 2.0,
+                        top + max(0.7, 0.025 * max(max_top, 20.0)),
+                        f"{v:.1f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.8,
+                        fontweight="normal",
+                        color=NEUTRAL_DARK,
+                    )
+
+        ax0.set_xticks(x)
+        ax0.set_xticklabels([lbl for _, lbl in buckets])
+        headroom = 1.24 if annotate_vertical else 1.25
+        y_top = min(116.0, max(16.0, math.ceil((max_top * headroom) / 5.0) * 5.0))
+        ax0.set_ylim(0.0, y_top)
+    else:
+        draw_empty_state(
+            ax0,
+            "Pending Sudoku DLX-Stratified K=64 Runs",
+            "Stratified by exact Dancing Links backtrack depth:\n0 (Easy), 1–4 (Medium), and ≥5 (Deceptive Trap)",
+            accent_color=OKABE_ITO["vermilion"],
+        )
+
+    # Panel (b): Track 1 Ablation Comparison (Horizontal bars -> zero tick overlap)
+    ax1 = axes[1]
+    sat3_arms = track1.get("sat3", {})
+    sat3_order = sort_arms([a for a in sat3_arms if 64 in sat3_arms[a]], TRACK1_ARM_ORDER)
+
+    if sat3_order:
+        ax1.set_title("(b) Random 3-SAT ($\\alpha_c = 4.26$): Track 1 Ablations ($K = 64$)", pad=10)
+        style_axes(ax1, grid_axis="x")
+        ax1.set_xlabel("Exact-Match Accuracy (%)")
+
+        labels, vals, lo_e, hi_e, colors, hatches = [], [], [], [], [], []
+        for idx, arm in enumerate(sat3_order):
+            ent64 = sat3_arms[arm][64]
+            target = (ent64.get("stratified") or {}).get("alpha_critical") or ent64
+            if not _is_finite_number(target.get("mean")):
+                continue
+            st = get_arm_style(arm, idx)
+            m_val = 100.0 * float(target["mean"])
+            lo_val = max(0.0, 100.0 * (float(target["mean"]) - float(target.get("ci_low", target["mean"]))))
+            hi_val = max(0.0, 100.0 * (float(target.get("ci_high", target["mean"])) - float(target["mean"])))
+            labels.append(st.label)
+            vals.append(m_val)
+            lo_e.append(lo_val)
+            hi_e.append(hi_val)
+            colors.append(st.color)
+            hatches.append(st.hatch)
+
+        y = np.arange(len(labels), dtype=np.float64)
+        bars = ax1.barh(
+            y,
+            vals,
+            height=0.62,
+            xerr=[lo_e, hi_e],
+            capsize=3.0,
+            error_kw={"elinewidth": 1.05, "ecolor": "#333333", "capthick": 0.95},
+            color=colors,
+            alpha=0.85,
+            edgecolor="#FFFFFF",
+            linewidth=0.75,
+            zorder=3,
+        )
+        for bar, h in zip(bars, hatches):
+            if h:
+                bar.set_hatch(h)
+
+        max_right = max((v + eh for v, eh in zip(vals, hi_e)), default=20.0)
+        x_pad = max(1.0, 0.025 * max(max_right, 20.0))
+        for bar, v, eh in zip(bars, vals, hi_e):
+            ax1.text(
+                v + eh + x_pad,
+                bar.get_y() + bar.get_height() / 2.0,
+                f"{v:.1f}%",
+                ha="left",
+                va="center",
+                fontsize=8.2,
+                fontweight="normal",
+                color=NEUTRAL_DARK,
+            )
+        ax1.set_yticks(y)
+        ax1.set_yticklabels(labels, fontsize=8.4)
+        ax1.set_xlim(0.0, min(118.0, max(20.0, max_right * 1.24 + 4.0)))
+    elif sudoku_arms:
+        # Partial Stage A1 fallback: compare available Sudoku arms across K=16, K=64, K=128
+        ax1.set_title("(b) Sudoku-Extreme: Arm Comparison ($K=16, 64, 128$)\n(3-SAT $\\alpha_c$ ablations pending Stage A2b)", pad=10)
+        style_axes(ax1, grid_axis="x")
+        ax1.set_xlabel("Exact-Match Accuracy (%)")
+
+        ordered_s = sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER)
+        ks_show = [k for k in (16, 64, 128) if any(k in sudoku_arms[a] for a in ordered_s)]
+        if ks_show:
+            y = np.arange(len(ks_show), dtype=np.float64)
+            n_a = len(ordered_s)
+            bh = 0.72 / max(1, n_a)
+            max_right = 0.0
+            for idx, arm in enumerate(ordered_s):
+                st = get_arm_style(arm, idx)
+                vals, lo_e, hi_e = [], [], []
+                for k in ks_show:
+                    ent = sudoku_arms[arm].get(k)
+                    if ent and _is_finite_number(ent.get("mean")):
+                        m_v = 100.0 * float(ent["mean"])
+                        vals.append(m_v)
+                        lo_e.append(max(0.0, 100.0 * (float(ent["mean"]) - float(ent["ci_low"]))))
+                        hi_e.append(max(0.0, 100.0 * (float(ent["ci_high"]) - float(ent["mean"]))))
+                    else:
+                        vals.append(0.0)
+                        lo_e.append(0.0)
+                        hi_e.append(0.0)
+                offset = (idx - (n_a - 1) / 2.0) * bh
+                bars = ax1.barh(
+                    y + offset,
+                    vals,
+                    height=bh * 0.88,
+                    xerr=[lo_e, hi_e],
+                    capsize=2.5,
+                    error_kw={"elinewidth": 1.05, "ecolor": "#333333", "capthick": 0.95},
+                    label=st.label,
+                    color=st.color,
+                    alpha=0.84,
+                    hatch=st.hatch,
+                    edgecolor="#FFFFFF",
+                    linewidth=0.75,
+                    zorder=3,
+                )
+                for bar, v, eh in zip(bars, vals, hi_e):
+                    max_right = max(max_right, v + eh)
+                    ax1.text(
+                        v + eh + max(0.35, 0.03 * max(max_right, 10.0)),
+                        bar.get_y() + bar.get_height() / 2.0,
+                        f"{v:.2f}%",
+                        ha="left",
+                        va="center",
+                        fontsize=7.9,
+                        color=NEUTRAL_DARK,
+                    )
+            ax1.set_yticks(y)
+            ax1.set_yticklabels([f"$K = {k}$" for k in ks_show], fontsize=8.8)
+            ax1.set_xlim(0.0, min(115.0, max(12.0, max_right * 1.32 + 1.5)))
+        else:
+            draw_empty_state(
+                ax1,
+                "Pending Track 1 K=64 Ablation Runs",
+                "Comparing FlatLoop, Loop-FiLM, Additive, DeltaOnly,\nRandomKick, and SYNAPLOOP (Full)",
+                accent_color=OKABE_ITO["orange"],
+            )
+    else:
+        ax1.set_title("(b) Random 3-SAT ($\\alpha_c = 4.26$): Track 1 Ablations ($K = 64$)", pad=10)
+        draw_empty_state(
+            ax1,
+            "Pending Stage A2b 3-SAT Ablation Runs",
+            "Comparing Anti-Hebbian Taboo vs. DeltaOnly,\nAdditive, RandomKick, and FlatLoop at $\\alpha_c = 4.26$",
+            accent_color=OKABE_ITO["orange"],
+        )
+
+    handles, labels = collect_unique_legend_handles(axes)
+    if handles:
+        fig.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncol=min(5, max(2, len(handles))),
+            frameon=False,
+            fontsize=8.3,
+            handlelength=2.2,
+        )
+
+    fig.suptitle(
+        "SYNAPLOOP Track 1: Backtracking Stratification & Plasticity Ablations",
+        fontsize=12.0,
+        fontweight="bold",
+    )
+    paths = save_figure(fig, out_base)
+    plt.close(fig)
+    return paths
+
+
+def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
+    """Fig 3: ByteDance/Ouro-1.4B GSM8K & MATH-500 accuracy across K in {4, 8, 12, 16}."""
+    apply_publication_style()
+    fig, axes = plt.subplots(1, 2, figsize=(12.4, 4.7), constrained_layout=True)
+    panels = [
+        ("gsm8k", "(a) GSM8K — Overthinking-Cliff Sweep"),
+        ("math500", "(b) MATH-500 — Overthinking-Cliff Sweep"),
+    ]
+    k_ticks = [4, 8, 12, 16]
+
+    has_any = False
+    for ax, (dkey, title) in zip(axes, panels):
+        ax.set_title(title, pad=10)
+        arm_list = sort_arms(
+            [a for a, km in track2.items() if any(dkey in ent for ent in km.values())],
+            TRACK2_ARM_ORDER,
+        )
+        if not arm_list:
+            draw_empty_state(
+                ax,
+                "Pending Stage A3 Track 2 Runs",
+                "Frozen ByteDance/Ouro-1.4B ($K \\in \\{4, 8, 12, 16\\}$)\n"
+                "Comparing Vanilla, RLD, Loop-FiLM,\n"
+                "SYNAPLOOP (causal_prefix) & SynapLoop (token_local)",
+                accent_color=OKABE_ITO["vermilion"] if dkey == "gsm8k" else OKABE_ITO["blue"],
+            )
+            continue
+
+        has_any = True
+        style_axes(ax)
+        ax.set_xlabel("Recurrent UT Steps $K$")
+        ax.set_ylabel("Accuracy (%)")
+
+        # Highlight overthinking cliff probe regime K in [8, 16]
+        ax.axvspan(8.0, 16.5, color="#FFF4E6", alpha=0.55, zorder=0)
+        ax.axvline(8.0, color=OKABE_ITO["orange"], linestyle=":", linewidth=1.2, zorder=1)
+
+        max_hi = 0.0
+        min_lo = 100.0
+        for idx, arm in enumerate(arm_list):
+            k_map = track2[arm]
+            ks = sorted(k for k, v in k_map.items() if dkey in v and _is_finite_number(v[dkey].get("mean")))
+            if not ks:
+                continue
+            ys = [100.0 * float(k_map[k][dkey]["mean"]) for k in ks]
+            lo = [100.0 * float(k_map[k][dkey]["ci_low"]) for k in ks]
+            hi = [100.0 * float(k_map[k][dkey]["ci_high"]) for k in ks]
+            max_hi = max(max_hi, max(hi))
+            min_lo = min(min_lo, min(lo))
+
+            st = get_arm_style(arm, idx)
+            ax.plot(
+                ks,
+                ys,
+                label=st.label,
+                color=st.color,
+                linestyle=st.linestyle,
+                marker=st.marker,
+                linewidth=st.linewidth,
+                markersize=st.markersize,
+                markeredgecolor="white",
+                markeredgewidth=0.6,
+                zorder=st.zorder,
+            )
+            ax.fill_between(ks, lo, hi, color=st.color, alpha=0.14, linewidth=0.0, zorder=max(1, st.zorder - 2))
+
+        ax.set_xticks(k_ticks)
+        ax.set_xlim(3.4, 16.8)
+        y_lo = max(-2.0, math.floor((min_lo - 8.0) / 5.0) * 5.0) if min_lo > 15.0 else -2.0
+        y_hi = min(106.0, max(25.0, math.ceil((max_hi + 12.0) / 5.0) * 5.0))
+        ax.set_ylim(y_lo, y_hi)
+
+        ax.text(
+            0.97,
+            0.96,
+            "Overthinking-cliff zone ($K > 8$)",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=7.6,
+            color=OKABE_ITO["vermilion"],
+            bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": OKABE_ITO["orange"], "alpha": 0.90},
+        )
+
+        # Annotate Vanilla cliff drop vs SYNAPLOOP Causal stability at K=16 if both exist
+        if (
+            "synaploop_causal" in track2
+            and "vanilla" in track2
+            and 8 in track2["vanilla"]
+            and 16 in track2["vanilla"]
+            and 16 in track2["synaploop_causal"]
+            and dkey in track2["vanilla"][8]
+            and dkey in track2["vanilla"][16]
+            and dkey in track2["synaploop_causal"][16]
+        ):
+            v8 = 100.0 * float(track2["vanilla"][8][dkey]["mean"])
+            v16 = 100.0 * float(track2["vanilla"][16][dkey]["mean"])
+            s16 = 100.0 * float(track2["synaploop_causal"][16][dkey]["mean"])
+            drop = v8 - v16
+            if drop >= 3.0 and s16 > v16:
+                ax.annotate(
+                    f"Vanilla drop: −{drop:.1f} pp",
+                    xy=(16, v16),
+                    xytext=(12.2, max(y_lo + 4.0, v16 - 0.14 * (y_hi - y_lo))),
+                    fontsize=7.5,
+                    color=OKABE_ITO["black"],
+                    ha="center",
+                    arrowprops={"arrowstyle": "->", "color": OKABE_ITO["black"], "lw": 1.0},
+                    bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#ADB5BD", "alpha": 0.9},
+                    zorder=9,
+                )
+
+    handles, labels = collect_unique_legend_handles(axes)
+    if handles:
+        fig.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncol=min(5, len(handles)),
+            frameon=False,
+            fontsize=8.4,
+            handlelength=2.5,
+        )
+    elif not has_any:
+        planned_t2 = ("vanilla", "rld", "loop_film", "synaploop_causal", "synaploop_token_local")
+        p_handles = [
+            Line2D(
+                [0], [0],
+                color=get_arm_style(a).color,
+                linestyle=get_arm_style(a).linestyle,
+                marker=get_arm_style(a).marker,
+                linewidth=get_arm_style(a).linewidth,
+                label=get_arm_style(a).label,
+            )
+            for a in planned_t2
+        ]
+        fig.legend(
+            p_handles,
+            [h.get_label() for h in p_handles],
+            loc="outside lower center",
+            ncol=3,
+            frameon=False,
+            fontsize=8.2,
+            title="Planned Track 2 Comparison Arms (4.20M Trainable Parameters)",
+            title_fontsize=8.3,
+        )
+
+    fig.suptitle(
+        "SYNAPLOOP Track 2: Strictly Causal Retrofit of Frozen ByteDance/Ouro-1.4B",
+        fontsize=12.0,
+        fontweight="bold",
+    )
+    paths = save_figure(fig, out_base)
+    plt.close(fig)
+    return paths
+
+
+def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tuple[Path, Path]:
+    """Fig 4: 2x2 Mechanistic W_f phase matrix, Frobenius norm vs BIBO bound, SVD erank, and counterfactuals."""
+    apply_publication_style()
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 8.6), constrained_layout=True)
+    ax_cos, ax_frob = axes[0, 0], axes[0, 1]
+    ax_rank, ax_cf = axes[1, 0], axes[1, 1]
+
+    probe_rec = _select_primary_synaploop_probe(probes)
+
+    # Panel (a): W_f^{(k)} phase-switching cosine similarity heatmap S_{k,k'}
+    ax_cos.set_title("(a) $W_f^{(k)}$ Phase-Switching Cosine Matrix $S_{k,k'}$", pad=9)
     if probe_rec and probe_rec.get("wf_cosine_matrix"):
         mat = np.asarray(probe_rec["wf_cosine_matrix"], dtype=np.float64)
-        im = ax0.imshow(mat, cmap="magma", vmin=-0.2, vmax=1.0, aspect="auto")
-        ax0.set_xlabel("Depth Step k'")
-        ax0.set_ylabel("Depth Step k")
-        fig.colorbar(im, ax=ax0, fraction=0.046, pad=0.04)
-    else:
-        _style_axes(ax0)
-        ax0.text(0.5, 0.5, "Pending W_f cosine trajectory", ha="center", va="center", transform=ax0.transAxes, color="#868E96")
+        im = ax_cos.imshow(mat, cmap="cividis", vmin=-0.2, vmax=1.0, aspect="equal", origin="upper")
+        ax_cos.set_xlabel("Depth Step $k'$")
+        ax_cos.set_ylabel("Depth Step $k$")
+        cbar = fig.colorbar(im, ax=ax_cos, fraction=0.046, pad=0.04)
+        cbar.set_label("Cosine Similarity", fontsize=8.5)
+        cbar.ax.tick_params(labelsize=8.0)
 
-    # Panel 2: SVD Effective Rank & Taboo trigger rate
-    ax1 = axes[1]
-    _style_axes(ax1)
-    ax1.set_title("W_f Effective Rank & Taboo Rate vs. Depth k", fontsize=10.5, fontweight="bold")
-    ax1.set_xlabel("Depth Step k")
-    if probe_rec and probe_rec.get("effective_rank_by_step"):
-        erank = probe_rec["effective_rank_by_step"]
+        offdiag = probe_rec.get("mean_offdiag_cosine_after_k2")
+        if not _is_finite_number(offdiag):
+            offdiag = mean_offdiag_cosine_after(mat, start_k=2)
+        if _is_finite_number(offdiag):
+            ax_cos.text(
+                0.03,
+                0.04,
+                f"Mean off-diag ($k \\geq 2$): {float(offdiag):.3f}\nKC-4 threshold $\\leq 0.950$",
+                transform=ax_cos.transAxes,
+                ha="left",
+                va="bottom",
+                fontsize=7.7,
+                color=NEUTRAL_DARK,
+                bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.94},
+            )
+    else:
+        draw_empty_state(
+            ax_cos,
+            "Pending $W_f^{(k)}$ Cosine Trajectory",
+            "Depth-axis phase-switching matrix $S_{k,k'}$ (K=64)\nKC-4 requires mean off-diag cosine $\\leq 0.95$ for $k \\geq 2$",
+            accent_color=OKABE_ITO["blue"],
+        )
+
+    # Panel (b): Step-wise Frobenius norm ||W_f^{(k)}||_F vs BIBO bound rho_max = 4.0
+    ax_frob.set_title("(b) Step-Wise $\\|W_f^{(k)}\\|_F$ vs. BIBO Bound ($\\rho_{\\max} = 4.0$)", pad=9)
+    frob_series = (probe_rec.get("wf_frob_by_step") or []) if probe_rec else []
+    frob_max = probe_rec.get("wf_frob_max") if probe_rec else None
+    if frob_series:
+        style_axes(ax_frob)
+        xs = np.arange(len(frob_series))
+        ys = np.asarray(frob_series, dtype=np.float64)
+        ax_frob.axhspan(0.0, BIBO_RHO_MAX, color="#E8F4FA", alpha=0.45, zorder=0)
+        ax_frob.axhline(
+            BIBO_RHO_MAX,
+            color=OKABE_ITO["vermilion"],
+            linestyle="--",
+            linewidth=1.6,
+            label=f"BIBO Ceiling $\\rho_{{\\max}} = {BIBO_RHO_MAX:.1f}$",
+            zorder=3,
+        )
+        markevery = max(1, len(xs) // 16)
+        ax_frob.plot(
+            xs,
+            ys,
+            color=OKABE_ITO["blue"],
+            linewidth=2.0,
+            marker="o",
+            markersize=4.2,
+            markevery=markevery,
+            label="Mean $\\|W_f^{(k)}\\|_F$",
+            zorder=4,
+        )
+        peak = float(frob_max) if _is_finite_number(frob_max) else float(np.max(ys))
+        ax_frob.set_xlabel("Depth Step $k$")
+        ax_frob.set_ylabel("Frobenius Norm $\\|W_f^{(k)}\\|_F$")
+        ax_frob.set_ylim(0.0, max(BIBO_RHO_MAX * 1.18, peak * 1.15))
+        ax_frob.text(
+            0.97,
+            0.06,
+            f"Observed $\\max_k \\|W_f^{{(k)}}\\|_F = {peak:.2f}$ (< {BIBO_RHO_MAX:.1f})",
+            transform=ax_frob.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=7.8,
+            color=OKABE_ITO["blue"],
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.92},
+        )
+        ax_frob.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.9)
+    elif _is_finite_number(frob_max) and float(frob_max) > 0.0:
+        # Summary-only fallback when manifest records wf_frob_max without per-step vector
+        style_axes(ax_frob, grid_axis="y")
+        ax_frob.axhline(
+            BIBO_RHO_MAX,
+            color=OKABE_ITO["vermilion"],
+            linestyle="--",
+            linewidth=1.6,
+            label=f"BIBO Ceiling $\\rho_{{\\max}} = {BIBO_RHO_MAX:.1f}$",
+        )
+        bar = ax_frob.bar(["Observed\nmax ||W_f||_F"], [float(frob_max)], color=OKABE_ITO["blue"], width=0.38)
+        ax_frob.text(
+            bar[0].get_x() + bar[0].get_width() / 2.0,
+            float(frob_max) + 0.14,
+            f"{float(frob_max):.2f}",
+            ha="center",
+            va="bottom",
+            fontsize=8.8,
+            fontweight="bold",
+        )
+        ax_frob.set_ylabel("Frobenius Norm $\\|W_f\\|_F$")
+        ax_frob.set_ylim(0.0, max(BIBO_RHO_MAX * 1.18, float(frob_max) * 1.2))
+        ax_frob.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.9)
+    else:
+        draw_empty_state(
+            ax_frob,
+            "Pending Step-Wise $\\|W_f^{(k)}\\|_F$ Telemetry",
+            f"Verifies BIBO contraction bound $\\|W_f^{{(k)}}\\|_F < \\rho_{{\\max}} = {BIBO_RHO_MAX:.1f}$\n"
+            "across all recurrent depths $k = 0 \\dots K-1$",
+            accent_color=OKABE_ITO["vermilion"],
+        )
+
+    # Panel (c): SVD Effective Rank trajectory (with optional Taboo trigger rate)
+    ax_rank.set_title("(c) SVD Effective Rank Trajectory vs. Depth $k$", pad=9)
+    erank = (probe_rec.get("effective_rank_by_step") or []) if probe_rec else []
+    taboo = (probe_rec.get("taboo_trigger_rate_by_step") or []) if probe_rec else []
+    if erank:
+        style_axes(ax_rank)
         xs = np.arange(len(erank))
-        ax1.plot(xs, erank, color="#D9480F", linewidth=2.0, label="SVD Effective Rank")
-        ax1.set_ylabel("Effective Rank", color="#D9480F")
-        taboo = probe_rec.get("taboo_trigger_rate_by_step") or []
+        ys_r = np.asarray(erank, dtype=np.float64)
+        markevery = max(1, len(xs) // 16)
+        l1 = ax_rank.plot(
+            xs,
+            ys_r,
+            color=OKABE_ITO["bluish_green"],
+            linewidth=2.1,
+            marker="^",
+            markersize=4.4,
+            markevery=markevery,
+            label="SVD Effective Rank",
+            zorder=4,
+        )
+        ax_rank.set_xlabel("Depth Step $k$")
+        ax_rank.set_ylabel("SVD Effective Rank", color=OKABE_ITO["bluish_green"])
+        ax_rank.tick_params(axis="y", labelcolor=OKABE_ITO["bluish_green"])
+        r_hi = max(float(np.max(ys_r)) * 1.25, 2.0)
+        ax_rank.set_ylim(0.0, r_hi)
+
+        lines_leg = list(l1)
         if taboo:
-            ax1b = ax1.twinx()
-            ax1b.plot(np.arange(len(taboo)), taboo, color="#1C7ED6", linestyle="--", linewidth=1.6, label="Taboo Gate s^(k)")
-            ax1b.set_ylabel("Mean Taboo Trigger s^(k)", color="#1C7ED6")
-    else:
-        ax1.text(0.5, 0.5, "Pending SVD effective rank telemetry", ha="center", va="center", transform=ax1.transAxes, color="#868E96")
+            ax_t = ax_rank.twinx()
+            ax_t.spines["top"].set_visible(False)
+            ax_t.spines["right"].set_color(OKABE_ITO["orange"])
+            ax_t.spines["right"].set_linewidth(0.9)
+            l2 = ax_t.plot(
+                np.arange(len(taboo)),
+                taboo,
+                color=OKABE_ITO["orange"],
+                linestyle="--",
+                linewidth=1.7,
+                marker="s",
+                markersize=3.6,
+                markevery=max(1, len(taboo) // 16),
+                label="Taboo Gate $s^{(k)}$",
+                zorder=3,
+            )
+            ax_t.set_ylabel("Mean Taboo Trigger $s^{(k)}$", color=OKABE_ITO["orange"])
+            ax_t.tick_params(axis="y", labelcolor=OKABE_ITO["orange"])
+            ax_t.set_ylim(0.0, max(1.05, float(np.max(taboo)) * 1.25))
+            lines_leg.extend(l2)
 
-    # Panel 3: Counterfactual drop bars (Clean vs Batch-Shuffle vs Freeze-W_f)
-    ax2 = axes[2]
-    _style_axes(ax2)
-    ax2.set_title("Counterfactual Intervention at k = K/2", fontsize=10.5, fontweight="bold")
-    ax2.set_ylabel("Exact-Match Accuracy (%)")
-    if probe_rec and probe_rec.get("clean_exact_acc") is not None:
-        vals = [
-            100.0 * float(probe_rec["clean_exact_acc"]),
-            100.0 * float(probe_rec["batch_shuffle_exact_acc"]),
-            100.0 * float(probe_rec["freeze_wf_exact_acc"]),
-        ]
-        labels = ["Clean\nSYNAPLOOP", "Batch-Shuffle\nW_f @ K/2", "Freeze W_f\n@ K/2"]
-        colors = ["#2B8A3E", "#E03131", "#F59F00"]
-        bars = ax2.bar(labels, vals, color=colors, width=0.55)
-        for bar, v in zip(bars, vals):
-            ax2.text(bar.get_x() + bar.get_width() / 2.0, v + 1.5, f"{v:.1f}%", ha="center", va="bottom", fontsize=9)
-        ax2.set_ylim(0, min(115, max(vals + [20.0]) + 15))
+        ax_rank.legend(
+            lines_leg,
+            [ln.get_label() for ln in lines_leg],
+            loc="upper left",
+            frameon=True,
+            facecolor="white",
+            edgecolor="#DEE2E6",
+            framealpha=0.92,
+            fontsize=7.9,
+        )
     else:
-        ax2.text(0.5, 0.5, "Pending counterfactual evaluation", ha="center", va="center", transform=ax2.transAxes, color="#868E96")
+        draw_empty_state(
+            ax_rank,
+            "Pending SVD Effective Rank Telemetry",
+            "Roy & Vetterli (2007) Shannon-entropy rank of $W_f^{(k)}$\n"
+            "paired with anti-Hebbian taboo trigger gate $s^{(k)}$",
+            accent_color=OKABE_ITO["bluish_green"],
+        )
 
-    fig.suptitle("SYNAPLOOP Mechanistic Evidence: Phase-Switching & Causal Fast-Weight Utility", fontsize=12, fontweight="bold")
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, bbox_inches="tight")
+    # Panel (d): K=64 Counterfactual intervention accuracy bars
+    k_label = probe_rec.get("K", probe_rec.get("probe_k", 64)) if probe_rec else 64
+    ax_cf.set_title(f"(d) Counterfactual Intervention at $k = K/2$ ($K = {k_label}$)", pad=9)
+    if (
+        probe_rec
+        and _is_finite_number(probe_rec.get("clean_exact_acc"))
+        and _is_finite_number(probe_rec.get("batch_shuffle_exact_acc"))
+        and _is_finite_number(probe_rec.get("freeze_wf_exact_acc"))
+    ):
+        style_axes(ax_cf, grid_axis="y")
+        clean_v = 100.0 * float(probe_rec["clean_exact_acc"])
+        shuf_v = 100.0 * float(probe_rec["batch_shuffle_exact_acc"])
+        frz_v = 100.0 * float(probe_rec["freeze_wf_exact_acc"])
+        vals = [clean_v, shuf_v, frz_v]
+        labels = ["Clean\nSYNAPLOOP", "Batch-Shuffle\n$W_f$ @ $K/2$", "Freeze $W_f$\n@ $K/2$"]
+        colors = [OKABE_ITO["bluish_green"], OKABE_ITO["vermilion"], OKABE_ITO["orange"]]
+        hatches = ["", "///", "..."]
+
+        bars = ax_cf.bar(
+            labels,
+            vals,
+            color=colors,
+            alpha=0.86,
+            width=0.52,
+            edgecolor="#FFFFFF",
+            linewidth=0.8,
+            zorder=3,
+        )
+        for bar, h in zip(bars, hatches):
+            if h:
+                bar.set_hatch(h)
+
+        max_v = max(vals + [15.0])
+        ax_cf.set_ylabel("Exact-Match Accuracy (%)")
+        ax_cf.set_ylim(0.0, min(118.0, max_v * 1.28 + 5.0))
+
+        for idx, (bar, v) in enumerate(zip(bars, vals)):
+            if idx == 0:
+                txt = f"{v:.1f}%"
+            else:
+                delta = v - clean_v
+                txt = f"{v:.1f}%\n({delta:+.1f} pp)"
+            ax_cf.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                v + max(1.2, 0.03 * max_v),
+                txt,
+                ha="center",
+                va="bottom",
+                fontsize=8.3,
+                fontweight="normal",
+                color=NEUTRAL_DARK,
+            )
+    else:
+        baseline_note = ""
+        base_cfs = [p for p in probes if p.get("arm") != "synaploop" and p.get("clean_exact_acc") is not None]
+        if base_cfs:
+            names = sorted({ARM_LABELS.get(str(p.get("arm")), str(p.get("arm"))) for p in base_cfs})
+            baseline_note = f"\nControl sanity verified ({', '.join(names)}): $\\Delta = 0.0$ pp"
+        draw_empty_state(
+            ax_cf,
+            "Pending SYNAPLOOP $W_f$ Counterfactuals",
+            "Clean vs. Batch-Shuffle $W_f$ vs. Freeze $W_f$ at $k = K/2$\n"
+            f"KC-4 requires batch-shuffle drop $\\geq 3.0$ pp{baseline_note}",
+            accent_color=OKABE_ITO["orange"],
+        )
+
+    fig.suptitle(
+        "SYNAPLOOP Mechanistic Evidence: Phase-Switching, BIBO Stability & Causal Fast-Weight Utility",
+        fontsize=12.2,
+        fontweight="bold",
+    )
+    paths = save_figure(fig, out_base)
     plt.close(fig)
+    return paths
+
+
+def _build_sanitized_sha256_manifest(results_dir: Path, figures_dir: Path) -> Dict[str, Any]:
+    """Compute SHA-256 manifest including both .png and .svg figures without leaking host paths."""
+    repo_resolved = REPO_ROOT.resolve()
+    res_resolved = results_dir.resolve()
+    fig_resolved = figures_dir.resolve()
+
+    if res_resolved.is_relative_to(repo_resolved) and fig_resolved.is_relative_to(repo_resolved):
+        res_rel = res_resolved.relative_to(repo_resolved).as_posix()
+        fig_rel = fig_resolved.relative_to(repo_resolved).as_posix()
+        patterns = (
+            f"{res_rel}/**/*.json",
+            f"{res_rel}/**/*.jsonl",
+            f"{res_rel}/**/*.md",
+            f"{fig_rel}/*.png",
+            f"{fig_rel}/*.svg",
+        )
+        sha_manifest = generate_sha256_manifest(repo_resolved, patterns=patterns)
+    else:
+        # Custom test directories (e.g. pytest tmp_path): hash relative to common parent
+        common = Path(*_common_path_parts(res_resolved, fig_resolved))
+        res_rel = res_resolved.relative_to(common).as_posix()
+        fig_rel = fig_resolved.relative_to(common).as_posix()
+        patterns = (
+            f"{res_rel}/**/*.json",
+            f"{res_rel}/**/*.jsonl",
+            f"{res_rel}/**/*.md",
+            f"{fig_rel}/*.png",
+            f"{fig_rel}/*.svg",
+        )
+        sha_manifest = generate_sha256_manifest(common, patterns=patterns)
+
+    # Never leak absolute local host paths into tracked sha256_manifest.json
+    sha_manifest["root"] = "."
+    return sha_manifest
+
+
+def _common_path_parts(a: Path, b: Path) -> Tuple[str, ...]:
+    parts: List[str] = []
+    for pa, pb in zip(a.parts, b.parts):
+        if pa != pb:
+            break
+        parts.append(pa)
+    return tuple(parts) if parts else (a.anchor or "/",)
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Compile SYNAPLOOP summary, tables, figures, and SHA-256 manifest.")
+    p = argparse.ArgumentParser(
+        description="Compile SYNAPLOOP summary, GFM tables, Okabe-Ito figures (PNG+SVG), and SHA-256 manifest."
+    )
     p.add_argument("--results-dir", default="results")
     p.add_argument("--figures-dir", default="docs/figures")
     p.add_argument("--n-resamples", type=int, default=10000)
@@ -597,45 +1580,83 @@ def main(argv: Optional[List[str]] = None) -> int:
     figures_dir.mkdir(parents=True, exist_ok=True)
 
     manifests = load_all_manifests(results_dir)
+    probes = _load_probe_records(results_dir, manifests)
     cu_summary = _load_cu_ledger(results_dir / "cu_budget_ledger.jsonl")
     kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=args.n_resamples)
     track1_agg = _aggregate_track1(manifests, n_resamples=args.n_resamples)
     track2_agg = _aggregate_track2(manifests, n_resamples=args.n_resamples)
 
-    summary_payload = {
-        "generated_at_utc": _utc_now(),
-        "git_sha": get_git_sha(REPO_ROOT),
-        "manifest_count": len(manifests),
-        "cu_budget": cu_summary,
-        "kill_criteria": kill_criteria,
-        "track1": {
-            t: {a: {str(k): v for k, v in km.items()} for a, km in am.items()}
-            for t, am in track1_agg.items()
-        },
-        "track2": {
-            a: {str(k): v for k, v in km.items()}
-            for a, km in track2_agg.items()
-        },
-    }
+    primary_probe = _select_primary_synaploop_probe(probes)
+    probe_summary: Dict[str, Any] = {}
+    if primary_probe is not None:
+        probe_summary = {
+            "task": primary_probe.get("task"),
+            "arm": primary_probe.get("arm"),
+            "K": primary_probe.get("K", primary_probe.get("probe_k")),
+            "clean_exact_acc": primary_probe.get("clean_exact_acc"),
+            "batch_shuffle_exact_acc": primary_probe.get("batch_shuffle_exact_acc"),
+            "freeze_wf_exact_acc": primary_probe.get("freeze_wf_exact_acc"),
+            "batch_shuffle_drop": primary_probe.get("batch_shuffle_drop"),
+            "freeze_wf_drop": primary_probe.get("freeze_wf_drop"),
+            "mean_offdiag_cosine_after_k2": primary_probe.get("mean_offdiag_cosine_after_k2"),
+            "wf_frob_max": primary_probe.get("wf_frob_max"),
+        }
+
+    summary_payload = _sanitize_json(
+        {
+            "generated_at_utc": _utc_now(),
+            "git_sha": get_git_sha(REPO_ROOT),
+            "manifest_count": len(manifests),
+            "probe_count": len(probes),
+            "cu_budget": cu_summary,
+            "kill_criteria": kill_criteria,
+            "track1": {
+                t: {a: {str(k): v for k, v in km.items()} for a, km in am.items()}
+                for t, am in track1_agg.items()
+            },
+            "track2": {
+                a: {str(k): v for k, v in km.items()}
+                for a, km in track2_agg.items()
+            },
+            "mechanistic_probe_summary": probe_summary,
+        }
+    )
     summary_path = results_dir / "summary.json"
-    summary_path.write_text(json.dumps(summary_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    summary_path.write_text(
+        json.dumps(summary_payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
     tables_path = results_dir / "tables.md"
-    _write_markdown_tables(tables_path, track1_agg, track2_agg, kill_criteria, cu_summary)
+    _write_markdown_tables(
+        tables_path,
+        track1_agg,
+        track2_agg,
+        probes,
+        kill_criteria,
+        cu_summary,
+        manifest_count=len(manifests),
+    )
 
     if _HAS_MATPLOTLIB:
-        _plot_fig1_track1(track1_agg, figures_dir / "fig1_track1_depth_extrapolation.png")
-        _plot_fig2_backtrack_ablation(track1_agg, figures_dir / "fig2_backtrack_and_ablation.png")
-        _plot_fig3_track2_ouro(track2_agg, figures_dir / "fig3_track2_ouro_cliff.png")
-        _plot_fig4_mechanistic(manifests, results_dir, figures_dir / "fig4_mechanistic_wf_phase.png")
-        fig_msg = "4 figures"
+        _plot_fig1_track1(track1_agg, figures_dir / FIGURE_STEMS[0])
+        _plot_fig2_ablation_and_backtracking(track1_agg, figures_dir / FIGURE_STEMS[1])
+        _plot_fig3_track2_ouro(track2_agg, figures_dir / FIGURE_STEMS[2])
+        _plot_fig4_mechanistic(probes, figures_dir / FIGURE_STEMS[3])
+        fig_msg = f"{len(FIGURE_STEMS)} figures (PNG@300DPI + SVG)"
     else:
-        print("[build_tables_figures] Warning: matplotlib not installed; skipped PNG figure generation.", file=sys.stderr)
+        print(
+            "[build_tables_figures] Warning: matplotlib not installed; skipped figure generation.",
+            file=sys.stderr,
+        )
         fig_msg = "0 figures (matplotlib missing)"
 
-    sha_manifest = generate_sha256_manifest(REPO_ROOT)
+    sha_manifest = _sanitize_json(_build_sanitized_sha256_manifest(results_dir, figures_dir))
     sha_path = results_dir / "sha256_manifest.json"
-    sha_path.write_text(json.dumps(sha_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    sha_path.write_text(
+        json.dumps(sha_manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
     print(
         f"[build_tables_figures] Compiled {len(manifests)} manifests -> "

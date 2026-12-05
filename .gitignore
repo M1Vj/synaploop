@@ -19,6 +19,12 @@ build/
 .venv/
 venv/
 
+# Local compute lease ledgers & partial run artifacts (NEVER commit)
+results/cu_budget_ledger.jsonl
+results/runs/**/*.partial.json
+results/runs/**/*.tmp
+*.partial.json
+
 # Large checkpoints & raw data caches (keep compact JSON/CSV results and manifests)
 checkpoints/
 data_cache/

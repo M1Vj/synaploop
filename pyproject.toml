@@ -7,15 +7,37 @@ name = "synaploop"
 version = "0.1.0"
 description = "SYNAPLOOP: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
+authors = [
+    { name = "Vj Mabansag" },
+]
+keywords = [
+    "looped-transformers",
+    "recurrent-depth",
+    "fast-weights",
+    "delta-rule",
+    "anti-hebbian",
+    "test-time-compute",
+    "reasoning",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "torch>=2.4",
     "numpy>=1.26",
     "scipy>=1.11",
+    "matplotlib>=3.8",
     "datasets>=2.19",
     "huggingface_hub>=0.24",
-    "matplotlib>=3.8",
 ]
 
 [project.optional-dependencies]
@@ -24,10 +46,20 @@ ouro = [
     "accelerate>=0.33",
     "sentencepiece>=0.2",
 ]
+test = [
+    "pytest>=8.0",
+    "pyyaml>=6.0",
+]
 dev = [
     "pytest>=8.0",
+    "pyyaml>=6.0",
     "ruff>=0.6",
 ]
+
+[project.urls]
+Homepage = "https://github.com/M1Vj/synaploop"
+Repository = "https://github.com/M1Vj/synaploop"
+Issues = "https://github.com/M1Vj/synaploop/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
@@ -37,4 +69,14 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["src", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]

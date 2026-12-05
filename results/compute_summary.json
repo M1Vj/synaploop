@@ -1,0 +1,149 @@
+{
+  "ledger": {
+    "by_gpu_tier": {
+      "A100": {
+        "effective_cu": 22.8127,
+        "estimated_cu": 12.1991,
+        "failed_leases": 1,
+        "lease_count": 3,
+        "measured_cu": 22.8127,
+        "measured_cu_lease_count": 3,
+        "succeeded_leases": 2,
+        "wall_seconds": 6099.55
+      },
+      "H100": {
+        "effective_cu": 10.6482,
+        "estimated_cu": 10.6482,
+        "failed_leases": 1,
+        "lease_count": 1,
+        "measured_cu": 0.0,
+        "measured_cu_lease_count": 0,
+        "succeeded_leases": 0,
+        "wall_seconds": 2129.64
+      },
+      "L4": {
+        "effective_cu": 6.2701,
+        "estimated_cu": 1.4133,
+        "failed_leases": 3,
+        "lease_count": 4,
+        "measured_cu": 5.9779,
+        "measured_cu_lease_count": 3,
+        "succeeded_leases": 1,
+        "wall_seconds": 2975.23
+      },
+      "T4": {
+        "effective_cu": 33.2793,
+        "estimated_cu": 8.4826,
+        "failed_leases": 10,
+        "lease_count": 13,
+        "measured_cu": 28.6038,
+        "measured_cu_lease_count": 7,
+        "succeeded_leases": 3,
+        "wall_seconds": 33301.32
+      }
+    },
+    "by_stage": {
+      "a0": {
+        "effective_cu": 0.2922,
+        "estimated_cu": 0.2922,
+        "failed_leases": 1,
+        "lease_count": 1,
+        "measured_cu": 0.0,
+        "measured_cu_lease_count": 0,
+        "succeeded_leases": 0,
+        "wall_seconds": 615.08
+      },
+      "a1": {
+        "effective_cu": 61.3027,
+        "estimated_cu": 26.8561,
+        "failed_leases": 11,
+        "lease_count": 15,
+        "measured_cu": 46.1324,
+        "measured_cu_lease_count": 9,
+        "succeeded_leases": 4,
+        "wall_seconds": 38530.5
+      },
+      "a3": {
+        "effective_cu": 11.4154,
+        "estimated_cu": 5.5949,
+        "failed_leases": 3,
+        "lease_count": 5,
+        "measured_cu": 11.262,
+        "measured_cu_lease_count": 4,
+        "succeeded_leases": 2,
+        "wall_seconds": 5360.16
+      }
+    },
+    "by_track": {
+      "prep": {
+        "effective_cu": 0.2922,
+        "estimated_cu": 0.2922,
+        "failed_leases": 1,
+        "lease_count": 1,
+        "measured_cu": 0.0,
+        "measured_cu_lease_count": 0,
+        "succeeded_leases": 0,
+        "wall_seconds": 615.08
+      },
+      "track1": {
+        "effective_cu": 61.3027,
+        "estimated_cu": 26.8561,
+        "failed_leases": 11,
+        "lease_count": 15,
+        "measured_cu": 46.1324,
+        "measured_cu_lease_count": 9,
+        "succeeded_leases": 4,
+        "wall_seconds": 38530.5
+      },
+      "track2": {
+        "effective_cu": 11.4154,
+        "estimated_cu": 5.5949,
+        "failed_leases": 3,
+        "lease_count": 5,
+        "measured_cu": 11.262,
+        "measured_cu_lease_count": 4,
+        "succeeded_leases": 2,
+        "wall_seconds": 5360.16
+      }
+    },
+    "failed_leases": 15,
+    "lease_count": 21,
+    "measured_cu_lease_count": 13,
+    "succeeded_leases": 6,
+    "total_effective_cu": 73.0103,
+    "total_estimated_cu": 32.7432,
+    "total_measured_cu": 57.3944,
+    "total_wall_seconds": 44505.74
+  },
+  "manifests": {
+    "by_gpu_tier": {
+      "A100": {
+        "estimated_cu": 6.8134,
+        "run_count": 2,
+        "wall_seconds": 3406.69
+      }
+    },
+    "by_stage": {
+      "a1": {
+        "estimated_cu": 6.8134,
+        "run_count": 2,
+        "wall_seconds": 3406.69
+      }
+    },
+    "by_track": {
+      "track1": {
+        "estimated_cu": 6.8134,
+        "run_count": 2,
+        "wall_seconds": 3406.69
+      }
+    },
+    "total_estimated_cu": 6.8134,
+    "total_runs": 2,
+    "total_wall_seconds": 3406.69
+  },
+  "schema_version": "1.0",
+  "sources": {
+    "local_ledger_included": true,
+    "manifests_included": true
+  }
+}

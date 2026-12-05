@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install CPU PyTorch and package dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.4"
+          pip install -e ".[dev]"
+
+      - name: Bytecode compile check (src/ and scripts/)
+        run: |
+          python -m py_compile $(find src scripts -type f -name "*.py" | sort)
+
+      - name: Run unit and integration tests
+        env:
+          PYTHONPATH: src
+        run: |
+          pytest -v tests/
+
+      - name: Verify sanitized compute summary schema and privacy
+        run: |
+          python scripts/sanitize_compute_summary.py --check
+
+      - name: Privacy, secret, and local-path hygiene gate
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          forbidden_tracked = [
+              p for p in tracked
+              if p.endswith("cu_budget_ledger.jsonl") or p.endswith(".partial.json")
+          ]
+          if forbidden_tracked:
+              print("ERROR: forbidden private/partial files tracked:", forbidden_tracked, file=sys.stderr)
+              sys.exit(1)
+
+          roots = ("src/", "scripts/", "tests/", "docs/", ".github/")
+          exact_files = {"README.md", "CITATION.cff", "pyproject.toml"}
+          targets = [
+              p for p in tracked
+              if p in exact_files or p.startswith(roots)
+          ]
+
+          patterns = {
+              "private_email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+              "local_user_path": re.compile(r"(?:/[U]sers/|/[h]ome/|[A-Za-z]:\\[U]sers\\)[A-Za-z0-9._-]+"),
+              "secret_token": re.compile(
+                  r"(?:ya29\.[0-9A-Za-z_-]+|gh[pousr]_[0-9A-Za-z]{20,}|AIza[0-9A-Za-z_-]{20,}"
+                  r"|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z_-]{16,}|xox[baprs]-[0-9A-Za-z-]+"
+                  r"|BEGIN [A-Z ]*PRIVATE KEY)"
+              ),
+              "colab_endpoint": re.compile(
+                  r"(?:colab\.research\.google\.com/tun|googleusercontent\.com|\bm-s-[a-z0-9]{6,}\b)"
+              ),
+          }
+
+          violations = []
+          for rel in sorted(targets):
+              path = Path(rel)
+              if not path.is_file():
+                  continue
+              text = path.read_text(encoding="utf-8", errors="replace")
+              for name, rx in patterns.items():
+                  for m in rx.finditer(text):
+                      line_no = text.count("\n", 0, m.start()) + 1
+                      violations.append(f"{rel}:{line_no} [{name}]")
+
+          if violations:
+              print("ERROR: privacy/secret hygiene violations found:", file=sys.stderr)
+              for v in violations:
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Privacy/hygiene gate passed across {len(targets)} tracked files.")
+          PY

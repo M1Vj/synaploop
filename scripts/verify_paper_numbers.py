@@ -1,0 +1,1163 @@
+#!/usr/bin/env python3
+"""Strict automated verifier for SYNAPLOOP docs/paper.md and README.md.
+
+Verifies:
+1. Numeric fidelity against committed JSON manifests under results/runs/**/*.json
+   and results/summary.json (fails on any discrepancy > 0.01% or missing manifest).
+2. GFM & LaTeX hygiene across both documents:
+   (a) 0 broken Markdown tables (every row matches header column count)
+   (b) 0 unescaped `|` inside code or math spans in table cells
+   (c) 0 mismatched `$` or corrupted / non-standalone `$$` blocks
+   (d) 0 bare unescaped `%` inside `$...$` or `$$...$$` math spans
+   (e) 0 broken relative Markdown links or missing referenced figures
+   (f) 0 PII, emails, tokens, local `/Users/` paths, or proprietary lease references
+3. In `--strict` mode: also fails if any `[PENDING_GPU_RESULTS]` or `PENDING`
+   result cell/verdict remains, or if any expected publication figure is missing.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from synaploop.manifest import (  # noqa: E402
+    _decode_correct_mask,
+    evaluate_kill_criteria,
+    load_all_manifests,
+)
+
+
+EXPECTED_FIGURES: Tuple[str, ...] = (
+    "fig1_track1_depth_extrapolation.png",
+    "fig2_ablation_and_backtracking.png",
+    "fig3_track2_ouro_causal.png",
+    "fig4_mechanistic_wf_phase.png",
+)
+
+START_RE = re.compile(r"<!--\s*AUTO:RESULTS:START:([A-Z0-9_]+)\s*-->")
+END_RE = re.compile(r"<!--\s*AUTO:RESULTS:END:([A-Z0-9_]+)\s*-->")
+
+# Privacy, secrets, local path, and proprietary lease patterns
+PRIVACY_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "email address",
+        re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    ),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{10,}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")),
+    ("OpenAI/API secret key", re.compile(r"\bsk-[A-Za-z0-9]{16,}\b")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{8,}\b")),
+    ("HuggingFace token", re.compile(r"\bhf_[A-Za-z0-9]{10,}\b")),
+    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("OAuth bearer token", re.compile(r"\bya29\.[0-9A-Za-z\-_]{10,}\b")),
+    ("private key header", re.compile(r"BEGIN [A-Z ]*PRIVATE KEY")),
+    ("local macOS /Users/ path", re.compile(r"/Users/[A-Za-z0-9._-]+")),
+    ("local Linux /home/ path", re.compile(r"/home/[A-Za-z0-9._-]+/")),
+    ("local Windows Users path", re.compile(r"C:\\Users\\[A-Za-z0-9._-]+")),
+    ("proprietary Colab reference", re.compile(r"\bcolab\b|colab\.dev|colab_orchestrator", re.IGNORECASE)),
+    ("proprietary GPU lease reference", re.compile(r"\bGPU leases?\b|\blease slots?\b", re.IGNORECASE)),
+    (
+        "proprietary Compute Unit (CU) reference",
+        re.compile(r"\bcompute units?\b|\bcu_budget\b|\bcu_delta\b|\bcu_per_hour\b|\bestimated_cu\b", re.IGNORECASE),
+    ),
+    ("proprietary CU unit abbreviation", re.compile(r"\bCU\b")),
+)
+
+
+def _normalize_arm_key(raw: str) -> Optional[str]:
+    """Map display arm cell text to canonical manifest arm key."""
+    s = raw.lower()
+    s = re.sub(r"\[[0-9]+\]", "", s)
+    s = s.replace("*", "").replace("`", "").strip()
+    if "synaploop" in s and "causal" in s:
+        return "synaploop_causal"
+    if "synaploop" in s and "token_local" in s:
+        return "synaploop_token_local"
+    if "synaploop" in s and "additive" in s:
+        return "synaploop_additive"
+    if "synaploop" in s and ("deltaonly" in s or "delta_only" in s):
+        return "synaploop_delta_only"
+    if "synaploop" in s and ("randomkick" in s or "random_kick" in s):
+        return "synaploop_random_kick"
+    if "synaploop" in s:
+        return "synaploop"
+    if "isomem" in s:
+        return "isomem_flatloop"
+    if "flatloop" in s:
+        return "flatloop"
+    if "operloop" in s:
+        return "operloop"
+    if "loop-film" in s or "loop_film" in s:
+        return "loop_film"
+    if "infiloop" in s:
+        return "infiloop"
+    if "vanilla" in s:
+        return "vanilla"
+    if re.search(r"\brld\b", s):
+        return "rld"
+    return None
+
+
+def _split_gfm_row(line: str) -> List[str]:
+    """Split a GFM table row on unescaped pipes, stripping outer pipes."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", s)]
+
+
+def _is_separator_row(cells: List[str]) -> bool:
+    if not cells:
+        return False
+    return all(bool(re.match(r"^:?-{2,}:?$", c.strip())) for c in cells)
+
+
+def _iter_non_fenced_lines(text: str) -> List[Tuple[int, str]]:
+    """Return (1-based line_no, line) excluding fenced code blocks."""
+    out: List[Tuple[int, str]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        m = re.match(r"^(`{3,}|~{3,})", stripped)
+        if m:
+            tok = m.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+            elif tok[0] == fence_char and len(tok) >= fence_len and stripped[len(tok) :].strip() == "":
+                in_fence = False
+                continue
+        if not in_fence:
+            out.append((lineno, line))
+    return out
+
+
+def _strip_inline_code(line: str) -> str:
+    """Remove inline backtick code spans while preserving character positions roughly."""
+    return re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), line)
+
+
+def extract_auto_blocks(text: str, filename: str) -> Tuple[Dict[str, Tuple[int, str]], List[str]]:
+    """Extract AUTO:RESULTS blocks and verify marker nesting/pairing."""
+    errors: List[str] = []
+    blocks: Dict[str, Tuple[int, str]] = {}
+    lines = text.splitlines()
+    active_id: Optional[str] = None
+    active_start_line = 0
+    buf: List[str] = []
+
+    for lineno, line in enumerate(lines, 1):
+        sm = START_RE.search(line)
+        em = END_RE.search(line)
+        if sm and em:
+            errors.append(f"{filename}:{lineno}: START and END AUTO:RESULTS markers on same line")
+            continue
+        if sm:
+            bid = sm.group(1)
+            if active_id is not None:
+                errors.append(f"{filename}:{lineno}: nested AUTO:RESULTS:START:{bid} inside {active_id}")
+            elif bid in blocks:
+                errors.append(f"{filename}:{lineno}: duplicate AUTO:RESULTS block '{bid}'")
+            else:
+                active_id = bid
+                active_start_line = lineno
+                buf = []
+        elif em:
+            bid = em.group(1)
+            if active_id is None:
+                errors.append(f"{filename}:{lineno}: unmatched AUTO:RESULTS:END:{bid}")
+            elif active_id != bid:
+                errors.append(
+                    f"{filename}:{lineno}: mismatched AUTO:RESULTS:END:{bid} (expected {active_id})"
+                )
+            else:
+                blocks[active_id] = (active_start_line, "\n".join(buf))
+                active_id = None
+                buf = []
+        elif active_id is not None:
+            buf.append(line)
+
+    if active_id is not None:
+        errors.append(f"{filename}:{active_start_line}: unclosed AUTO:RESULTS:START:{active_id}")
+
+    return blocks, errors
+
+
+def check_gfm_tables(text: str, filename: str) -> List[str]:
+    """Audit (a) table column alignment/counts and (b) unescaped `|` in code/math in table cells."""
+    errors: List[str] = []
+    non_fenced = _iter_non_fenced_lines(text)
+    idx = 0
+    n = len(non_fenced)
+
+    while idx < n:
+        lineno, line = non_fenced[idx]
+        if not line.strip().startswith("|"):
+            idx += 1
+            continue
+
+        # Collect contiguous pipe-delimited block
+        table_lines: List[Tuple[int, str]] = []
+        while idx < n and non_fenced[idx][1].strip().startswith("|"):
+            table_lines.append(non_fenced[idx])
+            idx += 1
+
+        if len(table_lines) < 2:
+            errors.append(f"{filename}:{lineno}: single pipe-prefixed row without GFM table separator")
+            continue
+
+        header_no, header_line = table_lines[0]
+        sep_no, sep_line = table_lines[1]
+        header_cells = _split_gfm_row(header_line)
+        sep_cells = _split_gfm_row(sep_line)
+
+        if not _is_separator_row(sep_cells):
+            errors.append(f"{filename}:{sep_no}: malformed GFM table separator row")
+            continue
+
+        expected_cols = len(header_cells)
+        if len(sep_cells) != expected_cols:
+            errors.append(
+                f"{filename}:{sep_no}: separator column count {len(sep_cells)} != header count {expected_cols}"
+            )
+
+        for rno, rline in table_lines:
+            # Check raw unescaped | inside inline code or inline math BEFORE splitting
+            for m in re.finditer(r"`([^`\n]+)`", rline):
+                if re.search(r"(?<!\\)\|", m.group(1)):
+                    errors.append(
+                        f"{filename}:{rno}: unescaped '|' inside inline code in table cell: {m.group(0)}"
+                    )
+            rline_no_code = _strip_inline_code(rline)
+            for m in re.finditer(r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)", rline_no_code):
+                if re.search(r"(?<!\\)\|", m.group(1)):
+                    errors.append(
+                        f"{filename}:{rno}: unescaped '|' inside math in table cell: {m.group(0)}"
+                    )
+            cells = _split_gfm_row(rline)
+            if len(cells) != expected_cols:
+                errors.append(
+                    f"{filename}:{rno}: table row has {len(cells)} columns, expected {expected_cols} (header at L{header_no})"
+                )
+
+    return errors
+
+
+def check_latex_math(text: str, filename: str) -> List[str]:
+    """Audit (c) balanced `$` / standalone `$$` blocks and (d) 0 bare `%` inside math."""
+    errors: List[str] = []
+    non_fenced = _iter_non_fenced_lines(text)
+    in_display = False
+    display_start_line = 0
+
+    for lineno, line in non_fenced:
+        no_code = _strip_inline_code(line)
+        stripped = no_code.strip()
+
+        if "$$$" in no_code:
+            errors.append(f"{filename}:{lineno}: malformed '$$$' math delimiter")
+            continue
+
+        if "$$" in no_code:
+            # Standalone $$ delimiter line (allowing <=3 spaces indent for list continuations)
+            leading_spaces = len(line) - len(line.lstrip(" "))
+            if stripped == "$$":
+                if not in_display and leading_spaces >= 4:
+                    errors.append(
+                        f"{filename}:{lineno}: display math '$$' indented by {leading_spaces} spaces (>=4 triggers CommonMark code block)"
+                    )
+                if not in_display:
+                    in_display = True
+                    display_start_line = lineno
+                else:
+                    in_display = False
+                continue
+            else:
+                errors.append(
+                    f"{filename}:{lineno}: '$$' display math delimiter must be on a standalone line"
+                )
+                # Still check bare % inside inline $$...$$ if present
+                for m in re.finditer(r"\$\$(.+?)\$\$", no_code):
+                    if re.search(r"(?<!\\)%", m.group(1)):
+                        errors.append(f"{filename}:{lineno}: bare unescaped '%' inside display math")
+                continue
+
+        if in_display:
+            if re.search(r"(?<!\\)%", line):
+                errors.append(f"{filename}:{lineno}: bare unescaped '%' inside display math block")
+            continue
+
+        # Outside display math: check balanced unescaped `$` on line and bare `%` inside `$...$`
+        dollar_positions = [m.start() for m in re.finditer(r"(?<!\\)\$", no_code)]
+        if len(dollar_positions) % 2 != 0:
+            errors.append(f"{filename}:{lineno}: mismatched/odd number of unescaped '$' ({len(dollar_positions)})")
+            continue
+
+        for i in range(0, len(dollar_positions), 2):
+            span = no_code[dollar_positions[i] + 1 : dollar_positions[i + 1]]
+            if not span.strip():
+                errors.append(f"{filename}:{lineno}: empty math span '$$'")
+                continue
+            if re.search(r"(?<!\\)%", span):
+                errors.append(
+                    f"{filename}:{lineno}: bare unescaped '%' inside inline math: ${span}$"
+                )
+
+    if in_display:
+        errors.append(f"{filename}:{display_start_line}: unclosed display math '$$' block")
+
+    return errors
+
+
+def _strip_inline_code_and_math(line: str) -> str:
+    """Remove inline backtick code spans and inline $...$ math spans before link scanning."""
+    s = _strip_inline_code(line)
+    return re.sub(r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)", lambda m: " " * len(m.group(0)), s)
+
+
+def check_links_and_figures(
+    text: str,
+    file_path: Path,
+    figures_dir: Path,
+    *,
+    is_paper: bool,
+    strict: bool,
+) -> List[str]:
+    """Audit (e) relative Markdown links & referenced figures."""
+    errors: List[str] = []
+    base_dir = file_path.parent
+    referenced_targets: List[str] = []
+    in_display = False
+
+    for lineno, line in _iter_non_fenced_lines(text):
+        no_code = _strip_inline_code(line)
+        if no_code.strip() == "$$":
+            in_display = not in_display
+            continue
+        if in_display:
+            continue
+        cleaned = _strip_inline_code_and_math(line)
+        # Match both ![alt](target) and [text](target)
+        for m in re.finditer(r"(!?)\[([^\]]*)\]\(([^)\n]+)\)", cleaned):
+            raw_target = m.group(3).strip()
+            # Handle optional title in quotes: (path "title")
+            if raw_target.startswith("<") and ">" in raw_target:
+                target = raw_target[1 : raw_target.index(">")].strip()
+            else:
+                target = raw_target.split()[0].strip()
+            if not target:
+                continue
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            referenced_targets.append(target)
+            path_part = target.split("#", 1)[0].split("?", 1)[0]
+            if not path_part:
+                continue
+            resolved = (base_dir / path_part).resolve()
+            if not resolved.exists():
+                kind = "figure" if m.group(1) == "!" else "link"
+                errors.append(
+                    f"{file_path.name}:{lineno}: broken relative {kind} '{target}' (resolved target does not exist)"
+                )
+
+    if strict and is_paper:
+        for fig_name in EXPECTED_FIGURES:
+            fig_path = figures_dir / fig_name
+            if not fig_path.is_file():
+                errors.append(f"{file_path.name}: --strict requires compiled figure '{fig_name}'")
+            elif not any(t.endswith(fig_name) for t in referenced_targets):
+                errors.append(f"{file_path.name}: --strict requires figure '{fig_name}' to be embedded")
+
+    return errors
+
+
+def check_privacy_and_hygiene(text: str, filename: str) -> List[str]:
+    """Audit (f) zero PII, emails, tokens, local /Users/ paths, or proprietary lease references."""
+    errors: List[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for label, pat in PRIVACY_PATTERNS:
+            m = pat.search(line)
+            if m:
+                errors.append(
+                    f"{filename}:{lineno}: disallowed {label} matched ('{m.group(0)}')"
+                )
+    return errors
+
+
+def _parse_tables_in_block(block_text: str) -> List[Tuple[List[str], List[List[str]]]]:
+    """Extract all GFM tables from a block as list of (headers, rows)."""
+    tables: List[Tuple[List[str], List[List[str]]]] = []
+    lines = block_text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        if not lines[idx].strip().startswith("|"):
+            idx += 1
+            continue
+        tlines: List[str] = []
+        while idx < len(lines) and lines[idx].strip().startswith("|"):
+            tlines.append(lines[idx])
+            idx += 1
+        if len(tlines) >= 2:
+            headers = _split_gfm_row(tlines[0])
+            rows = [_split_gfm_row(r) for r in tlines[2:]]
+            tables.append((headers, rows))
+    return tables
+
+
+def _is_pending_cell(cell: str) -> bool:
+    u = cell.upper()
+    return "PENDING" in u
+
+
+def _extract_first_pct(cell: str) -> Optional[float]:
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", cell)
+    return float(m.group(1)) if m else None
+
+
+def _extract_all_pcts(cell: str) -> List[float]:
+    return [float(m.group(1)) for m in re.finditer(r"([+-]?\d+(?:\.\d+)?)\s*%", cell)]
+
+
+def _extract_int(cell: str) -> Optional[int]:
+    m = re.search(r"\b(\d{1,3}(?:,\d{3})+|\d+)\b", cell)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def _extract_float(cell: str) -> Optional[float]:
+    m = re.search(r"([+-]?\d+(?:,\d{3})*(?:\.\d+)?)", cell)
+    return float(m.group(1).replace(",", "")) if m else None
+
+
+def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str, Any]:
+    """Compute authoritative numeric ground truth from results/runs/**/*.json."""
+    manifests = load_all_manifests(results_dir)
+    errors: List[str] = []
+
+    # Track 1 aggregated exact_acc (pooled per-example if masks present, else seed mean)
+    t1_raw: Dict[Tuple[str, str, int], Dict[int, Dict[str, Any]]] = defaultdict(dict)
+    t2_raw: Dict[Tuple[str, int], Dict[int, Dict[str, Any]]] = defaultdict(dict)
+    stage_a1: Dict[str, Dict[str, Any]] = {}
+
+    for m in sorted(
+        manifests,
+        key=lambda d: (
+            0 if str(d.get("stage", "")).startswith("a1") else 1,
+            str(d.get("timestamp_utc", "")),
+        ),
+    ):
+        track = m.get("track")
+        arm = str(m.get("arm", ""))
+        seed = int(m.get("seed", 0))
+        by_k = (m.get("metrics") or {}).get("by_k") or {}
+        if track == "track1":
+            task = str(m.get("task", ""))
+            for k_str, ent in by_k.items():
+                if isinstance(ent, dict):
+                    try:
+                        t1_raw[(task, arm, int(k_str))][seed] = ent
+                    except ValueError:
+                        pass
+            if task == "sudoku" and arm in ("flatloop", "loop_film", "synaploop"):
+                if str(m.get("stage", "")) == "a1" or arm not in stage_a1:
+                    stage_a1[arm] = m
+        elif track == "track2":
+            for k_str, ent in by_k.items():
+                if isinstance(ent, dict):
+                    try:
+                        t2_raw[(arm, int(k_str))][seed] = ent
+                    except ValueError:
+                        pass
+
+    t1_truth: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
+    for key, by_seed in t1_raw.items():
+        masks = []
+        accs = []
+        strat_masks: Dict[str, List[np.ndarray]] = defaultdict(list)
+        strat_accs: Dict[str, List[float]] = defaultdict(list)
+        for seed in sorted(by_seed):
+            ent = by_seed[seed]
+            mk = _decode_correct_mask(ent)
+            if mk is not None and mk.size > 0:
+                masks.append(mk)
+            if ent.get("exact_acc") is not None:
+                accs.append(float(ent["exact_acc"]))
+            for bname, bent in (ent.get("stratified") or {}).items():
+                if isinstance(bent, dict):
+                    bmk = _decode_correct_mask(bent)
+                    if bmk is not None and bmk.size > 0:
+                        strat_masks[bname].append(bmk)
+                    if bent.get("exact_acc") is not None:
+                        strat_accs[bname].append(float(bent["exact_acc"]))
+        mean_val = float(np.concatenate(masks).mean()) if masks else (float(np.mean(accs)) if accs else None)
+        strat_truth = {}
+        for bname in set(strat_masks) | set(strat_accs):
+            if strat_masks.get(bname):
+                strat_truth[bname] = float(np.concatenate(strat_masks[bname]).mean())
+            else:
+                strat_truth[bname] = float(np.mean(strat_accs[bname]))
+        t1_truth[key] = {
+            "mean": mean_val,
+            "n_seeds": len(by_seed),
+            "stratified": strat_truth,
+        }
+
+    t2_truth: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    for key, by_seed in t2_raw.items():
+        rec: Dict[str, Any] = {"n_seeds": len(by_seed)}
+        for sub_name in ("gsm8k", "math500", "combined"):
+            masks = []
+            accs = []
+            for seed in sorted(by_seed):
+                ent = by_seed[seed]
+                if sub_name == "combined":
+                    sub_ms = []
+                    for sk in ("gsm8k", "math500"):
+                        sub = ent.get(sk)
+                        if isinstance(sub, dict):
+                            mk = _decode_correct_mask(sub)
+                            if mk is not None and mk.size > 0:
+                                sub_ms.append(mk)
+                    if sub_ms:
+                        masks.append(np.concatenate(sub_ms))
+                    if ent.get("combined_acc") is not None:
+                        accs.append(float(ent["combined_acc"]))
+                else:
+                    sub = ent.get(sub_name)
+                    if isinstance(sub, dict):
+                        mk = _decode_correct_mask(sub)
+                        if mk is not None and mk.size > 0:
+                            masks.append(mk)
+                        if sub.get("accuracy") is not None:
+                            accs.append(float(sub["accuracy"]))
+            if masks:
+                rec[sub_name] = float(np.concatenate(masks).mean())
+            elif accs:
+                rec[sub_name] = float(np.mean(accs))
+        t2_truth[key] = rec
+
+    # Cross-check results/summary.json if present
+    summary_path = results_dir / "summary.json"
+    if summary_path.is_file():
+        try:
+            sdata = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(sdata, dict) and sdata.get("manifest_count") != len(manifests):
+                errors.append(
+                    f"results/summary.json is stale: manifest_count={sdata.get('manifest_count')} != actual {len(manifests)}"
+                )
+        except Exception as exc:
+            errors.append(f"results/summary.json could not be parsed: {exc}")
+
+    kc = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
+    return {
+        "manifests": manifests,
+        "stage_a1": stage_a1,
+        "t1_truth": t1_truth,
+        "t2_truth": t2_truth,
+        "kill_criteria": kc,
+        "errors": errors,
+    }
+
+
+def _check_pct_close(
+    reported_pct: float,
+    expected_frac: float,
+    tol_pct: float,
+    ctx: str,
+    errors: List[str],
+) -> None:
+    expected_pct = 100.0 * float(expected_frac)
+    if abs(reported_pct - expected_pct) > tol_pct:
+        errors.append(
+            f"{ctx}: reported {reported_pct:.2f}% differs from manifest {expected_pct:.4f}% "
+            f"(|diff|={abs(reported_pct - expected_pct):.4f}% > {tol_pct}%)"
+        )
+
+
+def _verify_stage_a1_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found in Stage A1 block")
+        return
+
+    stage_a1 = truth["stage_a1"]
+    # Table 3a (depth sweep + stability + metadata)
+    headers_a, rows_a = tables[0]
+    for row in rows_a:
+        arm = _normalize_arm_key(row[0])
+        if arm is None:
+            errors.append(f"{ctx_prefix}: unrecognized Stage A1 arm '{row[0]}'")
+            continue
+        m = stage_a1.get(arm)
+        for h, cell in zip(headers_a[1:], row[1:]):
+            if cell in ("—", "— *(N/A)*"):
+                continue
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                if m is not None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: cell is PENDING but source manifest exists")
+                continue
+            if m is None:
+                errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' with NO source manifest")
+                continue
+            stats["populated_cells"] += 1
+            by_k = (m.get("metrics") or {}).get("by_k") or {}
+            cf = m.get("counterfactuals") or {}
+            km = re.search(r"K\s*=\s*(\d+)", h)
+            if km and "Shuffle" not in h:
+                k_str = km.group(1)
+                ent = by_k.get(k_str)
+                if not ent or ent.get("exact_acc") is None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: missing K={k_str} in manifest")
+                    continue
+                rep = _extract_first_pct(cell)
+                if rep is None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: expected percentage, got '{cell}'")
+                else:
+                    _check_pct_close(rep, float(ent["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_str}]", errors)
+            elif "W_f" in h or "rVert_F" in h:
+                rep_f = _extract_float(cell)
+                frob_vals = [float(v["wf_frob_max"]) for v in by_k.values() if isinstance(v, dict) and v.get("wf_frob_max") is not None]
+                if cf.get("wf_frob_max") is not None:
+                    frob_vals.append(float(cf["wf_frob_max"]))
+                if rep_f is None or not frob_vals:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: invalid wf_frob_max '{cell}'")
+                elif abs(rep_f - max(frob_vals)) > 1e-3:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: reported {rep_f} != manifest {max(frob_vals):.4f}")
+            elif "NaN" in h:
+                has_nan = any(bool(v.get("has_nan_or_inf", False)) for v in by_k.values() if isinstance(v, dict)) or bool(cf.get("has_nan_or_inf", False))
+                exp_str = "Yes" if has_nan else "No"
+                if cell.strip() != exp_str:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' != manifest '{exp_str}'")
+            elif "Shuffle" in h:
+                rep = _extract_first_pct(cell)
+                actual = cf.get("batch_shuffle_drop")
+                if rep is None or actual is None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: cannot verify shuffle drop '{cell}'")
+                else:
+                    _check_pct_close(rep, float(actual), tol_pct, f"{ctx_prefix}[{arm}/shuffle_drop]", errors)
+            elif "Params" in h:
+                rep_i = _extract_int(cell)
+                actual_i = int(m.get("param_count", -1))
+                if rep_i != actual_i:
+                    errors.append(f"{ctx_prefix}[{arm}/Params]: reported {rep_i} != manifest {actual_i}")
+            elif "Wall" in h:
+                rep_f = _extract_float(cell)
+                actual_f = float(m.get("wall_seconds", -1.0))
+                if rep_f is None or abs(rep_f - actual_f) > max(0.02, 0.0001 * abs(actual_f)):
+                    errors.append(f"{ctx_prefix}[{arm}/Wall]: reported {rep_f} != manifest {actual_f}")
+
+    # Table 3b (DLX backtrack stratification)
+    if len(tables) >= 2:
+        headers_b, rows_b = tables[1]
+        for row in rows_b:
+            arm = _normalize_arm_key(row[0])
+            if arm is None:
+                continue
+            m = stage_a1.get(arm)
+            for h, cell in zip(headers_b[1:], row[1:]):
+                if _is_pending_cell(cell):
+                    stats["pending_cells"] += 1
+                    continue
+                if m is None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' with NO source manifest")
+                    continue
+                stats["populated_cells"] += 1
+                rep = _extract_first_pct(cell)
+                if rep is None:
+                    errors.append(f"{ctx_prefix}[{arm}/{h}]: expected percentage, got '{cell}'")
+                    continue
+                by_k = (m.get("metrics") or {}).get("by_k") or {}
+                k64 = by_k.get("64") or {}
+                strat64 = k64.get("stratified") or {}
+                if "`0` BT" in h:
+                    _check_pct_close(rep, float(strat64["backtrack_0"]["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/0_BT]", errors)
+                elif "1–4" in h or "1-4" in h:
+                    _check_pct_close(rep, float(strat64["backtrack_1_4"]["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/1_4_BT]", errors)
+                elif "≥5" in h or ">=5" in h:
+                    _check_pct_close(rep, float(strat64["backtrack_ge5"]["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/ge5_BT]", errors)
+                elif "Token Acc" in h:
+                    _check_pct_close(rep, float(k64["token_acc"]), tol_pct, f"{ctx_prefix}[{arm}/token_acc_64]", errors)
+                elif "K=64" in h:
+                    _check_pct_close(rep, float(k64["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/overall_64]", errors)
+                elif "K=128" in h:
+                    k128 = by_k.get("128") or {}
+                    _check_pct_close(rep, float(k128["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/overall_128]", errors)
+
+
+def _verify_track1_multi_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+    headers, rows = tables[0]
+    t1_truth = truth["t1_truth"]
+    for row in rows:
+        arm = _normalize_arm_key(row[0])
+        if arm is None:
+            errors.append(f"{ctx_prefix}: unrecognized arm '{row[0]}'")
+            continue
+        for h, cell in zip(headers[1:], row[1:]):
+            if "N/A" in cell or cell == "—":
+                continue
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                continue
+            hl = h.lower()
+            task = "sudoku" if "sudoku" in hl else ("sat3" if "sat" in hl else ("s5" if "s_5" in hl or "s5" in hl else None))
+            km = re.search(r"K\s*=\s*(\d+)", h)
+            if task is None or km is None:
+                continue
+            k_val = int(km.group(1))
+            rec = t1_truth.get((task, arm, k_val))
+            if not rec or rec.get("mean") is None:
+                errors.append(f"{ctx_prefix}[{arm}/{task}/K={k_val}]: reported '{cell}' with NO source manifest")
+                continue
+            stats["populated_cells"] += 1
+            rep = _extract_first_pct(cell)
+            if rep is None:
+                errors.append(f"{ctx_prefix}[{arm}/{task}/K={k_val}]: expected percentage, got '{cell}'")
+                continue
+            _check_pct_close(rep, float(rec["mean"]), tol_pct, f"{ctx_prefix}[{arm}/{task}/K={k_val}]", errors)
+            nm = re.search(r"\(n=(\d+)\)", cell)
+            if nm and int(nm.group(1)) != int(rec["n_seeds"]):
+                errors.append(
+                    f"{ctx_prefix}[{arm}/{task}/K={k_val}]: reported n={nm.group(1)} != manifest seeds {rec['n_seeds']}"
+                )
+
+
+def _verify_backtrack_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+    headers, rows = tables[0]
+    t1_truth = truth["t1_truth"]
+    for row in rows:
+        arm = _normalize_arm_key(row[0])
+        if arm is None:
+            continue
+        for h, cell in zip(headers[1:], row[1:]):
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                continue
+            if "`0` BT" in h:
+                task, bucket = "sudoku", "backtrack_0"
+            elif "1–4" in h or "1-4" in h:
+                task, bucket = "sudoku", "backtrack_1_4"
+            elif "≥5" in h or ">=5" in h:
+                task, bucket = "sudoku", "backtrack_ge5"
+            elif "3-SAT" in h or "alpha" in h:
+                task, bucket = "sat3", "alpha_critical"
+            else:
+                continue
+            rec = t1_truth.get((task, arm, 64))
+            actual = ((rec or {}).get("stratified") or {}).get(bucket)
+            if actual is None:
+                errors.append(f"{ctx_prefix}[{arm}/{task}:{bucket}]: reported '{cell}' with NO source manifest")
+                continue
+            stats["populated_cells"] += 1
+            rep = _extract_first_pct(cell)
+            if rep is None:
+                errors.append(f"{ctx_prefix}[{arm}/{task}:{bucket}]: expected percentage, got '{cell}'")
+            else:
+                _check_pct_close(rep, float(actual), tol_pct, f"{ctx_prefix}[{arm}/{task}:{bucket}]", errors)
+
+
+def _verify_track2_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+    headers, rows = tables[0]
+    t2_truth = truth["t2_truth"]
+    for row in rows:
+        arm = _normalize_arm_key(row[0])
+        if arm is None:
+            continue
+        for h, cell in zip(headers[1:], row[1:]):
+            if "Seeds" in h:
+                sm = re.match(r"^(\d+)/(\d+)$", cell.strip())
+                if sm:
+                    obs = int(sm.group(1))
+                    actual_seeds = max((v["n_seeds"] for (a, _), v in t2_truth.items() if a == arm), default=0)
+                    if obs != actual_seeds:
+                        errors.append(f"{ctx_prefix}[{arm}/Seeds]: reported {obs} != manifest {actual_seeds}")
+                continue
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                continue
+            if "Delta" in h or "K=8" in h and "16" in h:
+                r8 = t2_truth.get((arm, 8))
+                r16 = t2_truth.get((arm, 16))
+                if not r8 or not r16 or "combined" not in r8 or "combined" not in r16:
+                    errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' with NO source manifest")
+                    continue
+                stats["populated_cells"] += 1
+                rep = _extract_first_pct(cell)
+                if rep is None:
+                    errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: expected percentage, got '{cell}'")
+                else:
+                    _check_pct_close(
+                        rep, float(r16["combined"]) - float(r8["combined"]), tol_pct, f"{ctx_prefix}[{arm}/Delta_8_16]", errors
+                    )
+                continue
+            km = re.search(r"K\s*=\s*(\d+)", h)
+            if not km:
+                continue
+            k_val = int(km.group(1))
+            rec = t2_truth.get((arm, k_val))
+            if not rec:
+                errors.append(f"{ctx_prefix}[{arm}/K={k_val}]: reported '{cell}' with NO source manifest")
+                continue
+            stats["populated_cells"] += 1
+            pcts = _extract_all_pcts(cell)
+            if len(pcts) != 2 or "gsm8k" not in rec or "math500" not in rec:
+                errors.append(f"{ctx_prefix}[{arm}/K={k_val}]: expected 'GSM8K% / MATH-500%', got '{cell}'")
+                continue
+            _check_pct_close(pcts[0], float(rec["gsm8k"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/gsm8k]", errors)
+            _check_pct_close(pcts[1], float(rec["math500"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/math500]", errors)
+
+
+def _verify_kill_criteria_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+    headers, rows = tables[0]
+    verdict_col = next((i for i, h in enumerate(headers) if "Verdict" in h or "Status" in h), None)
+    obs_col = next((i for i, h in enumerate(headers) if "Observed" in h), None)
+    if verdict_col is None or obs_col is None:
+        errors.append(f"{ctx_prefix}: missing Verdict/Observed column in kill-criteria table")
+        return
+
+    kc = truth["kill_criteria"]
+    key_map = (
+        ("Early Gate", "early_gate_a1"),
+        ("KC-1", "kc1_autonomous_clock"),
+        ("KC-2", "kc2_non_commutative"),
+        ("KC-3", "kc3_anti_hebbian_taboo"),
+        ("KC-4", "kc4_mechanistic_phase"),
+        ("KC-5", "kc5_ouro_causal_transfer"),
+    )
+    for row in rows:
+        gate_label = row[0]
+        kc_key = next((k for prefix, k in key_map if prefix in gate_label), None)
+        if kc_key is None:
+            continue
+        expected_verdict = str(kc[kc_key]["verdict"])
+        reported_verdict = row[verdict_col].replace("*", "").strip()
+        if reported_verdict != expected_verdict:
+            errors.append(
+                f"{ctx_prefix}[{kc_key}]: verdict '{reported_verdict}' != computed '{expected_verdict}'"
+            )
+        if expected_verdict == "PENDING":
+            stats["pending_cells"] += 1
+        else:
+            stats["populated_cells"] += 1
+
+        # Cross-check cited FlatLoop/Loop-FiLM K=64 numbers inside Early Gate observed text
+        obs_cell = row[obs_col]
+        if kc_key == "early_gate_a1":
+            a1 = truth["stage_a1"]
+            for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
+                m_pct = re.search(rf"`{re.escape(label)}`\s*\$K=64\$:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
+                if m_pct:
+                    if arm_key not in a1:
+                        errors.append(f"{ctx_prefix}[early_gate/{label}]: cited {m_pct.group(1)}% with NO manifest")
+                    else:
+                        actual = float(a1[arm_key]["metrics"]["by_k"]["64"]["exact_acc"])
+                        _check_pct_close(float(m_pct.group(1)), actual, tol_pct, f"{ctx_prefix}[early_gate/{label}]", errors)
+
+
+def _verify_compute_summary_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+    headers, rows = tables[0]
+    manifests = truth["manifests"]
+    expected_total_runs = len(manifests)
+    expected_total_wall = sum(float(m.get("wall_seconds") or 0.0) for m in manifests)
+
+    for row in rows:
+        if "Total Committed" in row[0]:
+            rep_runs = _extract_int(row[1])
+            rep_wall = _extract_float(row[3])
+            rep_hours = _extract_float(row[4])
+            if rep_runs != expected_total_runs:
+                errors.append(f"{ctx_prefix}[Total]: runs {rep_runs} != actual {expected_total_runs}")
+            if rep_wall is None or abs(rep_wall - expected_total_wall) > max(0.05, 0.0001 * expected_total_wall):
+                errors.append(f"{ctx_prefix}[Total]: wall {rep_wall} != actual {expected_total_wall:.2f}")
+            exp_h = expected_total_wall / 3600.0
+            if rep_hours is None or abs(rep_hours - exp_h) > 0.015:
+                errors.append(f"{ctx_prefix}[Total]: GPU-hours {rep_hours} != actual {exp_h:.2f}")
+            stats["populated_cells"] += 1
+
+
+def _verify_prose_block_numbers(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    errors: List[str],
+) -> None:
+    """Verify inline empirical claims in synced abstract/status banners."""
+    manifests = truth["manifests"]
+    a1 = truth["stage_a1"]
+
+    # Check manifest count if present
+    mc = re.search(r"`(\d+)`\s+committed\s+(?:GPU\s+|run\s+)?manifest", block_text)
+    if mc and int(mc.group(1)) != len(manifests):
+        errors.append(f"{ctx_prefix}: reported {mc.group(1)} manifests != actual {len(manifests)}")
+
+    # Check Stage A1 inline claims for FlatLoop / Loop-FiLM
+    for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
+        pat = re.compile(
+            rf"`{re.escape(label)}`\s+achieves\s+([0-9.]+)%\s+at\s+\$K=16\$,\s+"
+            rf"([0-9.]+)%\s+at\s+\$K=64\$,\s+and\s+(?:collapses to\s+)?([0-9.]+)%\s+at\s+\$K=128\$"
+        )
+        m = pat.search(block_text)
+        if m:
+            if arm_key not in a1:
+                errors.append(f"{ctx_prefix}[{label}]: inline claim present with NO source manifest")
+            else:
+                by_k = a1[arm_key]["metrics"]["by_k"]
+                for grp_i, k_str in ((1, "16"), (2, "64"), (3, "128")):
+                    _check_pct_close(
+                        float(m.group(grp_i)),
+                        float(by_k[k_str]["exact_acc"]),
+                        tol_pct,
+                        f"{ctx_prefix}[{label}/K={k_str}]",
+                        errors,
+                    )
+
+
+def verify_repository(
+    *,
+    paper_path: Path,
+    readme_path: Path,
+    results_dir: Path,
+    figures_dir: Path,
+    strict: bool = False,
+    tolerance_pct: float = 0.01,
+    n_resamples: int = 2000,
+) -> Dict[str, Any]:
+    errors: List[str] = []
+    stats: Dict[str, int] = {"populated_cells": 0, "pending_cells": 0, "pending_markers_total": 0}
+
+    paper_text = paper_path.read_text(encoding="utf-8")
+    readme_text = readme_path.read_text(encoding="utf-8")
+
+    # 1. Ground truth from JSON manifests
+    truth = _build_ground_truth(results_dir, n_resamples=n_resamples)
+    errors.extend(truth["errors"])
+
+    # 2. Extract and validate AUTO:RESULTS markers
+    paper_blocks, e_pm = extract_auto_blocks(paper_text, paper_path.name)
+    readme_blocks, e_rm = extract_auto_blocks(readme_text, readme_path.name)
+    errors.extend(e_pm)
+    errors.extend(e_rm)
+
+    # 3. GFM, LaTeX, Link/Figure, and Privacy/Hygiene checks on BOTH files
+    for path, text, is_paper in (
+        (paper_path, paper_text, True),
+        (readme_path, readme_text, False),
+    ):
+        errors.extend(check_gfm_tables(text, path.name))
+        errors.extend(check_latex_math(text, path.name))
+        errors.extend(check_links_and_figures(text, path, figures_dir, is_paper=is_paper, strict=strict))
+        errors.extend(check_privacy_and_hygiene(text, path.name))
+
+    # 4. Cross-check every auto-synced block against JSON manifests
+    if "PAPER_STAGE_A1" in paper_blocks:
+        _verify_stage_a1_block(paper_blocks["PAPER_STAGE_A1"][1], "docs/paper.md:PAPER_STAGE_A1", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_STAGE_A1")
+
+    if "README_STAGE_A1" in readme_blocks:
+        _verify_stage_a1_block(readme_blocks["README_STAGE_A1"][1], "README.md:README_STAGE_A1", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("README.md: missing AUTO:RESULTS block README_STAGE_A1")
+
+    if "PAPER_TRACK1_TABLE" in paper_blocks:
+        _verify_track1_multi_block(paper_blocks["PAPER_TRACK1_TABLE"][1], "docs/paper.md:PAPER_TRACK1_TABLE", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_TRACK1_TABLE")
+
+    if "PAPER_BACKTRACK_TABLE" in paper_blocks:
+        _verify_backtrack_block(paper_blocks["PAPER_BACKTRACK_TABLE"][1], "docs/paper.md:PAPER_BACKTRACK_TABLE", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_BACKTRACK_TABLE")
+
+    if "PAPER_TRACK2_TABLE" in paper_blocks:
+        _verify_track2_block(paper_blocks["PAPER_TRACK2_TABLE"][1], "docs/paper.md:PAPER_TRACK2_TABLE", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_TRACK2_TABLE")
+
+    if "README_TRACK2_SUMMARY" in readme_blocks:
+        _verify_track2_block(readme_blocks["README_TRACK2_SUMMARY"][1], "README.md:README_TRACK2_SUMMARY", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("README.md: missing AUTO:RESULTS block README_TRACK2_SUMMARY")
+
+    if "PAPER_KILL_CRITERIA" in paper_blocks:
+        _verify_kill_criteria_block(paper_blocks["PAPER_KILL_CRITERIA"][1], "docs/paper.md:PAPER_KILL_CRITERIA", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_KILL_CRITERIA")
+
+    if "README_KILL_CRITERIA" in readme_blocks:
+        _verify_kill_criteria_block(readme_blocks["README_KILL_CRITERIA"][1], "README.md:README_KILL_CRITERIA", truth, tolerance_pct, stats, errors)
+    else:
+        errors.append("README.md: missing AUTO:RESULTS block README_KILL_CRITERIA")
+
+    if "PAPER_COMPUTE_SUMMARY" in paper_blocks:
+        _verify_compute_summary_block(paper_blocks["PAPER_COMPUTE_SUMMARY"][1], "docs/paper.md:PAPER_COMPUTE_SUMMARY", truth, stats, errors)
+    else:
+        errors.append("docs/paper.md: missing AUTO:RESULTS block PAPER_COMPUTE_SUMMARY")
+
+    for bid in ("PAPER_ABSTRACT_RESULTS", "PAPER_RESULTS_STATUS"):
+        if bid in paper_blocks:
+            _verify_prose_block_numbers(paper_blocks[bid][1], f"docs/paper.md:{bid}", truth, tolerance_pct, errors)
+    if "README_STATUS_BANNER" in readme_blocks:
+        _verify_prose_block_numbers(readme_blocks["README_STATUS_BANNER"][1], "README.md:README_STATUS_BANNER", truth, tolerance_pct, errors)
+
+    # 5. Count remaining PENDING / [PENDING_GPU_RESULTS] markers across both docs
+    pending_re = re.compile(r"\[PENDING_GPU_RESULTS\]|\bPENDING\b")
+    for fname, txt in ((paper_path.name, paper_text), (readme_path.name, readme_text)):
+        for lineno, line in _iter_non_fenced_lines(txt):
+            # Ignore explanatory sentences describing the placeholder convention itself outside AUTO blocks?
+            # Strict mode enforces ZERO PENDING / [PENDING_GPU_RESULTS] anywhere in synced blocks or result tables.
+            matches = pending_re.findall(line)
+            if matches:
+                stats["pending_markers_total"] += len(matches)
+                if strict:
+                    errors.append(
+                        f"{fname}:{lineno}: --strict forbids remaining PENDING placeholder ('{matches[0]}')"
+                    )
+
+    populated_arms = sorted(
+        {f"{m.get('track')}:{m.get('task')}:{m.get('arm')}:s{m.get('seed')}" for m in truth["manifests"]}
+    )
+
+    return {
+        "passed": len(errors) == 0,
+        "strict": strict,
+        "manifest_count": len(truth["manifests"]),
+        "populated_arms": populated_arms,
+        "populated_cells": stats["populated_cells"],
+        "pending_cells": stats["pending_cells"],
+        "pending_markers_total": stats["pending_markers_total"],
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Verify numeric fidelity, GFM/LaTeX syntax, links, and privacy in paper & README.")
+    p.add_argument("--paper", default="docs/paper.md")
+    p.add_argument("--readme", default="README.md")
+    p.add_argument("--results-dir", default="results")
+    p.add_argument("--figures-dir", default="docs/figures")
+    p.add_argument("--strict", action="store_true", help="Fail if any PENDING / [PENDING_GPU_RESULTS] or missing figure remains.")
+    p.add_argument("--tolerance-pct", type=float, default=0.01, help="Max allowed percentage-point discrepancy (default 0.01).")
+    p.add_argument("--n-resamples", type=int, default=2000)
+    p.add_argument("--json", action="store_true", dest="json_out", help="Emit JSON summary to stdout.")
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+
+    def _resolve(p_str: str) -> Path:
+        p = Path(p_str)
+        return p if p.is_absolute() else (REPO_ROOT / p)
+
+    report = verify_repository(
+        paper_path=_resolve(args.paper),
+        readme_path=_resolve(args.readme),
+        results_dir=_resolve(args.results_dir),
+        figures_dir=_resolve(args.figures_dir),
+        strict=args.strict,
+        tolerance_pct=args.tolerance_pct,
+        n_resamples=args.n_resamples,
+    )
+
+    if args.json_out:
+        print(json.dumps(report, indent=2))
+    else:
+        mode = "STRICT" if report["strict"] else "IN-FLIGHT"
+        status = "PASS" if report["passed"] else "FAIL"
+        print(
+            f"[verify_paper_numbers] {status} ({mode}) | "
+            f"manifests={report['manifest_count']} "
+            f"populated_cells={report['populated_cells']} "
+            f"pending_cells={report['pending_cells']} "
+            f"pending_markers={report['pending_markers_total']} "
+            f"errors={report['error_count']}",
+            flush=True,
+        )
+        for err in report["errors"]:
+            print(f"  ERROR: {err}", file=sys.stderr)
+
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

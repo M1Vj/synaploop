@@ -7,15 +7,21 @@
 [![PyTorch 2.4+](https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C.svg)](pyproject.toml)
 [![Transformers 4.55.0](https://img.shields.io/badge/Transformers-4.55.0-FFD21E.svg)](pyproject.toml)
 [![Protocol: Pre-Registered](https://img.shields.io/badge/Protocol-Pre--Registered-2B8A3E.svg)](PREREGISTRATION.md)
-[![Property Tests: 34/34](https://img.shields.io/badge/Property_Tests-34%2F34_Passed-2B8A3E.svg)](results/stage_a0_pytest.json)
+[![CPU Tests: Verified](https://img.shields.io/badge/CPU_Tests-Property_%2B_E2E_%2B_Verifier-2B8A3E.svg)](tests/)
 
 ---
 
-## Overview
+## Abstract & Overview
 
-Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepLoop, OperLoop, and RLD—execute a **time-homogeneous autonomous dynamical system** whose synaptic weight matrices remain strictly frozen across all reasoning iterations $k = 0, \dots, K-1$. That invariance forces the activation state $H^{(k)}$ to simultaneously encode working problem data (*tape*) and the active algorithmic phase (*program counter*), while leaving the model without a synaptic mechanism to mark locally consistent dead-end basins as *taboo* and backtrack cleanly in $O(1)$ depth memory. **SYNAPLOOP** equips any weight-tied looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^*$ ($W_f^{(0)} = \mathbf{0}$, reset per instance) that evolves along the recurrent depth axis via a **non-commutative Delta-Rule update** coupled with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. Maintained in `fp32` master precision under a quartic ($p=4$) smooth Frobenius-ball clamp with provable global BIBO stability for arbitrary $K_{\text{test}} \to \infty$, SYNAPLOOP runs both as a from-scratch bidirectional 25.4M reasoning core (Track 1) and as a strictly causal `4.20M`-parameter retrofit for frozen open-weight `ByteDance/Ouro-1.4B` with bit-exact prefill/decode parity (Track 2).
+Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepLoop, OperLoop, InfiLoop, and RLD—execute a **time-homogeneous autonomous dynamical system** whose synaptic weight matrices remain strictly frozen across all reasoning iterations $k = 0, \dots, K-1$. That invariance forces the activation state $H^{(k)}$ to simultaneously encode working problem data (*tape*) and the active algorithmic phase (*program counter*), while leaving the model without a synaptic mechanism to mark locally consistent dead-end basins as *taboo* and backtrack cleanly in $O(1)$ depth memory.
 
-Full mathematical derivations, proofs, prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
+**SYNAPLOOP** equips any weight-tied looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^*$ ($W_f^{(0)} = \mathbf{0}$, reset per instance) that evolves along the **recurrent depth axis $k$** via a **non-commutative Delta-Rule update** coupled with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. Maintained in `fp32` master precision under a quartic ($p=4$) smooth Frobenius-ball clamp with provable global BIBO stability for arbitrary $K_{\text{test}} \to \infty$, SYNAPLOOP runs both as a from-scratch bidirectional `25.4M` reasoning core (Track 1) and as a strictly causal `4.20M`-parameter retrofit for frozen open-weight `ByteDance/Ouro-1.4B` with bit-exact prefill/decode parity and R2 P0-A5/P1-A5/P1-A6 hardening (Track 2).
+
+Full mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1), prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
+
+<!-- AUTO:RESULTS:START:README_STATUS_BANNER -->
+> **Live Experiment Status (Auto-Synced from `results/runs/`):** `2` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`; `3,406.69 s` wall time). Stage A1 Sudoku-Extreme completed: **2/3** (`flatloop`, `loop_film`; pending: `synaploop`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
+<!-- AUTO:RESULTS:END:README_STATUS_BANNER -->
 
 ---
 
@@ -55,25 +61,38 @@ flowchart LR
 
 ## Verified Mathematical Invariants (v2)
 
-All six core invariants are formally proved in [docs/paper.md](docs/paper.md) (Proposition 1, Lemma 1, Theorem 1) and verified on CPU by our **34/34 passing property and unit test suite** (`results/stage_a0_pytest.json`):
+All six core invariants are formally proved in [docs/paper.md](docs/paper.md) (Proposition 1, Lemma 1, Theorem 1) and verified on CPU by our automated property, causal, parity, oracle, and end-to-end test suite in [tests/](tests/):
 
 1. **Unified Column-Vector / Left-Action Convention ($V \otimes K^*$):**
    Readouts apply $W_{f,g}^{(k)}$ from the left to column queries via $Y_g^{(k)} = Q_g^{(k)} (W_{f,g}^{(k)})^\top$ (`Q_g @ W_f_g.mT`), matching rank-1 writes $v \hat{k}^\top$ identically (`test_transpose_and_rank1_overwrite`).
+
 2. **Smooth Radial $L_2$-Ball Innovation Squash:**
-   Innovation vectors $\tilde{v}_{i,g}^{(k)} = (\tilde{h}_i^{(k+1)} - h_i^{(k)}) W_{V,g}$ are bounded via
-   $$v_{i,g}^{(k)} = M_v \frac{\tilde{v}_{i,g}^{(k)}}{\sqrt{\|\tilde{v}_{i,g}^{(k)}\|_2^2 + M_v^2}} \quad (M_v = 1.0),$$
+   Innovation vectors $\tilde{v}_{i,g}^{(k)} = (\tilde{h}_i^{(k+1)} - h_i^{(k)}) W_{V,g}$ are bounded via:
+
+$$
+v_{i,g}^{(k)} = M_v \frac{\tilde{v}_{i,g}^{(k)}}{\sqrt{\|\tilde{v}_{i,g}^{(k)}\|_2^2 + M_v^2}} \qquad (M_v = 1.0),
+$$
+
    guaranteeing $\|v_{i,g}^{(k)}\|_2 < M_v$ while preserving $v(0) = 0$ and linear small-signal fidelity (unlike `RMSNorm(Δh)`, which amplifies near-zero converged jitter to norm $\sqrt{d_f}$).
+
 3. **$V \otimes K^*$ Basin-Anchor Anti-Hebbian Taboo (Lemma 1):**
    Stagnant tokens ($s_i^{(k)} \approx 1$: high unresolved uncertainty $u_i^{(k)}$ and low state velocity $\delta_i^{(k)}$) trigger multiplicative erasure $-\alpha \gamma_{\text{erase}} W_f T$ plus basin-anchor repulsion $-\gamma_{\text{repel}} R$ built from $\hat{b}_{i,g}^{(k)} = b_{i,g}^{(k)} / \sqrt{\|b_{i,g}^{(k)}\|_2^2 + \varepsilon^2}$ where $b_{i,g}^{(k)} = \mathrm{RMSNorm}(h_i^{(k)}) W_{V,g} \in V$. This eliminates both the cold-start $0/0$ singularity ($W_f^{(0)} = 0$) and multi-step sign-flip oscillation, proving monotone convergence to $a^* < 0$ and strict descent on the pooled repulsive energy $\widetilde{\mathcal{J}}_{\text{taboo}}(W)$ without key-orthogonality assumptions (`test_taboo_monotone_descent_and_cold_start`).
+
 4. **Quartic ($p=4$) Smooth Recurrent BIBO Clamp (Theorem 1):**
-   With $\alpha_{\max} = 0.99 < 1$ and $\max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)}) \le 1$, the contraction operator $A_g^{(k)} = \alpha_g^{(k)}(I - \beta_g^{(k)} C_g^{(k)} - \gamma_{\text{erase},g}^{(k)} T_g^{(k)})$ satisfies $0 \preceq A_g^{(k)} \preceq \alpha_{\max} I$ everywhere—including on $\ker(C_g^{(k)}) \cap \ker(T_g^{(k)})$. Applying the quartic clamp
-   $$\mathcal{C}_{\rho_{\max}}^{(4)}(W) = \frac{\rho_{\max} W}{\big(\|W\|_F^4 + \rho_{\max}^4\big)^{1/4}} \quad (\rho_{\max} = 4.0)$$
-   directly to the `fp32` master state enforces $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ strictly for all $k \to \infty$ across `fp32`, `bf16`, and mixed precision, with $30\times$ lower interior distortion than $p=2$ (`0.097%` at $0.25\rho_{\max}$) and non-vanishing radial gradients (`test_bibo_frobenius_stability_1024_steps`).
-5. **Strictly Causal `SynapLoopCacheState` & Track-2 `Ouro-1.4B` Engineering Hardening:**
+   With $\alpha_{\max} = 0.99 < 1$ and $\max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)}) \le 1$, the contraction operator $A_g^{(k)} = \alpha_g^{(k)}(I - \beta_g^{(k)} C_g^{(k)} - \gamma_{\text{erase},g}^{(k)} T_g^{(k)})$ satisfies $0 \preceq A_g^{(k)} \preceq \alpha_{\max} I$ everywhere—including on $\ker(C_g^{(k)}) \cap \ker(T_g^{(k)})$. Applying the quartic clamp directly to the `fp32` master state:
+
+$$
+\mathcal{C}_{\rho_{\max}}^{(4)}(W) = \frac{\rho_{\max} W}{\big(\|W\|_F^4 + \rho_{\max}^4\big)^{1/4}} \qquad (\rho_{\max} = 4.0)
+$$
+
+   enforces $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ strictly for all $k \to \infty$ across `fp32`, `bf16`, `fp16`, and mixed precision, with $30\times$ lower interior distortion than $p=2$ (`0.097%` at $0.25\rho_{\max}$) and non-vanishing radial gradients (`test_bibo_frobenius_stability_1024_steps`).
+
+5. **Strictly Causal `SynapLoopCacheState` & Track-2 `Ouro-1.4B` R2 Hardening (P0-A5 / P1-A5 / P1-A6):**
    - **Zero future-token leakage:** Track 2 pools strictly over valid causal prefixes $i \le t$ (`test_causal_no_future_leakage`: exact `0.0` leakage across all cutoffs).
-   - **Left-padded batch invariance:** `SynapLoopCacheState` tracks per-sequence `seen_valid_tokens: (B,)` gated by `attention_mask`, preventing left-padding pollution during batched autoregressive generation (`test_left_padded_batch_invariance`).
-   - **Chunked prefill & $O(1)$ per-token decode parity:** Prefill runs in `chunk_len = 64` blocks (`< 1 GiB` 5D plasticity spike on A100-40GB) and matches full teacher-forced evaluation and `seq_len = 1` incremental decoding (`test_chunked_causal_prefix_equivalence`, `test_prefill_decode_equivalence`).
-   - **Direct late-step supervision & monotone uncertainty:** Track 2 bypasses `OuroForCausalLM`'s `compute_expected_logits()` loss (whose frozen `early_exit_gate` saturates by $k \le 3$ and starves late steps), computing answer-only causal LM loss directly on `lm_head(last_hidden_state)` / late steps $k \in \{K-2, K-1\}$ with `use_weighted_exit = False` locked at evaluation (`test_ouro_late_step_k7_nonzero_gradient`). Unresolved uncertainty reuses `Ouro`'s native gate monotonically as $u_t^{(k)} = 1 - \sigma(\mathrm{early\_exit\_gate}(\tilde{h}_t^{(k+1)}))$, while zero-initializing only `g_out = 0` (keeping Kaiming-initialized `P_out`) yields exact step-0 identity with non-zero step-0 gradients (`test_zero_init_and_uncertainty_monotonicity`).
+   - **P0-A5 (Direct late-step supervision & `use_weighted_exit=False`):** Bypasses `OuroForCausalLM.compute_expected_logits()` (whose frozen `early_exit_gate` saturates by $k \le 3$ and starves late steps), computing answer-only causal LM loss directly on `lm_head(last_hidden_state)` / late steps $k \in \{K-2, K-1\}$ with `use_weighted_exit = False` locked across all evaluation depths (`test_ouro_late_step_k7_nonzero_gradient`). Unresolved uncertainty reuses `Ouro`'s native gate monotonically as $u_t^{(k)} = 1 - \sigma(\mathrm{early\_exit\_gate}(\tilde{h}_t^{(k+1)}))$, while zero-initializing only `g_out = 0` (keeping Kaiming-initialized `P_out`) yields exact step-0 identity with non-zero step-0 gradients (`test_zero_init_and_uncertainty_monotonicity`).
+   - **P1-A5 (Left-padded batch invariance):** `SynapLoopCacheState` tracks per-sequence `seen_valid_tokens: (B,)` gated by `attention_mask`, preventing left-padding pollution during batched autoregressive generation (`test_left_padded_batch_invariance`), with fallback to `SimpleUniversalTransformerCache` when `transformers==4.55.0` cache attributes are read-only.
+   - **P1-A6 (Chunked prefill & $O(1)$ decode parity):** Prefill runs in `chunk_len = 64` blocks (`< 1 GiB` 5D plasticity spike on 40 GB GPUs) and matches full teacher-forced evaluation and `seq_len = 1` incremental decoding (`test_chunked_causal_prefix_equivalence`, `test_prefill_decode_equivalence`).
+
 6. **Non-Commutative Separation & Full-BPTT Credit Assignment (Proposition 1):**
    Non-commutative Delta-Rule transitions $\Phi_{k,j} = \prod_{m=j+1}^{k-1} A^{(m)}$ cannot be replicated by any static linear combination of past depth summaries (`test_non_commutativity_and_duality`). Track 1 trains with Full BPTT and per-loop activation checkpointing over $K_{\text{train}} \sim \mathrm{Uniform}\{4, \dots, 16\}$, confirming non-zero gradients reach steps $k = 0, 1$ (`test_full_bptt_k16_early_gate_gradients`).
 
@@ -81,7 +100,7 @@ All six core invariants are formally proved in [docs/paper.md](docs/paper.md) (P
 
 ## Verified Iso-Parameter & Iso-FLOP Parity
 
-All experimental arms are verified by `tests/test_iso_param_flop.py` to match parameter count within **$\pm 0.5\%$** and per-loop FLOPs within **$\pm 3.0\%$**.
+All experimental arms are verified by [tests/test_iso_param_flop.py](tests/test_iso_param_flop.py) to match parameter count within **$\pm 0.5\%$** and per-loop FLOPs within **$\pm 3.0\%$**.
 
 ### Track 1: From-Scratch Bidirectional Looped Core (25.4M Nominal; Reference `vocab=16, seq_len=81`)
 
@@ -109,24 +128,56 @@ All experimental arms are verified by `tests/test_iso_param_flop.py` to match pa
 
 ---
 
-## Pre-Registered Kill-Criteria Scoreboard
+## Live Empirical Results (Auto-Synced from Committed JSON Manifests)
 
-All scientific claims are governed by six pre-registered falsification gates in [PREREGISTRATION.md](PREREGISTRATION.md) and compiled deterministically from JSON run manifests with 10,000-resample paired bootstrap 95% confidence intervals via `scripts/build_tables_figures.py`.
+Every empirical table below is updated deterministically from `results/runs/**/*.json` by [scripts/sync_paper_results.py](scripts/sync_paper_results.py) and audited against source manifests by [scripts/verify_paper_numbers.py](scripts/verify_paper_numbers.py). Unfinished arms remain explicitly marked pending until their run manifests are committed.
 
-<!-- AUTO_KILL_CRITERIA_START -->
-| Criterion | Target Threshold | Status | Observed Metric / 95% Paired Bootstrap CI |
+### Stage A1 Early Kill-Gate (`sudoku-extreme`, 25.4M Core, `seed=42`)
+
+<!-- AUTO:RESULTS:START:README_STAGE_A1 -->
+| Arm | $K=4$ | $K=8$ | $K=16$ | $K=32$ | $K=64$ | $K=128$ | $\max \lVert W_f^{(k)} \rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ $K=64$ | Params | Wall Time | Hardware |
+|---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|
+| `FlatLoop` | 3.24% | 5.10% | 6.72% | 7.76% | 8.60% | 8.48% | — | No | — | 25,352,320 | 1,521.81 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
+| `Loop-FiLM` | 3.24% | 4.28% | 5.10% | 5.04% | 4.42% | 0.00% | — | No | — | 25,326,464 | 1,884.88 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
+| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+
+| Arm | `0` BT ($N=1{,}245$) | `1–4` BT ($N=884$) | `≥5` BT ($N=2{,}871$) | Overall $K=64$ | Token Acc $K=64$ | Overall $K=128$ |
+|---|---:|---:|---:|---:|---:|---:|
+| `FlatLoop` | 24.98% | 10.41% | 0.94% | 8.60% | 51.79% | 8.48% |
+| `Loop-FiLM` | 16.14% | 1.92% | 0.10% | 4.42% | 50.47% | 0.00% |
+| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+<!-- AUTO:RESULTS:END:README_STAGE_A1 -->
+
+### Pre-Registered Kill-Criteria Scoreboard
+
+All scientific claims are governed by six falsification gates locked prior to GPU execution in [PREREGISTRATION.md](PREREGISTRATION.md) with 10,000-resample paired bootstrap 95% confidence intervals. Any criterion that fails on multi-seed runs is reported verbatim as **FAIL** / **KILLED** without moving goalposts.
+
+<!-- AUTO:RESULTS:START:README_KILL_CRITERIA -->
+| Criterion | Target Threshold | Verdict | Observed Metric / 95% Paired Bootstrap CI |
 |---|---|---|---|
-| **Early Gate (Stage A1)** | Zero NaN/Inf & $\|W_f\|_F < 4.0$ to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0\%$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-| **KC-1 (Autonomous & Clock Confounder)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-| **KC-2 (Non-Commutative Separation)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-| **KC-3 (Anti-Hebbian Taboo Backtracking)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX backtracks) & 3-SAT ($\alpha_c=4.26$) | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-| **KC-4 (Mechanistic Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-| **KC-5 (`Ouro-1.4B` Causal Transfer)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | `[PENDING_GPU_RESULTS]` | `[PENDING_GPU_RESULTS]` |
-<!-- AUTO_KILL_CRITERIA_END -->
+| **Early Gate (Stage A1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0\%$ | **PENDING** | `FlatLoop` $K=64$: 8.60%; `Loop-FiLM` $K=64$: 4.42%; `SYNAPLOOP`: PENDING |
+| **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | **PENDING** | [PENDING_GPU_RESULTS] |
+<!-- AUTO:RESULTS:END:README_KILL_CRITERIA -->
+
+### Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (`4.20M` Adapters)
+
+<!-- AUTO:RESULTS:START:README_TRACK2_SUMMARY -->
+| Arm (`4.20M` Params) | Seeds (Obs/Plan) | $K=4$ (GSM8K / MATH-500) | $K=8$ (GSM8K / MATH-500) | $K=12$ (GSM8K / MATH-500) | $K=16$ Cliff (GSM8K / MATH-500) | $\Delta_{K=8\to 16}$ Combined |
+|---|---:|---:|---:|---:|---:|---:|
+| `Ouro-1.4B (Vanilla)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `Loop-FiLM` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `RLD` [14] | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `SynapLoop (token_local)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP (causal_prefix)`** | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
+<!-- AUTO:RESULTS:END:README_TRACK2_SUMMARY -->
 
 ---
 
-## Quickstart & Reproduction
+## Quickstart & Reproducibility
 
 ### 1. Installation
 
@@ -138,22 +189,29 @@ pip install -e ".[dev]"
 pip install -e ".[dev,ouro]"
 ```
 
-### 2. Run the Full Mathematical & Causal Property Test Suite (CPU, ~3s)
+### 2. Run the Full CPU Test & Manuscript Verification Suite
 
 ```bash
+# Run mathematical, causal, parity, oracle, end-to-end, and verifier tests
 PYTHONPATH=src pytest -v
+
+# Deterministically sync committed JSON manifests into docs/paper.md and README.md
+PYTHONPATH=src python3 scripts/sync_paper_results.py
+
+# Verify all reported numbers (<= 0.01% tol), GFM/LaTeX syntax, links, and privacy
+PYTHONPATH=src python3 scripts/verify_paper_numbers.py
+
+# Once all GPU stages finish, enforce zero remaining PENDING placeholders & all 4 figures:
+PYTHONPATH=src python3 scripts/verify_paper_numbers.py --strict
 ```
 
-Expected verified output: `34 passed` across `test_plasticity_math.py`, `test_causal_track2.py`, `test_iso_param_flop.py`, and `test_datasets_oracles.py`.
-
-### 3. Prepare & Cache All Benchmarks (Stage A0)
+### 3. Prepare & Cache Deterministic Benchmarks (Stage A0)
 
 ```bash
-# On GPU (omit --allow-cpu) or locally on CPU:
 python3 scripts/stage_a0_prep.py --allow-cpu --data-dir data_cache --results-dir results
 ```
 
-This caches verified deterministic splits (`results/stage_a0_data_manifest.json`):
+Verified benchmark splits:
 - **Sudoku-Extreme:** 50,000 train / 5,000 rating-stratified test with exact DLX backtrack counts (`0`: 1,245; `1–4`: 884; `≥5`: 2,871).
 - **Random 3-SAT:** 50,000 train ($\alpha \in [2.8, 4.0]$) / 5,000 test ($\alpha \in [2.5, 4.5]$, including 2,726 critical-region instances in $[4.1, 4.4]$).
 - **$S_5$ Group Composition:** 50,000 train ($N \in [8, 24]$) / 6,000 OOD test (2,000 each at $N \in \{32, 48, 64\}$).
@@ -195,7 +253,7 @@ python3 scripts/run_track2_ouro.py \
   --eval-ks 4,8,12 --cliff-k 16 --prefill-chunk-len 64 --skip-existing
 ```
 
-### 6. Mechanistic Probing (Stage A4) & Deterministic Table/Figure Compilation
+### 6. Mechanistic Probing, Compilation & Strict Verification
 
 ```bash
 # Extract high-resolution W_f cosine phase matrices, SVD effective rank, and counterfactuals
@@ -203,7 +261,22 @@ python3 scripts/run_stage_a4_probes.py --probe-k 64 --results-dir results
 
 # Deterministically compile results/summary.json, results/tables.md, docs/figures/*.png, and SHA-256 manifest
 python3 scripts/build_tables_figures.py --results-dir results --figures-dir docs/figures --n-resamples 10000
+
+# Auto-sync compiled manifests into docs/paper.md & README.md and run strict verification
+python3 scripts/sync_paper_results.py && python3 scripts/verify_paper_numbers.py
 ```
+
+### Reproducibility Pipeline Map
+
+| Stage / Script | Inputs | Deterministic Outputs | Verification Gate |
+|---|---|---|---|
+| [scripts/stage_a0_prep.py](scripts/stage_a0_prep.py) | Seed `42`, public math/Sudoku datasets | `data_cache/*`, `results/stage_a0_data_manifest.json` | Exact DLX/DPLL/$S_5$ oracles + SHA-256 hashes |
+| [scripts/run_track1.py](scripts/run_track1.py) | `data_cache/{sudoku,sat3,s5}` | `results/runs/track1/*.json` | Per-example bitstrings, `wf_frob_max < 4.0`, counterfactuals |
+| [scripts/run_track2_ouro.py](scripts/run_track2_ouro.py) | Frozen `ByteDance/Ouro-1.4B`, `data_cache/math` | `results/runs/track2/*.json` | Frozen base check, R2 P0-A5/P1-A5/P1-A6 parity |
+| [scripts/run_stage_a4_probes.py](scripts/run_stage_a4_probes.py) | Saved Track-1 checkpoints | `results/runs/probes/stage_a4_probes.json` | Cosine matrix $S_{k,k'}$, SVD rank, bucketed taboo rate |
+| [scripts/build_tables_figures.py](scripts/build_tables_figures.py) | `results/runs/**/*.json` | `results/summary.json`, `results/tables.md`, `docs/figures/fig1..4.png` | 10,000-resample paired bootstrap 95% CIs + SHA-256 |
+| [scripts/sync_paper_results.py](scripts/sync_paper_results.py) | `results/runs/**/*.json`, `results/summary.json` | Synced blocks in [docs/paper.md](docs/paper.md) & [README.md](README.md) | Idempotent zero-hand-editing sync |
+| [scripts/verify_paper_numbers.py](scripts/verify_paper_numbers.py) | [docs/paper.md](docs/paper.md), [README.md](README.md), `results/` | Pass/Fail audit report | `<= 0.01%` numeric match, GFM/LaTeX, links, privacy |
 
 ---
 
@@ -216,7 +289,7 @@ synaploop/
 ├── LICENSE                       # Apache-2.0 License
 ├── pyproject.toml                # Package config and pinned dependencies (transformers==4.55.0)
 ├── docs/
-│   ├── paper.md                  # Full NeurIPS/ICLR-style research manuscript & proofs
+│   ├── paper.md                  # Full NeurIPS/ICLR-style research manuscript & formal proofs
 │   └── figures/                  # Deterministically compiled publication figures (fig1..fig4)
 ├── src/synaploop/
 │   ├── plasticity.py             # UnifiedSynapLoopPlasticity, quartic clamp, SynapLoopCacheState
@@ -231,9 +304,11 @@ synaploop/
 │   ├── run_track1.py             # Resumable Track 1 trainer & multi-K evaluator
 │   ├── run_track2_ouro.py        # Resumable Track 2 Ouro-1.4B causal retrofit & cliff evaluator
 │   ├── run_stage_a4_probes.py    # Mechanistic W_f phase & taboo telemetry probing
-│   └── build_tables_figures.py   # Zero-hand-editing table, scoreboard, figure & SHA-256 compiler
-├── tests/                        # 34/34 passing mathematical, causal, parity & oracle tests
-└── results/                      # Immutable JSON run manifests, tables.md, summary.json, hashes
+│   ├── build_tables_figures.py   # Deterministic summary, tables, figures & SHA-256 compiler
+│   ├── sync_paper_results.py     # Idempotent JSON-to-Markdown auto-sync for paper & README
+│   └── verify_paper_numbers.py   # Strict numeric, GFM/LaTeX, link, figure & privacy verifier
+├── tests/                        # Mathematical, causal, parity, oracle, e2e & verifier test suites
+└── results/                      # Immutable JSON run manifests, summary.json, tables.md, hashes
 ```
 
 ---

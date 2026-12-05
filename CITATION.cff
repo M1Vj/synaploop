@@ -2,9 +2,11 @@ cff-version: 1.2.0
 message: "If you use SYNAPLOOP in your research, please cite this repository."
 type: software
 title: "SYNAPLOOP: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking"
+abstract: "Research implementation of SYNAPLOOP, a looped transformer architecture combining non-commutative depth-axis fast weights (delta-rule updates) with anti-Hebbian taboo backtracking for iterative reasoning and test-time compute scaling."
 version: 0.1.0
-date-released: 2026-12-04
+date-released: "2026-12-04"
 license: Apache-2.0
+url: "https://github.com/M1Vj/synaploop"
 repository-code: "https://github.com/M1Vj/synaploop"
 authors:
   - family-names: "Mabansag"
