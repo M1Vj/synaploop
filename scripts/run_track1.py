@@ -403,7 +403,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--data-dir", default="data_cache")
     p.add_argument("--results-dir", default="results")
     p.add_argument("--ckpt-dir", default="checkpoints")
-    p.add_argument("--stage", default="a1", choices=["a1", "a2a", "a2b", "a2c"])
+    p.add_argument("--stage", default="a1", choices=["a1", "a1_retry", "a2a", "a2b", "a2c"])
     p.add_argument("--time-budget-sec", type=float, default=2200.0)
     p.add_argument("--ckpt-every", type=int, default=1000)
     p.add_argument("--skip-existing", action="store_true")
