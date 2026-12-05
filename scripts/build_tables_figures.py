@@ -60,6 +60,7 @@ from synaploop.manifest import (  # noqa: E402
     get_git_sha,
     load_all_manifests,
     paired_bootstrap_ci,
+    summarize_compute_gpu_hours,
 )
 
 if _HAS_MATPLOTLIB:
@@ -248,6 +249,77 @@ def _is_finite_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
+def wilson_ci(
+    num_correct: int,
+    num_examples: int,
+    z: float = 1.959963984540054,
+) -> Tuple[float, float]:
+    """Compute the 95% Wilson score confidence interval for a binomial proportion."""
+    if num_examples <= 0:
+        return (0.0, 0.0)
+    n = float(num_examples)
+    p = max(0.0, min(1.0, float(num_correct) / n))
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p)) / n + z2 / (4.0 * n * n))
+    return (round(max(0.0, center - half), 6), round(min(1.0, center + half), 6))
+
+
+def exact_mcnemar_test(
+    scores_a: Sequence[float | int | bool],
+    scores_b: Sequence[float | int | bool],
+) -> Optional[Dict[str, Any]]:
+    """Compute exact two-sided McNemar test on paired binary 0/1 correctness masks.
+
+    Uses log-gamma binomial PMF summation (pure stdlib, exact for arbitrary discordant counts).
+    Returns None if arrays are empty or have unequal lengths.
+    """
+    a = np.asarray(scores_a, dtype=np.float64).reshape(-1)
+    b = np.asarray(scores_b, dtype=np.float64).reshape(-1)
+    if a.size == 0 or a.size != b.size:
+        return None
+    ba = a >= 0.5
+    bb = b >= 0.5
+    n11 = int(np.sum(ba & bb))
+    n10 = int(np.sum(ba & (~bb)))
+    n01 = int(np.sum((~ba) & bb))
+    n00 = int(np.sum((~ba) & (~bb)))
+    n_disc = n10 + n01
+    if n_disc == 0:
+        p_val = 1.0
+        chi2_cc = 0.0
+    else:
+        k = min(n10, n01)
+        log_half_n = -n_disc * math.log(2.0)
+        log_n_fact = math.lgamma(n_disc + 1)
+        tail = 0.0
+        for i in range(k + 1):
+            log_pmf = log_n_fact - math.lgamma(i + 1) - math.lgamma(n_disc - i + 1) + log_half_n
+            tail += math.exp(log_pmf)
+        p_val = min(1.0, max(0.0, 2.0 * tail))
+        chi2_cc = (max(0.0, abs(n10 - n01) - 1.0) ** 2) / float(n_disc)
+    return {
+        "p_value": round(float(p_val), 8),
+        "n_paired": int(a.size),
+        "n11_both_correct": n11,
+        "n10_a_only": n10,
+        "n01_b_only": n01,
+        "n00_both_wrong": n00,
+        "n_discordant": n_disc,
+        "chi2_cc": round(float(chi2_cc), 6),
+    }
+
+
+def _fmt_pvalue(p_val: Optional[float]) -> str:
+    if not _is_finite_number(p_val):
+        return "—"
+    p = float(p_val)
+    if p < 1e-4:
+        return "<0.0001"
+    return f"{p:.4f}"
+
+
 def _sanitize_json(obj: Any) -> Any:
     """Recursively replace non-finite floats (NaN/Inf) with None for RFC-8259 JSON."""
     if isinstance(obj, dict):
@@ -351,9 +423,16 @@ def _load_probe_records(results_dir: Path, manifests: List[Dict[str, Any]]) -> L
         cf = m.get("counterfactuals")
         if not isinstance(cf, dict) or not cf:
             continue
+        k_val = cf.get("K", cf.get("probe_k", 64))
+        by_k = (m.get("metrics") or {}).get("by_k") or {}
+        k_ent = by_k.get(str(k_val)) if isinstance(by_k, dict) else None
+        manifest_n: Optional[int] = None
+        if isinstance(k_ent, dict) and _is_finite_number(k_ent.get("num_examples")):
+            manifest_n = int(k_ent["num_examples"])
         probes.append(
             {
                 "_origin": "track1_manifest",
+                "_manifest_num_examples": manifest_n,
                 "task": m.get("task", "unknown"),
                 "arm": m.get("arm", "unknown"),
                 "seed": int(m.get("seed", 0)),
@@ -362,6 +441,66 @@ def _load_probe_records(results_dir: Path, manifests: List[Dict[str, Any]]) -> L
             }
         )
     return probes
+
+
+def _infer_probe_sample_info(probe: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Infer sample size N and human-readable sample-scope label for a counterfactual probe."""
+    if not isinstance(probe, dict):
+        return {"num_examples": None, "sample_scope": "unknown", "tag": "", "short": ""}
+    origin = str(probe.get("_origin", "") or "")
+    raw_n = probe.get("num_examples")
+    n_examples: Optional[int] = int(raw_n) if (_is_finite_number(raw_n) and int(raw_n) > 0) else None
+    manifest_n_raw = probe.get("_manifest_num_examples")
+    manifest_n: Optional[int] = (
+        int(manifest_n_raw) if (_is_finite_number(manifest_n_raw) and int(manifest_n_raw) > 0) else None
+    )
+
+    if origin in ("stage_a4_probe", "probe_file"):
+        if n_examples is not None:
+            return {
+                "num_examples": n_examples,
+                "sample_scope": "probe_subset",
+                "tag": f"(N = {n_examples:,} Probe Subset)",
+                "short": f"N = {n_examples:,} Probe Subset",
+            }
+        return {
+            "num_examples": None,
+            "sample_scope": "probe_subset",
+            "tag": "(Probe Subset)",
+            "short": "Probe Subset",
+        }
+
+    if origin == "track1_manifest":
+        eff_n = n_examples if n_examples is not None else manifest_n
+        if eff_n is not None:
+            if manifest_n is not None and eff_n < manifest_n:
+                return {
+                    "num_examples": eff_n,
+                    "sample_scope": "manifest_subset",
+                    "tag": f"(N = {eff_n:,} Eval Subset)",
+                    "short": f"N = {eff_n:,} Eval Subset",
+                }
+            return {
+                "num_examples": eff_n,
+                "sample_scope": "full_test",
+                "tag": f"(N = {eff_n:,} Full Test)",
+                "short": f"N = {eff_n:,} Full Test",
+            }
+        return {
+            "num_examples": None,
+            "sample_scope": "full_test",
+            "tag": "(Track-1 Manifest)",
+            "short": "Track-1 Manifest",
+        }
+
+    if n_examples is not None:
+        return {
+            "num_examples": n_examples,
+            "sample_scope": "unknown",
+            "tag": f"(N = {n_examples:,})",
+            "short": f"N = {n_examples:,}",
+        }
+    return {"num_examples": None, "sample_scope": "unknown", "tag": "", "short": ""}
 
 
 def _probe_richness_score(p: Dict[str, Any]) -> Tuple[int, int, int, int, int, int]:
@@ -647,7 +786,7 @@ def _aggregate_track2(
     manifests: List[Dict[str, Any]],
     n_resamples: int = 10000,
 ) -> Dict[str, Dict[int, Dict[str, Any]]]:
-    """Aggregate Track 2 Ouro-1.4B GSM8K, MATH-500, and combined accuracy + 95% CIs by arm -> K."""
+    """Aggregate Track 2 Ouro-1.4B GSM8K, MATH-500, and combined accuracy + 95% bootstrap/Wilson CIs by arm -> K."""
     grouped: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
     raw: Dict[Tuple[str, int], Dict[int, Dict[str, Any]]] = defaultdict(dict)
     for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
@@ -672,17 +811,32 @@ def _aggregate_track2(
         for sub_name in ("gsm8k", "math500", "combined"):
             masks: List[np.ndarray] = []
             accs: List[float] = []
+            total_n_from_meta = 0
+            total_ok_from_meta = 0
             for seed in sorted(by_seed):
                 ent = by_seed[seed]
                 if sub_name == "combined":
                     sub_masks = []
+                    seed_n = 0
+                    seed_ok = 0.0
                     for k_sub in ("gsm8k", "math500"):
-                        if isinstance(ent.get(k_sub), dict):
-                            mk = _decode_correct_mask(ent[k_sub])
+                        sub = ent.get(k_sub)
+                        if isinstance(sub, dict):
+                            mk = _decode_correct_mask(sub)
                             if mk is not None and mk.size > 0:
                                 sub_masks.append(mk)
+                            elif _is_finite_number(sub.get("num_examples")) and _is_finite_number(
+                                sub.get("accuracy", sub.get("exact_acc"))
+                            ):
+                                sn = int(sub["num_examples"])
+                                sa = float(sub.get("accuracy", sub.get("exact_acc")))
+                                seed_n += sn
+                                seed_ok += sa * sn
                     if sub_masks:
                         masks.append(np.concatenate(sub_masks))
+                    elif seed_n > 0:
+                        total_n_from_meta += seed_n
+                        total_ok_from_meta += int(round(seed_ok))
                     if _is_finite_number(ent.get("combined_acc")):
                         accs.append(float(ent["combined_acc"]))
                 else:
@@ -694,12 +848,376 @@ def _aggregate_track2(
                         acc_v = sub.get("accuracy", sub.get("exact_acc"))
                         if _is_finite_number(acc_v):
                             accs.append(float(acc_v))
+                            if mk is None and _is_finite_number(sub.get("num_examples")):
+                                sn = int(sub["num_examples"])
+                                total_n_from_meta += sn
+                                total_ok_from_meta += int(round(float(acc_v) * sn))
             if masks:
-                out_k[sub_name] = paired_bootstrap_ci(np.concatenate(masks), n_resamples=n_resamples)
+                cat = np.concatenate(masks)
+                ci = paired_bootstrap_ci(cat, n_resamples=n_resamples)
+                n_ex = int(cat.size)
+                n_ok = int(np.sum(cat >= 0.5))
+                w_lo, w_hi = wilson_ci(n_ok, n_ex)
+                ci["wilson_ci_low"] = w_lo
+                ci["wilson_ci_high"] = w_hi
+                ci["num_correct"] = n_ok
+                ci["num_examples"] = n_ex
+                out_k[sub_name] = ci
             elif accs:
-                out_k[sub_name] = paired_bootstrap_ci(accs, n_resamples=n_resamples)
+                ci = paired_bootstrap_ci(accs, n_resamples=n_resamples)
+                if total_n_from_meta > 0:
+                    w_lo, w_hi = wilson_ci(total_ok_from_meta, total_n_from_meta)
+                    ci["wilson_ci_low"] = w_lo
+                    ci["wilson_ci_high"] = w_hi
+                    ci["num_correct"] = total_ok_from_meta
+                    ci["num_examples"] = total_n_from_meta
+                    # When single seed lacks correct_bits, prefer Wilson bounds over degenerate 0-width CI
+                    if len(accs) == 1:
+                        ci["ci_low"] = w_lo
+                        ci["ci_high"] = w_hi
+                out_k[sub_name] = ci
         grouped[arm][K] = out_k
     return grouped
+
+
+TRACK2_KC5_BASELINES: Tuple[str, ...] = (
+    "vanilla",
+    "rld",
+    "loop_film",
+    "synaploop_token_local",
+)
+TRACK2_KC5_DEPTHS: Tuple[int, ...] = (4, 8, 12, 16)
+TRACK2_KC5_DATASETS: Tuple[str, ...] = ("combined", "gsm8k", "math500")
+
+
+def _extract_track2_seed_maps(
+    manifests: List[Dict[str, Any]],
+) -> Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]]:
+    """Index per-seed correctness masks and accuracies by `(arm, K, dataset) -> seed -> record`."""
+    raw_by_arm_seed: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
+        if m.get("track") != "track2":
+            continue
+        arm = str(m.get("arm", "unknown"))
+        seed = int(m.get("seed", 0))
+        raw_by_arm_seed[(arm, seed)] = m
+
+    seed_maps: Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]] = defaultdict(dict)
+    for (arm, seed), m in sorted(raw_by_arm_seed.items()):
+        by_k = (m.get("metrics") or {}).get("by_k") or {}
+        if not isinstance(by_k, dict):
+            continue
+        for k_str, ent in by_k.items():
+            if not isinstance(ent, dict):
+                continue
+            try:
+                K = int(k_str)
+            except (TypeError, ValueError):
+                continue
+            for dkey in ("gsm8k", "math500"):
+                sub = ent.get(dkey)
+                if not isinstance(sub, dict):
+                    continue
+                mk = _decode_correct_mask(sub)
+                acc_v = sub.get("accuracy", sub.get("exact_acc"))
+                if acc_v is None and mk is not None and mk.size > 0:
+                    acc_v = float(mk.mean())
+                if mk is not None or _is_finite_number(acc_v):
+                    seed_maps[(arm, K, dkey)][seed] = {
+                        "mask": mk if (mk is not None and mk.size > 0) else None,
+                        "acc": float(acc_v) if _is_finite_number(acc_v) else None,
+                    }
+            # Combined dataset (concatenated GSM8K + MATH-500 masks in fixed order)
+            comb_masks: List[np.ndarray] = []
+            for dkey in ("gsm8k", "math500"):
+                sub = ent.get(dkey)
+                if isinstance(sub, dict):
+                    mk = _decode_correct_mask(sub)
+                    if mk is not None and mk.size > 0:
+                        comb_masks.append(mk)
+            comb_mask = np.concatenate(comb_masks) if comb_masks else None
+            comb_acc = ent.get("combined_acc", ent.get("accuracy"))
+            if comb_acc is None and comb_mask is not None and comb_mask.size > 0:
+                comb_acc = float(comb_mask.mean())
+            if comb_mask is not None or _is_finite_number(comb_acc):
+                seed_maps[(arm, K, "combined")][seed] = {
+                    "mask": comb_mask,
+                    "acc": float(comb_acc) if _is_finite_number(comb_acc) else None,
+                }
+    return seed_maps
+
+
+def _paired_compare_seed_maps(
+    map_a: Optional[Dict[int, Dict[str, Any]]],
+    map_b: Optional[Dict[int, Dict[str, Any]]],
+    *,
+    n_resamples: int = 10000,
+) -> Optional[Dict[str, Any]]:
+    """Compute paired bootstrap 95% CI and exact McNemar p-value from per-seed binary masks."""
+    if not map_a or not map_b:
+        return None
+    seeds_a = sorted(map_a.keys())
+    seeds_b = sorted(map_b.keys())
+    common_seeds = sorted(set(seeds_a) & set(seeds_b))
+
+    all_accs_a = [float(map_a[s]["acc"]) for s in seeds_a if _is_finite_number(map_a[s].get("acc"))]
+    all_accs_b = [float(map_b[s]["acc"]) for s in seeds_b if _is_finite_number(map_b[s].get("acc"))]
+    all_mean_a = round(float(np.mean(all_accs_a)), 6) if all_accs_a else None
+    all_mean_b = round(float(np.mean(all_accs_b)), 6) if all_accs_b else None
+    all_delta = (
+        round(float(all_mean_a - all_mean_b), 6)
+        if (all_mean_a is not None and all_mean_b is not None)
+        else None
+    )
+
+    # 1. Prefer exact seed-matched per-example pairing on common seeds
+    paired_a: List[np.ndarray] = []
+    paired_b: List[np.ndarray] = []
+    paired_seeds: List[int] = []
+    for s in common_seeds:
+        ma = map_a[s].get("mask")
+        mb = map_b[s].get("mask")
+        if ma is not None and mb is not None and ma.size > 0 and ma.size == mb.size:
+            paired_a.append(ma)
+            paired_b.append(mb)
+            paired_seeds.append(s)
+
+    if paired_a and paired_b:
+        arr_a = np.concatenate(paired_a)
+        arr_b = np.concatenate(paired_b)
+        ci = paired_bootstrap_ci(arr_a, arr_b, n_resamples=n_resamples)
+        mc = exact_mcnemar_test(arr_a, arr_b)
+        ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
+        ci["mcnemar"] = mc
+        ci["level"] = "per_example_paired"
+        ci["seeds_a"] = seeds_a
+        ci["seeds_b"] = seeds_b
+        ci["paired_seeds"] = paired_seeds
+        ci["all_seeds_mean_a"] = all_mean_a if all_mean_a is not None else ci["mean_a"]
+        ci["all_seeds_mean_b"] = all_mean_b if all_mean_b is not None else ci["mean_b"]
+        ci["all_seeds_delta"] = all_delta if all_delta is not None else ci["mean"]
+        return ci
+
+    # 2. Fallback: pooled per-example masks across all seeds (paired if equal length, else unpaired)
+    masks_a = [map_a[s]["mask"] for s in seeds_a if map_a[s].get("mask") is not None]
+    masks_b = [map_b[s]["mask"] for s in seeds_b if map_b[s].get("mask") is not None]
+    if masks_a and masks_b:
+        arr_a = np.concatenate(masks_a)
+        arr_b = np.concatenate(masks_b)
+        ci = paired_bootstrap_ci(arr_a, arr_b, n_resamples=n_resamples)
+        if arr_a.size == arr_b.size:
+            mc = exact_mcnemar_test(arr_a, arr_b)
+            ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
+            ci["mcnemar"] = mc
+            ci["level"] = "per_example_paired"
+        else:
+            ci["mcnemar_p_value"] = None
+            ci["mcnemar"] = None
+            ci["level"] = "per_example_unpaired"
+        ci["seeds_a"] = seeds_a
+        ci["seeds_b"] = seeds_b
+        ci["paired_seeds"] = []
+        ci["all_seeds_mean_a"] = all_mean_a if all_mean_a is not None else ci["mean_a"]
+        ci["all_seeds_mean_b"] = all_mean_b if all_mean_b is not None else ci["mean_b"]
+        ci["all_seeds_delta"] = all_delta if all_delta is not None else ci["mean"]
+        return ci
+
+    # 3. Fallback: seed-level means
+    if all_accs_a and all_accs_b:
+        ci = paired_bootstrap_ci(all_accs_a, all_accs_b, n_resamples=n_resamples)
+        ci["mcnemar_p_value"] = None
+        ci["mcnemar"] = None
+        ci["level"] = "seed_level"
+        ci["seeds_a"] = seeds_a
+        ci["seeds_b"] = seeds_b
+        ci["paired_seeds"] = common_seeds
+        ci["all_seeds_mean_a"] = all_mean_a
+        ci["all_seeds_mean_b"] = all_mean_b
+        ci["all_seeds_delta"] = all_delta
+        return ci
+    return None
+
+
+def _compute_track2_kc5_stats(
+    manifests: List[Dict[str, Any]],
+    track2_agg: Dict[str, Dict[int, Dict[str, Any]]],
+    *,
+    n_resamples: int = 10000,
+) -> Dict[str, Any]:
+    """Compute Track-2 paired bootstrap + exact McNemar stats, overthinking-cliff metrics, and KC-5 adjudication.
+
+    Follows PREREGISTRATION.md KC-5 strictly:
+      - Target arm: `synaploop_causal` (4.20M)
+      - Must beat BOTH `vanilla` (Ouro-1.4B) AND `rld` (4.20M) by >= +2.0% at K in {12, 16}
+      - Must exhibit <= 3.0% degradation from K=8 -> K=16 (`acc(K=8) - acc(K=16) <= 0.03`)
+      - Also computes paired comparisons vs `loop_film` and `synaploop_token_local` across K in {4, 8, 12, 16},
+        plus explicit overthinking-cliff metrics (`delta_k12_vs_k4`, `delta_k16_vs_k4`, `delta_k16_vs_k8`,
+        `overthinking_drop_k8_to_k16`) for every present Track-2 arm.
+    """
+    seed_maps = _extract_track2_seed_maps(manifests)
+    arms_present = sort_arms(list(track2_agg.keys()), TRACK2_ARM_ORDER)
+    arms_missing = [a for a in TRACK2_ARM_ORDER if a not in arms_present]
+
+    # Paired comparisons: synaploop_causal vs each Track-2 comparison arm across K in {4, 8, 12, 16}
+    paired_comparisons: Dict[str, Dict[str, Dict[str, Optional[Dict[str, Any]]]]] = {}
+    for baseline in TRACK2_KC5_BASELINES:
+        by_k_comp: Dict[str, Dict[str, Optional[Dict[str, Any]]]] = {}
+        for K in TRACK2_KC5_DEPTHS:
+            by_ds: Dict[str, Optional[Dict[str, Any]]] = {}
+            for dkey in TRACK2_KC5_DATASETS:
+                by_ds[dkey] = _paired_compare_seed_maps(
+                    seed_maps.get(("synaploop_causal", K, dkey)),
+                    seed_maps.get((baseline, K, dkey)),
+                    n_resamples=n_resamples,
+                )
+            by_k_comp[str(K)] = by_ds
+        paired_comparisons[f"vs_{baseline}"] = by_k_comp
+
+    # Overthinking-cliff metrics for every present Track-2 arm
+    overthinking_cliff: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for arm in arms_present:
+        arm_cliff: Dict[str, Dict[str, Any]] = {}
+        for dkey in TRACK2_KC5_DATASETS:
+            d_k12_k4 = _paired_compare_seed_maps(
+                seed_maps.get((arm, 12, dkey)),
+                seed_maps.get((arm, 4, dkey)),
+                n_resamples=n_resamples,
+            )
+            d_k16_k4 = _paired_compare_seed_maps(
+                seed_maps.get((arm, 16, dkey)),
+                seed_maps.get((arm, 4, dkey)),
+                n_resamples=n_resamples,
+            )
+            d_k16_k8 = _paired_compare_seed_maps(
+                seed_maps.get((arm, 16, dkey)),
+                seed_maps.get((arm, 8, dkey)),
+                n_resamples=n_resamples,
+            )
+            drop_8_16 = (
+                round(-float(d_k16_k8["all_seeds_delta"]), 6)
+                if (d_k16_k8 is not None and _is_finite_number(d_k16_k8.get("all_seeds_delta")))
+                else (
+                    round(-float(d_k16_k8["mean"]), 6)
+                    if (d_k16_k8 is not None and _is_finite_number(d_k16_k8.get("mean")))
+                    else None
+                )
+            )
+            arm_cliff[dkey] = {
+                "delta_k12_vs_k4": d_k12_k4,
+                "delta_k16_vs_k4": d_k16_k4,
+                "delta_k16_vs_k8": d_k16_k8,
+                "overthinking_drop_k8_to_k16": drop_8_16,
+            }
+        overthinking_cliff[arm] = arm_cliff
+
+    # Pre-registered KC-5 adjudication
+    min_delta = 0.02
+    max_cliff_drop = 0.03
+
+    def _comp_delta(comp: Optional[Dict[str, Any]]) -> Optional[float]:
+        if not isinstance(comp, dict):
+            return None
+        v = comp.get("all_seeds_delta", comp.get("mean"))
+        return float(v) if _is_finite_number(v) else None
+
+    c12_van = paired_comparisons["vs_vanilla"]["12"]["combined"]
+    c12_rld = paired_comparisons["vs_rld"]["12"]["combined"]
+    c16_van = paired_comparisons["vs_vanilla"]["16"]["combined"]
+    c16_rld = paired_comparisons["vs_rld"]["16"]["combined"]
+
+    d12_van = _comp_delta(c12_van)
+    d12_rld = _comp_delta(c12_rld)
+    d16_van = _comp_delta(c16_van)
+    d16_rld = _comp_delta(c16_rld)
+
+    k12_beats_van = (d12_van >= min_delta) if d12_van is not None else None
+    k12_beats_rld = (d12_rld >= min_delta) if d12_rld is not None else None
+    k12_pass = (
+        bool(k12_beats_van and k12_beats_rld)
+        if (k12_beats_van is not None and k12_beats_rld is not None)
+        else None
+    )
+
+    k16_beats_van = (d16_van >= min_delta) if d16_van is not None else None
+    k16_beats_rld = (d16_rld >= min_delta) if d16_rld is not None else None
+    k16_pass = (
+        bool(k16_beats_van and k16_beats_rld)
+        if (k16_beats_van is not None and k16_beats_rld is not None)
+        else None
+    )
+
+    syn_cliff_comb = (overthinking_cliff.get("synaploop_causal") or {}).get("combined") or {}
+    cliff_drop_8_16 = syn_cliff_comb.get("overthinking_drop_k8_to_k16")
+    cliff_drop_ok = (float(cliff_drop_8_16) <= max_cliff_drop) if _is_finite_number(cliff_drop_8_16) else None
+
+    syn_d12_k4 = _comp_delta(syn_cliff_comb.get("delta_k12_vs_k4"))
+    syn_d16_k4 = _comp_delta(syn_cliff_comb.get("delta_k16_vs_k4"))
+
+    missing_reqs: List[str] = []
+    if k12_beats_van is None:
+        missing_reqs.append("synaploop_causal_vs_vanilla@K=12")
+    if k12_beats_rld is None:
+        missing_reqs.append("synaploop_causal_vs_rld@K=12")
+    if k16_beats_van is None:
+        missing_reqs.append("synaploop_causal_vs_vanilla@K=16")
+    if k16_beats_rld is None:
+        missing_reqs.append("synaploop_causal_vs_rld@K=16")
+    if cliff_drop_ok is None:
+        missing_reqs.append("synaploop_causal_cliff@K=8->16")
+
+    if not missing_reqs:
+        if k12_pass and k16_pass and cliff_drop_ok:
+            verdict = "PASS"
+            reason = (
+                "synaploop_causal beat both vanilla and rld by >= +2.0% at K=12 and K=16 "
+                f"with K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% <= 3.0%."
+            )
+        else:
+            verdict = "FAIL"
+            failed_parts: List[str] = []
+            if not k12_pass:
+                failed_parts.append("K=12 margin < +2.0% vs vanilla/rld")
+            if not k16_pass:
+                failed_parts.append("K=16 margin < +2.0% vs vanilla/rld")
+            if not cliff_drop_ok:
+                failed_parts.append(f"K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% > 3.0%")
+            reason = "Failed KC-5 criteria: " + "; ".join(failed_parts) + "."
+    else:
+        verdict = "PENDING"
+        reason = "Pending required Track-2 comparisons: " + ", ".join(missing_reqs) + "."
+
+    return {
+        "verdict": verdict,
+        "preregistered_criteria": {
+            "target_arm": "synaploop_causal",
+            "required_baselines": ["vanilla", "rld"],
+            "all_comparison_arms": list(TRACK2_KC5_BASELINES),
+            "required_depths": [12, 16],
+            "all_depths": list(TRACK2_KC5_DEPTHS),
+            "min_delta_vs_vanilla": min_delta,
+            "min_delta_vs_rld": min_delta,
+            "max_overthinking_drop_k8_to_k16": max_cliff_drop,
+            "datasets": list(TRACK2_KC5_DATASETS),
+        },
+        "arms_present": arms_present,
+        "arms_missing": arms_missing,
+        "paired_comparisons": paired_comparisons,
+        "overthinking_cliff": overthinking_cliff,
+        "adjudication": {
+            "k12_beats_vanilla": k12_beats_van,
+            "k12_beats_rld": k12_beats_rld,
+            "k12_pass": k12_pass,
+            "k16_beats_vanilla": k16_beats_van,
+            "k16_beats_rld": k16_beats_rld,
+            "k16_pass": k16_pass,
+            "overthinking_drop_k8_to_k16": cliff_drop_8_16,
+            "cliff_drop_ok": cliff_drop_ok,
+            "delta_k12_vs_k4": syn_d12_k4,
+            "delta_k16_vs_k4": syn_d16_k4,
+            "missing_requirements": missing_reqs,
+            "reason": reason,
+        },
+    }
 
 
 def _write_markdown_tables(
@@ -708,17 +1226,20 @@ def _write_markdown_tables(
     track2: Dict[str, Dict[int, Dict[str, Any]]],
     probes: List[Dict[str, Any]],
     kill_criteria: Dict[str, Any],
-    cu_summary: Dict[str, Any],
+    compute_gpu_hours: Dict[str, Any],
     manifest_count: int,
+    kc5_track2: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Write strictly GFM-safe Markdown results tables and Kill-Criteria scoreboard."""
+    total_gpu_h = float(compute_gpu_hours.get("total_gpu_hours", 0.0))
+    total_wall_s = float(compute_gpu_hours.get("total_wall_seconds", 0.0))
     lines: List[str] = [
         "# SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard",
         "",
         f"- Generated UTC: `{_utc_now()}`",
         f"- Git SHA: `{get_git_sha(REPO_ROOT)}`",
         f"- Manifests Compiled: `{manifest_count}`",
-        f"- Cumulative CU Logged: `{cu_summary['total_cu_spent']:.2f} CU` across `{cu_summary['lease_count']}` leases",
+        f"- Total GPU-Hours Logged: `{total_gpu_h:.2f} h` (`{total_wall_s:,.2f} s` across `{manifest_count}` manifests)",
         "",
         "## Pre-Registered Kill-Criteria Scoreboard",
         "",
@@ -844,6 +1365,61 @@ def _write_markdown_tables(
                     f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {n_s} | " + " | ".join(cells) + " |"
                 )
 
+            if isinstance(kc5_track2, dict):
+                cliff_map = kc5_track2.get("overthinking_cliff") or {}
+                if cliff_map:
+                    lines.extend(
+                        [
+                            "",
+                            "### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)",
+                            "",
+                            "| Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |",
+                            "|---|---|---|---|",
+                        ]
+                    )
+                    for arm in sort_arms(list(cliff_map.keys()), TRACK2_ARM_ORDER):
+                        c_ent = (cliff_map.get(arm) or {}).get("combined") or {}
+                        d12 = _pct_ci_str(c_ent.get("delta_k12_vs_k4"), decimals=2)
+                        d16 = _pct_ci_str(c_ent.get("delta_k16_vs_k4"), decimals=2)
+                        drop = _pct_str(c_ent.get("overthinking_drop_k8_to_k16"), decimals=2)
+                        lines.append(
+                            f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(d12)} | "
+                            f"{_gfm_cell(d16)} | {_gfm_cell(drop)} |"
+                        )
+
+                paired_map = kc5_track2.get("paired_comparisons") or {}
+                has_paired_any = any(
+                    isinstance(ds_map.get("combined"), dict)
+                    for by_k_c in paired_map.values()
+                    if isinstance(by_k_c, dict)
+                    for ds_map in by_k_c.values()
+                    if isinstance(ds_map, dict)
+                )
+                if has_paired_any:
+                    lines.extend(
+                        [
+                            "",
+                            "### Track 2 Paired Comparisons: SYNAPLOOP Causal vs. Baselines (Paired Bootstrap 95% CI & Exact McNemar p)",
+                            "",
+                            "| Baseline | K=4 | K=8 | K=12 | K=16 |",
+                            "|---|---|---|---|---|",
+                        ]
+                    )
+                    for baseline in TRACK2_KC5_BASELINES:
+                        by_k_c = paired_map.get(f"vs_{baseline}") or {}
+                        p_cells: List[str] = []
+                        for k_val in TRACK2_KC5_DEPTHS:
+                            c_obj = (by_k_c.get(str(k_val)) or {}).get("combined")
+                            if isinstance(c_obj, dict) and _is_finite_number(c_obj.get("mean")):
+                                ci_s = _pct_ci_str(c_obj, decimals=2)
+                                p_s = _fmt_pvalue(c_obj.get("mcnemar_p_value"))
+                                p_cells.append(_gfm_cell(f"{ci_s} (p={p_s})"))
+                            else:
+                                p_cells.append("—")
+                        lines.append(
+                            f"| {_gfm_cell(ARM_LABELS.get(baseline, baseline))} | " + " | ".join(p_cells) + " |"
+                        )
+
     # Mechanistic counterfactual table
     cf_rows = [p for p in probes if p.get("clean_exact_acc") is not None]
     lines.extend(["", "## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)", ""])
@@ -852,8 +1428,8 @@ def _write_markdown_tables(
     else:
         lines.extend(
             [
-                "| Task | Arm | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-Wf Acc (Drop) | Off-Diag Cos (k>=2) | Max Wf Frob Norm |",
-                "|---|---|---:|---:|---:|---:|---:|---:|",
+                "| Task | Arm | K | Sample | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-Wf Acc (Drop) | Off-Diag Cos (k>=2) | Max Wf Frob Norm |",
+                "|---|---|---:|---|---:|---:|---:|---:|---:|",
             ]
         )
         # Deduplicate by (task, arm_label), preserving Attempt 1 vs Retry 1 separately and preferring stage_a4_probe
@@ -862,6 +1438,8 @@ def _write_markdown_tables(
             by_key[(str(p.get("task", "unknown")), _probe_arm_label(p))] = p
         for (task, arm_lbl), p in sorted(by_key.items()):
             k_val = p.get("K", p.get("probe_k", "—"))
+            sample_info = _infer_probe_sample_info(p)
+            sample_s = sample_info["short"] or "—"
             clean_s = _pct_str(p.get("clean_exact_acc"))
             shuf_s = f"{_pct_str(p.get('batch_shuffle_exact_acc'))} ({_pct_str(p.get('batch_shuffle_drop'))})"
             frz_s = f"{_pct_str(p.get('freeze_wf_exact_acc'))} ({_pct_str(p.get('freeze_wf_drop'))})"
@@ -874,8 +1452,8 @@ def _write_markdown_tables(
             frob_s = f"{float(frob_v):.3f}" if _is_finite_number(frob_v) else "—"
             lines.append(
                 f"| {_gfm_cell(task)} | {_gfm_cell(arm_lbl)} | {_gfm_cell(k_val)} | "
-                f"{_gfm_cell(clean_s)} | {_gfm_cell(shuf_s)} | {_gfm_cell(frz_s)} | "
-                f"{_gfm_cell(cos_s)} | {_gfm_cell(frob_s)} |"
+                f"{_gfm_cell(sample_s)} | {_gfm_cell(clean_s)} | {_gfm_cell(shuf_s)} | "
+                f"{_gfm_cell(frz_s)} | {_gfm_cell(cos_s)} | {_gfm_cell(frob_s)} |"
             )
 
     # Difficulty-stratified Taboo Activation table (from Stage A4 probes when present)
@@ -930,7 +1508,26 @@ def _smart_ylim_pct(max_val: float) -> Tuple[float, float]:
     return (-0.04 * top, min(106.0, top))
 
 
-def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
+def _is_stage_a2_halted(kill_criteria: Optional[Dict[str, Any]]) -> bool:
+    """Return True iff BOTH Attempt 1 (`early_gate_a1`) and Retry 1 (`early_gate_a1_retry`) failed."""
+    if not isinstance(kill_criteria, dict):
+        return False
+    eg1 = kill_criteria.get("early_gate_a1")
+    eg_retry = kill_criteria.get("early_gate_a1_retry")
+    return (
+        isinstance(eg1, dict)
+        and str(eg1.get("verdict", "")).upper() == "FAIL"
+        and isinstance(eg_retry, dict)
+        and str(eg_retry.get("verdict", "")).upper() == "FAIL"
+    )
+
+
+def _plot_fig1_track1(
+    track1: Dict[str, Any],
+    out_base: Path,
+    *,
+    kill_criteria: Optional[Dict[str, Any]] = None,
+) -> Tuple[Path, Path]:
     """Fig 1: Multi-panel Track 1 OOD test-time depth extrapolation (K=4..128, log2 x-axis)."""
     apply_publication_style()
     fig, axes = plt.subplots(1, 3, figsize=(14.4, 4.7), constrained_layout=True)
@@ -940,18 +1537,28 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
         ("s5", "(c) $S_5$ Group Composition"),
     ]
     k_ticks = [4, 8, 16, 32, 64, 128]
+    stage_a2_halted = _is_stage_a2_halted(kill_criteria)
 
     any_data = False
     for ax, (tkey, title) in zip(axes, tasks):
         ax.set_title(title, pad=10)
         if tkey not in track1 or not track1[tkey]:
-            draw_empty_state(
-                ax,
-                "Pending Stage A2 Runs",
-                "Log$_2$ OOD sweep: $K_{\\mathrm{test}} \\in \\{4, 8, 16, 32, 64, 128\\}$\n"
-                "Shaded train regime $K_{\\mathrm{train}} \\leq 16$",
-                accent_color=OKABE_ITO["blue"],
-            )
+            if stage_a2_halted and tkey in ("sat3", "s5"):
+                draw_empty_state(
+                    ax,
+                    "Halted by Pre-Registered Early Kill-Gate (Stage A1)",
+                    "Attempt 1 & Retry 1 both failed Stage A1 gate;\n"
+                    "Stage A2 expansion halted per pre-registration",
+                    accent_color=OKABE_ITO["vermilion"],
+                )
+            else:
+                draw_empty_state(
+                    ax,
+                    "Pending Stage A2 Runs",
+                    "Log$_2$ OOD sweep: $K_{\\mathrm{test}} \\in \\{4, 8, 16, 32, 64, 128\\}$\n"
+                    "Shaded train regime $K_{\\mathrm{train}} \\leq 16$",
+                    accent_color=OKABE_ITO["blue"],
+                )
             continue
 
         any_data = True
@@ -993,10 +1600,13 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
             )
             ax.fill_between(ks, lo, hi, color=st.color, alpha=0.14, linewidth=0.0, zorder=max(1, st.zorder - 2))
 
+        observed_ks = sorted({k for km in arms_map.values() for k in km.keys()})
+        panel_ticks = sorted(set(k_ticks) | {k for k in observed_ks if k > max(k_ticks)})
+        max_k_panel = max(panel_ticks) if panel_ticks else 128
         ax.set_xscale("log", base=2)
-        ax.set_xlim(3.4, 152.0)
-        ax.xaxis.set_major_locator(FixedLocator(k_ticks))
-        ax.xaxis.set_major_formatter(FixedFormatter([str(k) for k in k_ticks]))
+        ax.set_xlim(3.4, max(152.0, float(max_k_panel) * 1.18))
+        ax.xaxis.set_major_locator(FixedLocator(panel_ticks))
+        ax.xaxis.set_major_formatter(FixedFormatter([str(k) for k in panel_ticks]))
         ax.xaxis.set_minor_locator(FixedLocator([]))
 
         y_lo, y_hi = _smart_ylim_pct(max_hi)
@@ -1138,10 +1748,16 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
     return paths
 
 
-def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
+def _plot_fig2_ablation_and_backtracking(
+    track1: Dict[str, Any],
+    out_base: Path,
+    *,
+    kill_criteria: Optional[Dict[str, Any]] = None,
+) -> Tuple[Path, Path]:
     """Fig 2: DLX backtrack-depth stratified performance + Track 1 ablation comparisons."""
     apply_publication_style()
     fig, axes = plt.subplots(1, 2, figsize=(13.6, 4.9), constrained_layout=True)
+    stage_a2_halted = _is_stage_a2_halted(kill_criteria)
 
     # Panel (a): Sudoku DLX backtrack stratification at K=64
     ax0 = axes[0]
@@ -1302,7 +1918,12 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
         ax1.set_xlim(0.0, min(118.0, max(20.0, max_right * 1.24 + 4.0)))
     elif sudoku_arms:
         # Partial Stage A1 fallback: compare available Sudoku arms across K=16, K=64, K=128
-        ax1.set_title("(b) Sudoku-Extreme: Arm Comparison ($K=16, 64, 128$)\n(3-SAT $\\alpha_c$ ablations pending Stage A2b)", pad=10)
+        sat3_status_note = (
+            "(3-SAT $\\alpha_c$ ablations halted by Stage A1 Early Kill-Gate)"
+            if stage_a2_halted
+            else "(3-SAT $\\alpha_c$ ablations pending Stage A2b)"
+        )
+        ax1.set_title(f"(b) Sudoku-Extreme: Arm Comparison ($K=16, 64, 128$)\n{sat3_status_note}", pad=10)
         style_axes(ax1, grid_axis="x")
         ax1.set_xlabel("Exact-Match Accuracy (%)")
 
@@ -1396,20 +2017,38 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
 
 
 def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
-    """Fig 3: ByteDance/Ouro-1.4B GSM8K & MATH-500 accuracy across K in {4, 8, 12, 16}."""
+    """Fig 3: ByteDance/Ouro-1.4B GSM8K & MATH-500 accuracy across K in {4, 8, 12, 16} with 95% CIs."""
     apply_publication_style()
-    fig, axes = plt.subplots(1, 2, figsize=(12.4, 4.7), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.9), constrained_layout=True)
     panels = [
         ("gsm8k", "(a) GSM8K — Overthinking-Cliff Sweep"),
         ("math500", "(b) MATH-500 — Overthinking-Cliff Sweep"),
     ]
     k_ticks = [4, 8, 12, 16]
 
+    present_any_arms = sort_arms(
+        [
+            a
+            for a, km in track2.items()
+            if any(
+                ("gsm8k" in ent and _is_finite_number(ent["gsm8k"].get("mean")))
+                or ("math500" in ent and _is_finite_number(ent["math500"].get("mean")))
+                for ent in km.values()
+            )
+        ],
+        TRACK2_ARM_ORDER,
+    )
+    missing_arms = [a for a in TRACK2_ARM_ORDER if a not in present_any_arms]
+
     has_any = False
     for ax, (dkey, title) in zip(axes, panels):
         ax.set_title(title, pad=10)
         arm_list = sort_arms(
-            [a for a, km in track2.items() if any(dkey in ent for ent in km.values())],
+            [
+                a
+                for a, km in track2.items()
+                if any(dkey in ent and _is_finite_number(ent[dkey].get("mean")) for ent in km.values())
+            ],
             TRACK2_ARM_ORDER,
         )
         if not arm_list:
@@ -1429,42 +2068,84 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
         ax.set_ylabel("Accuracy (%)")
 
         # Highlight overthinking cliff probe regime K in [8, 16]
-        ax.axvspan(8.0, 16.5, color="#FFF4E6", alpha=0.55, zorder=0)
+        ax.axvspan(8.0, 16.6, color="#FFF4E6", alpha=0.55, zorder=0)
         ax.axvline(8.0, color=OKABE_ITO["orange"], linestyle=":", linewidth=1.2, zorder=1)
 
         max_hi = 0.0
         min_lo = 100.0
+        n_arm_panel = len(arm_list)
+        dodge_step = 0.13 if n_arm_panel > 1 else 0.0
+
         for idx, arm in enumerate(arm_list):
             k_map = track2[arm]
             ks = sorted(k for k, v in k_map.items() if dkey in v and _is_finite_number(v[dkey].get("mean")))
             if not ks:
                 continue
-            ys = [100.0 * float(k_map[k][dkey]["mean"]) for k in ks]
-            lo = [100.0 * float(k_map[k][dkey]["ci_low"]) for k in ks]
-            hi = [100.0 * float(k_map[k][dkey]["ci_high"]) for k in ks]
+            ys: List[float] = []
+            lo: List[float] = []
+            hi: List[float] = []
+            for k in ks:
+                rec = k_map[k][dkey]
+                m_val = 100.0 * float(rec["mean"])
+                # Prefer bootstrap CI; fall back to Wilson CI if bootstrap bounds are missing or 0-width with known N
+                c_lo = rec.get("ci_low")
+                c_hi = rec.get("ci_high")
+                w_lo = rec.get("wilson_ci_low")
+                w_hi = rec.get("wilson_ci_high")
+                if not (_is_finite_number(c_lo) and _is_finite_number(c_hi)) or (
+                    float(c_lo) == float(c_hi) and _is_finite_number(w_lo) and _is_finite_number(w_hi)
+                ):
+                    lo_v = 100.0 * float(w_lo) if _is_finite_number(w_lo) else m_val
+                    hi_v = 100.0 * float(w_hi) if _is_finite_number(w_hi) else m_val
+                else:
+                    lo_v = 100.0 * float(c_lo)
+                    hi_v = 100.0 * float(c_hi)
+                ys.append(m_val)
+                lo.append(lo_v)
+                hi.append(hi_v)
+
+            err_lo = [max(0.0, y - l) for y, l in zip(ys, lo)]
+            err_hi = [max(0.0, h - y) for y, h in zip(ys, hi)]
             max_hi = max(max_hi, max(hi))
             min_lo = min(min_lo, min(lo))
 
+            dx = (idx - (n_arm_panel - 1) / 2.0) * dodge_step
+            ks_x = [float(k) + dx for k in ks]
+
             st = get_arm_style(arm, idx)
-            ax.plot(
-                ks,
+            ax.errorbar(
+                ks_x,
                 ys,
+                yerr=[err_lo, err_hi],
                 label=st.label,
                 color=st.color,
-                linestyle=st.linestyle,
+                linestyle=st.linestyle if len(ks) > 1 else "none",
                 marker=st.marker,
                 linewidth=st.linewidth,
                 markersize=st.markersize,
                 markeredgecolor="white",
                 markeredgewidth=0.6,
+                capsize=3.0,
+                capthick=0.95,
+                elinewidth=1.1,
                 zorder=st.zorder,
             )
-            ax.fill_between(ks, lo, hi, color=st.color, alpha=0.14, linewidth=0.0, zorder=max(1, st.zorder - 2))
+            if len(ks) >= 2:
+                ax.fill_between(
+                    ks_x,
+                    lo,
+                    hi,
+                    color=st.color,
+                    alpha=0.10,
+                    linewidth=0.0,
+                    zorder=max(1, st.zorder - 2),
+                )
 
         ax.set_xticks(k_ticks)
-        ax.set_xlim(3.4, 16.8)
-        y_lo = max(-2.0, math.floor((min_lo - 8.0) / 5.0) * 5.0) if min_lo > 15.0 else -2.0
-        y_hi = min(106.0, max(25.0, math.ceil((max_hi + 12.0) / 5.0) * 5.0))
+        ax.set_xlim(3.2, 17.0)
+        span = max(20.0, max_hi - min_lo)
+        y_lo = max(-2.0, math.floor((min_lo - max(8.0, 0.14 * span)) / 5.0) * 5.0) if min_lo > 12.0 else -2.0
+        y_hi = min(108.0, max(28.0, math.ceil((max_hi + max(12.0, 0.22 * span)) / 5.0) * 5.0))
         ax.set_ylim(y_lo, y_hi)
 
         ax.text(
@@ -1476,7 +2157,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
             va="top",
             fontsize=7.6,
             color=OKABE_ITO["vermilion"],
-            bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": OKABE_ITO["orange"], "alpha": 0.90},
+            bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": OKABE_ITO["orange"], "alpha": 0.92},
         )
 
         # Annotate Vanilla cliff drop vs SYNAPLOOP Causal stability at K=16 if both exist
@@ -1498,7 +2179,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
                 ax.annotate(
                     f"Vanilla drop: −{drop:.1f} pp",
                     xy=(16, v16),
-                    xytext=(12.2, max(y_lo + 4.0, v16 - 0.14 * (y_hi - y_lo))),
+                    xytext=(12.2, max(y_lo + 4.5, v16 - 0.14 * (y_hi - y_lo))),
                     fontsize=7.5,
                     color=OKABE_ITO["black"],
                     ha="center",
@@ -1509,15 +2190,18 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
 
     handles, labels = collect_unique_legend_handles(axes)
     if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc="outside lower center",
-            ncol=min(5, len(handles)),
-            frameon=False,
-            fontsize=8.4,
-            handlelength=2.5,
-        )
+        leg_kwargs: Dict[str, Any] = {
+            "loc": "outside lower center",
+            "ncol": min(5, max(1, len(handles))),
+            "frameon": False,
+            "fontsize": 8.4,
+            "handlelength": 2.4,
+        }
+        if missing_arms:
+            still_running_str = ", ".join(ARM_LABELS.get(a, a) for a in missing_arms)
+            leg_kwargs["title"] = f"Completed arms plotted (95% CIs)  |  Still running (not yet plotted): {still_running_str}"
+            leg_kwargs["title_fontsize"] = 7.9
+        fig.legend(handles, labels, **leg_kwargs)
     elif not has_any:
         planned_t2 = ("vanilla", "rld", "loop_film", "synaploop_causal", "synaploop_token_local")
         p_handles = [
@@ -1543,8 +2227,8 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
         )
 
     fig.suptitle(
-        "SYNAPLOOP Track 2: Strictly Causal Retrofit of Frozen ByteDance/Ouro-1.4B",
-        fontsize=12.0,
+        "SYNAPLOOP Track 2: Strictly Causal Retrofit of Frozen ByteDance/Ouro-1.4B (95% Bootstrap / Wilson CIs)",
+        fontsize=11.6,
         fontweight="bold",
     )
     paths = save_figure(fig, out_base)
@@ -1560,7 +2244,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
     `backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) once present.
     """
     apply_publication_style()
-    fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.0), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(13.4, 9.4), constrained_layout=True)
     ax_cos, ax_frob = axes[0, 0], axes[0, 1]
     ax_rank, ax_cf = axes[1, 0], axes[1, 1]
 
@@ -1575,11 +2259,10 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
 
     # Panel (a): W_f^{(k)} phase-switching cosine similarity heatmap S_{k,k'}
     cos_title_suffix = f" — {primary_lbl}" if probe_rec and probe_rec.get("wf_cosine_matrix") else ""
-    ax_cos.set_title(f"(a) $W_f^{{(k)}}$ Cosine Matrix $S_{{k,k'}}${cos_title_suffix}", pad=9)
     if probe_rec and probe_rec.get("wf_cosine_matrix"):
         mat = np.asarray(probe_rec["wf_cosine_matrix"], dtype=np.float64)
         im = ax_cos.imshow(mat, cmap="cividis", vmin=-0.2, vmax=1.0, aspect="equal", origin="upper")
-        ax_cos.set_xlabel("Depth Step $k'$")
+        ax_cos.set_xlabel("Depth Step $k^{\\prime}$")
         ax_cos.set_ylabel("Depth Step $k$")
         cbar = fig.colorbar(im, ax=ax_cos, fraction=0.046, pad=0.04)
         cbar.set_label("Cosine Similarity", fontsize=8.5)
@@ -1588,29 +2271,29 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         offdiag = probe_rec.get("mean_offdiag_cosine_after_k2")
         if not _is_finite_number(offdiag):
             offdiag = mean_offdiag_cosine_after(mat, start_k=2)
+        subtitle_bits: List[str] = []
         if _is_finite_number(offdiag):
-            note_lines = [f"{primary_lbl} off-diag ($k \\geq 2$): {float(offdiag):.3f}"]
-            if has_both_a1 and a1_probe is not probe_rec:
-                a1_cos = a1_probe.get("mean_offdiag_cosine_after_k2")
-                if not _is_finite_number(a1_cos) and a1_probe.get("wf_cosine_matrix"):
-                    a1_cos = mean_offdiag_cosine_after(
-                        np.asarray(a1_probe["wf_cosine_matrix"], dtype=np.float64), start_k=2
-                    )
-                if _is_finite_number(a1_cos):
-                    note_lines.append(f"Attempt 1 off-diag ($k \\geq 2$): {float(a1_cos):.3f}")
-            note_lines.append("KC-4 threshold $\\leq 0.950$")
-            ax_cos.text(
-                0.03,
-                0.04,
-                "\n".join(note_lines),
-                transform=ax_cos.transAxes,
-                ha="left",
-                va="bottom",
-                fontsize=7.5,
-                color=NEUTRAL_DARK,
-                bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.94},
+            subtitle_bits.append(f"off-diag ($k \\geq 2$): {float(offdiag):.3f}")
+        if has_both_a1 and a1_probe is not probe_rec:
+            a1_cos = a1_probe.get("mean_offdiag_cosine_after_k2")
+            if not _is_finite_number(a1_cos) and a1_probe.get("wf_cosine_matrix"):
+                a1_cos = mean_offdiag_cosine_after(
+                    np.asarray(a1_probe["wf_cosine_matrix"], dtype=np.float64), start_k=2
+                )
+            if _is_finite_number(a1_cos):
+                subtitle_bits.append(f"Att. 1: {float(a1_cos):.3f}")
+        if subtitle_bits:
+            subtitle_bits.append("KC-4 $\\leq 0.950$")
+            ax_cos.set_title(
+                f"(a) $W_f^{{(k)}}$ Cosine Matrix $S_{{k,k'}}${cos_title_suffix}\n"
+                + " | ".join(subtitle_bits),
+                pad=9,
+                fontsize=9.2,
             )
+        else:
+            ax_cos.set_title(f"(a) $W_f^{{(k)}}$ Cosine Matrix $S_{{k,k'}}${cos_title_suffix}", pad=9)
     else:
+        ax_cos.set_title(f"(a) $W_f^{{(k)}}$ Cosine Matrix $S_{{k,k'}}${cos_title_suffix}", pad=9)
         draw_empty_state(
             ax_cos,
             "Pending $W_f^{(k)}$ Cosine Trajectory",
@@ -1619,7 +2302,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         )
 
     # Panel (b): Step-wise Frobenius norm ||W_f^{(k)}||_F vs BIBO bound rho_max = 4.0
-    ax_frob.set_title("(b) Step-Wise $\\|W_f^{(k)}\\|_F$ vs. BIBO Bound ($\\rho_{\\max} = 4.0$)", pad=9)
+    ax_frob.set_title("(b) Step-Wise Mean $\\|W_f^{(k)}\\|_F$ vs. BIBO Bound ($\\rho_{\\max} = 4.0$)", pad=9)
     frob_series_primary = (probe_rec.get("wf_frob_by_step") or []) if probe_rec else []
     frob_series_a1 = (a1_probe.get("wf_frob_by_step") or []) if a1_probe else []
     frob_series_retry = (retry_probe.get("wf_frob_by_step") or []) if retry_probe else []
@@ -1649,7 +2332,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 marker="^",
                 markersize=4.0,
                 markevery=max(1, len(xs1) // 16),
-                label="SYNAPLOOP (Attempt 1)",
+                label="SYNAPLOOP (Attempt 1) Mean",
                 zorder=4,
             )
             p1 = float(a1_probe.get("wf_frob_max")) if _is_finite_number(a1_probe.get("wf_frob_max")) else float(np.max(ys1))
@@ -1666,13 +2349,13 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 marker="o",
                 markersize=4.2,
                 markevery=max(1, len(xs2) // 16),
-                label="SYNAPLOOP (Retry 1)",
+                label="SYNAPLOOP (Retry 1) Mean",
                 zorder=5,
             )
             p2 = float(retry_probe.get("wf_frob_max")) if _is_finite_number(retry_probe.get("wf_frob_max")) else float(np.max(ys2))
             peaks.append(("Retry 1", p2))
             peak_max = max(p1, p2)
-            note_txt = f"Max $\\|W_f\\|_F$: Att. 1={p1:.2f}, Retry 1={p2:.2f} (< {BIBO_RHO_MAX:.1f})"
+            note_txt = f"Worst-case batch/group max: Att. 1={p1:.2f}, Retry 1={p2:.2f} (< {BIBO_RHO_MAX:.1f})"
         else:
             series = frob_series_primary or frob_series_retry or frob_series_a1
             xs = np.arange(len(series))
@@ -1685,11 +2368,11 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 marker="o",
                 markersize=4.2,
                 markevery=max(1, len(xs) // 16),
-                label=f"{primary_lbl} $\\|W_f^{{(k)}}\\|_F$",
+                label=f"{primary_lbl} Mean $\\|W_f^{{(k)}}\\|_F$",
                 zorder=4,
             )
             peak_max = float(frob_max) if _is_finite_number(frob_max) else float(np.max(ys))
-            note_txt = f"Observed $\\max_k \\|W_f^{{(k)}}\\|_F = {peak_max:.2f}$ (< {BIBO_RHO_MAX:.1f})"
+            note_txt = f"Worst-case batch/group $\\max \\|W_f^{{(k)}}\\|_F = {peak_max:.2f}$ (< {BIBO_RHO_MAX:.1f})"
 
         ax_frob.set_xlabel("Depth Step $k$")
         ax_frob.set_ylabel("Frobenius Norm $\\|W_f^{(k)}\\|_F$")
@@ -1880,12 +2563,28 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         )
 
     k_label = probe_rec.get("K", probe_rec.get("probe_k", 64)) if probe_rec else 64
-    ax_cf.set_title(f"(d) Counterfactual Intervention at $k = K/2$ ($K = {k_label}$)", pad=9)
+    base_cf_title = f"(d) Counterfactual Intervention at $k = K/2$ ($K = {k_label}$)"
     if _has_cf_bars(a1_probe) and _has_cf_bars(retry_probe):
+        info_a1 = _infer_probe_sample_info(a1_probe)
+        info_r1 = _infer_probe_sample_info(retry_probe)
+        if info_a1["tag"] and info_a1["tag"] == info_r1["tag"]:
+            cf_title = f"{base_cf_title}\n{info_a1['tag']}"
+        elif info_a1["short"] or info_r1["short"]:
+            sub_parts: List[str] = []
+            if info_a1["short"]:
+                sub_parts.append(f"Att. 1: {info_a1['short']}")
+            if info_r1["short"]:
+                sub_parts.append(f"Retry 1: {info_r1['short']}")
+            cf_title = f"{base_cf_title}\n(" + " | ".join(sub_parts) + ")"
+        else:
+            cf_title = base_cf_title
+        ax_cf.set_title(cf_title, pad=9, fontsize=10.2)
+
         style_axes(ax_cf, grid_axis="y")
         cond_labels = ["Clean", "Batch-Shuffle\n$W_f$ @ $K/2$", "Freeze $W_f$\n@ $K/2$"]
         x = np.arange(len(cond_labels), dtype=np.float64)
-        w = 0.34
+        bar_w = 0.33
+        bar_offset = 0.195
 
         v_a1 = [
             100.0 * float(a1_probe["clean_exact_acc"]),
@@ -1898,9 +2597,9 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             100.0 * float(retry_probe["freeze_wf_exact_acc"]),
         ]
         bars_a1 = ax_cf.bar(
-            x - w / 2.0,
+            x - bar_offset,
             v_a1,
-            width=w * 0.92,
+            width=bar_w,
             color=OKABE_ITO["blue"],
             alpha=0.84,
             hatch="..",
@@ -1910,9 +2609,9 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             zorder=3,
         )
         bars_r1 = ax_cf.bar(
-            x + w / 2.0,
+            x + bar_offset,
             v_r1,
-            width=w * 0.92,
+            width=bar_w,
             color=OKABE_ITO["vermilion"],
             alpha=0.88,
             edgecolor="#FFFFFF",
@@ -1921,10 +2620,13 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             zorder=4,
         )
         max_v = max(v_a1 + v_r1 + [15.0])
+        y_top = max(26.0, min(142.0, max_v * 1.58 + 6.5))
         ax_cf.set_ylabel("Exact-Match Accuracy (%)")
         ax_cf.set_xticks(x)
         ax_cf.set_xticklabels(cond_labels)
-        ax_cf.set_ylim(0.0, min(124.0, max_v * 1.44 + 6.0))
+        ax_cf.set_ylim(0.0, y_top)
+        if y_top > 105.0:
+            ax_cf.set_yticks([0, 20, 40, 60, 80, 100])
 
         for bar_grp, vals in ((bars_a1, v_a1), (bars_r1, v_r1)):
             clean_ref = vals[0]
@@ -1932,15 +2634,27 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 txt = f"{v:.1f}%" if idx == 0 else f"{v:.1f}%\n({v - clean_ref:+.1f} pp)"
                 ax_cf.text(
                     bar.get_x() + bar.get_width() / 2.0,
-                    v + max(0.9, 0.025 * max_v),
+                    v + max(0.75, 0.022 * max_v),
                     txt,
                     ha="center",
                     va="bottom",
-                    fontsize=7.4,
+                    fontsize=7.0,
                     color=NEUTRAL_DARK,
                 )
-        ax_cf.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.6)
+        ax_cf.legend(
+            loc="upper center",
+            ncol=2,
+            frameon=True,
+            facecolor="white",
+            edgecolor="#DEE2E6",
+            framealpha=0.95,
+            fontsize=7.5,
+        )
     elif _has_cf_bars(probe_rec):
+        info_p = _infer_probe_sample_info(probe_rec)
+        cf_title = f"{base_cf_title}\n{info_p['tag']}" if info_p["tag"] else base_cf_title
+        ax_cf.set_title(cf_title, pad=9, fontsize=10.2)
+
         style_axes(ax_cf, grid_axis="y")
         clean_v = 100.0 * float(probe_rec["clean_exact_acc"])
         shuf_v = 100.0 * float(probe_rec["batch_shuffle_exact_acc"])
@@ -1970,8 +2684,11 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 bar.set_hatch(h)
 
         max_v = max(vals + [15.0])
+        y_top = min(124.0, max(20.0, max_v * 1.36 + 5.0))
         ax_cf.set_ylabel("Exact-Match Accuracy (%)")
-        ax_cf.set_ylim(0.0, min(118.0, max_v * 1.32 + 5.0))
+        ax_cf.set_ylim(0.0, y_top)
+        if y_top > 105.0:
+            ax_cf.set_yticks([0, 20, 40, 60, 80, 100])
 
         for idx, (bar, v) in enumerate(zip(bars, vals)):
             if idx == 0:
@@ -1990,6 +2707,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 color=NEUTRAL_DARK,
             )
     else:
+        ax_cf.set_title(base_cf_title, pad=9)
         baseline_note = ""
         base_cfs = [p for p in probes if p.get("arm") != "synaploop" and p.get("clean_exact_acc") is not None]
         if base_cfs:
@@ -2014,37 +2732,44 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
 
 
 def _build_sanitized_sha256_manifest(results_dir: Path, figures_dir: Path) -> Dict[str, Any]:
-    """Compute SHA-256 manifest including both .png and .svg figures without leaking host paths."""
+    """Compute SHA-256 manifest strictly over committed deliverables (never git-ignored/local files)."""
     repo_resolved = REPO_ROOT.resolve()
     res_resolved = results_dir.resolve()
     fig_resolved = figures_dir.resolve()
 
-    if res_resolved.is_relative_to(repo_resolved) and fig_resolved.is_relative_to(repo_resolved):
-        res_rel = res_resolved.relative_to(repo_resolved).as_posix()
-        fig_rel = fig_resolved.relative_to(repo_resolved).as_posix()
-        patterns = (
-            f"{res_rel}/**/*.json",
-            f"{res_rel}/**/*.jsonl",
-            f"{res_rel}/**/*.md",
+    def _patterns_for(res_rel: str, fig_rel: str) -> Tuple[str, ...]:
+        return (
+            f"{res_rel}/runs/**/*.json",
+            f"{res_rel}/summary.json",
+            f"{res_rel}/compute_summary.json",
+            f"{res_rel}/tables.md",
             f"{fig_rel}/*.png",
             f"{fig_rel}/*.svg",
         )
-        sha_manifest = generate_sha256_manifest(repo_resolved, patterns=patterns)
+
+    if res_resolved.is_relative_to(repo_resolved) and fig_resolved.is_relative_to(repo_resolved):
+        res_rel = res_resolved.relative_to(repo_resolved).as_posix()
+        fig_rel = fig_resolved.relative_to(repo_resolved).as_posix()
+        sha_manifest = generate_sha256_manifest(repo_resolved, patterns=_patterns_for(res_rel, fig_rel))
     else:
         # Custom test directories (e.g. pytest tmp_path): hash relative to common parent
         common = Path(*_common_path_parts(res_resolved, fig_resolved))
         res_rel = res_resolved.relative_to(common).as_posix()
         fig_rel = fig_resolved.relative_to(common).as_posix()
-        patterns = (
-            f"{res_rel}/**/*.json",
-            f"{res_rel}/**/*.jsonl",
-            f"{res_rel}/**/*.md",
-            f"{fig_rel}/*.png",
-            f"{fig_rel}/*.svg",
-        )
-        sha_manifest = generate_sha256_manifest(common, patterns=patterns)
+        sha_manifest = generate_sha256_manifest(common, patterns=_patterns_for(res_rel, fig_rel))
 
-    # Never leak absolute local host paths into tracked sha256_manifest.json
+    # Defensive exclusion of any transient/untracked local files
+    files_map = sha_manifest.get("files") or {}
+    sha_manifest["files"] = {
+        k: v
+        for k, v in sorted(files_map.items())
+        if not k.endswith(".partial.json")
+        and not k.endswith(".tmp")
+        and not k.endswith(".jsonl")
+        and not k.endswith("stage_a0_data_manifest.json")
+        and not k.endswith("stage_a0_pytest.json")
+    }
+    sha_manifest["file_count"] = len(sha_manifest["files"])
     sha_manifest["root"] = "."
     return sha_manifest
 
@@ -2081,7 +2806,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     manifests = load_all_manifests(results_dir)
     probes = _load_probe_records(results_dir, manifests)
-    cu_summary = _load_cu_ledger(results_dir / "cu_budget_ledger.jsonl")
+    compute_gpu_hours = summarize_compute_gpu_hours(manifests)
     kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=args.n_resamples)
     # Pin early_gate_a1 strictly to Attempt 1 (`stage='a1'`, fallback non-retry) and compute early_gate_a1_retry separately
     kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
@@ -2092,17 +2817,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     track1_agg = _aggregate_track1(manifests, n_resamples=args.n_resamples)
     track2_agg = _aggregate_track2(manifests, n_resamples=args.n_resamples)
+    kc5_track2 = _compute_track2_kc5_stats(manifests, track2_agg, n_resamples=args.n_resamples)
 
     stage_probes = _select_synaploop_probes_by_stage(probes)
     primary_probe = stage_probes["primary"]
 
     def _summarize_probe(p: Dict[str, Any]) -> Dict[str, Any]:
+        sample_info = _infer_probe_sample_info(p)
         rec: Dict[str, Any] = {
             "task": p.get("task"),
             "arm": p.get("arm"),
             "stage": _infer_probe_stage(p),
             "label": _probe_arm_label(p),
             "K": p.get("K", p.get("probe_k")),
+            "num_examples": sample_info["num_examples"],
+            "sample_scope": sample_info["sample_scope"],
             "clean_exact_acc": p.get("clean_exact_acc"),
             "batch_shuffle_exact_acc": p.get("batch_shuffle_exact_acc"),
             "freeze_wf_exact_acc": p.get("freeze_wf_exact_acc"),
@@ -2150,8 +2879,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "git_sha": get_git_sha(REPO_ROOT),
             "manifest_count": len(manifests),
             "probe_count": len(probes),
-            "cu_budget": cu_summary,
+            "compute_gpu_hours": compute_gpu_hours,
             "kill_criteria": kill_criteria,
+            "kc5_track2": kc5_track2,
             "track1": {
                 t: {a: {str(k): v for k, v in km.items()} for a, km in am.items()}
                 for t, am in track1_agg.items()
@@ -2176,13 +2906,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         track2_agg,
         probes,
         kill_criteria,
-        cu_summary,
+        compute_gpu_hours,
         manifest_count=len(manifests),
+        kc5_track2=kc5_track2,
     )
 
     if _HAS_MATPLOTLIB:
-        _plot_fig1_track1(track1_agg, figures_dir / FIGURE_STEMS[0])
-        _plot_fig2_ablation_and_backtracking(track1_agg, figures_dir / FIGURE_STEMS[1])
+        _plot_fig1_track1(track1_agg, figures_dir / FIGURE_STEMS[0], kill_criteria=kill_criteria)
+        _plot_fig2_ablation_and_backtracking(track1_agg, figures_dir / FIGURE_STEMS[1], kill_criteria=kill_criteria)
         _plot_fig3_track2_ouro(track2_agg, figures_dir / FIGURE_STEMS[2])
         _plot_fig4_mechanistic(probes, figures_dir / FIGURE_STEMS[3])
         fig_msg = f"{len(FIGURE_STEMS)} figures (PNG@300DPI + SVG)"

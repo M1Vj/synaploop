@@ -71,14 +71,14 @@ jobs:
               print("ERROR: forbidden private/partial files tracked:", forbidden_tracked, file=sys.stderr)
               sys.exit(1)
 
-          roots = ("src/", "scripts/", "tests/", "docs/", ".github/")
-          exact_files = {"README.md", "CITATION.cff", "pyproject.toml"}
+          binary_suffixes = (".png", ".jpg", ".jpeg", ".gif", ".pdf", ".pt", ".bin", ".npz")
           targets = [
               p for p in tracked
-              if p in exact_files or p.startswith(roots)
+              if not p.lower().endswith(binary_suffixes)
           ]
 
           patterns = {
+              "codex_task_context": re.compile(r"\.[c]odex/task-context"),
               "private_email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
               "local_user_path": re.compile(r"(?:/[U]sers/|/[h]ome/|[A-Za-z]:\\[U]sers\\)[A-Za-z0-9._-]+"),
               "secret_token": re.compile(
@@ -87,8 +87,9 @@ jobs:
                   r"|BEGIN [A-Z ]*PRIVATE KEY)"
               ),
               "colab_endpoint": re.compile(
-                  r"(?:colab\.research\.google\.com/tun|googleusercontent\.com|\bm-s-[a-z0-9]{6,}\b)"
+                  r"(?:[c]olab\.dev|[c]olab\.research\.google\.com/tun|google[u]sercontent\.com|\bm-s-[a-z0-9]{6,}\b)"
               ),
+              "embedded_ledger_entry": re.compile(r'"cumulative_cu_after"\s*:\s*[0-9]'),
           }
 
           violations = []

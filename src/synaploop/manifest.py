@@ -11,7 +11,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -42,7 +44,10 @@ def utc_now_iso() -> str:
 
 
 def get_git_sha(repo_dir: Optional[str | Path] = None) -> str:
-    """Return current git HEAD SHA or 'unknown' if outside a git repo."""
+    """Return current git HEAD SHA (respecting SYNAPLOOP_GIT_SHA when set/fallback) or 'unknown'."""
+    env_sha = os.environ.get("SYNAPLOOP_GIT_SHA", "").strip()
+    if env_sha and env_sha.lower() != "unknown":
+        return env_sha
     cwd = str(Path(repo_dir).resolve()) if repo_dir is not None else str(Path(__file__).resolve().parents[2])
     try:
         out = subprocess.check_output(
@@ -51,9 +56,11 @@ def get_git_sha(repo_dir: Optional[str | Path] = None) -> str:
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return out or "unknown"
+        if out:
+            return out
     except Exception:
-        return "unknown"
+        pass
+    return env_sha or "unknown"
 
 
 def sha256_file(path: str | Path) -> str:
@@ -227,6 +234,7 @@ def load_all_manifests(results_dir: str | Path) -> List[Dict[str, Any]]:
     skip_names = {
         "summary.json",
         "sha256_manifest.json",
+        "compute_summary.json",
         "stage_a0_pytest.json",
         "stage_a0_data_manifest.json",
         "stage_a4_probes.json",
@@ -234,6 +242,8 @@ def load_all_manifests(results_dir: str | Path) -> List[Dict[str, Any]]:
     manifests: List[Dict[str, Any]] = []
     for fpath in sorted(root.rglob("*.json")):
         if fpath.name in skip_names:
+            continue
+        if fpath.name.endswith(".partial.json") or fpath.name.endswith(".tmp"):
             continue
         try:
             data = json.loads(fpath.read_text(encoding="utf-8"))
@@ -249,7 +259,7 @@ def load_all_manifests(results_dir: str | Path) -> List[Dict[str, Any]]:
 
 def generate_sha256_manifest(
     root_dir: str | Path,
-    patterns: Sequence[str] = ("results/**/*.json", "results/**/*.jsonl", "results/**/*.md", "docs/figures/*.png"),
+    patterns: Sequence[str] = ("results/**/*.json", "results/**/*.md", "docs/figures/*.png"),
 ) -> Dict[str, Any]:
     """Generate a deterministic SHA-256 manifest for all matching files under root_dir."""
     root = Path(root_dir).resolve()
@@ -258,7 +268,12 @@ def generate_sha256_manifest(
         for fpath in sorted(root.glob(pat)):
             if not fpath.is_file():
                 continue
-            if fpath.name == "sha256_manifest.json":
+            if (
+                fpath.name == "sha256_manifest.json"
+                or fpath.name == "cu_budget_ledger.jsonl"
+                or fpath.name.endswith(".partial.json")
+                or fpath.name.endswith(".tmp")
+            ):
                 continue
             rel = fpath.relative_to(root).as_posix()
             files[rel] = {
@@ -268,10 +283,79 @@ def generate_sha256_manifest(
     return {
         "generated_at_utc": utc_now_iso(),
         "git_sha": get_git_sha(root),
-        "root": str(root),
+        "root": ".",
         "file_count": len(files),
         "files": files,
     }
+
+
+def _normalize_gpu_tier_label(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return "OTHER"
+    upper = raw.strip().upper()
+    if not upper:
+        return "OTHER"
+    for tier in ("H100", "A100", "G4", "L4", "T4", "V100"):
+        if re.search(rf"(?:^|[^A-Z0-9]){tier}(?:$|[^A-Z0-9])", upper):
+            return tier
+    if "CPU" in upper or upper == "NONE":
+        return "CPU"
+    return "OTHER"
+
+
+def summarize_compute_gpu_hours(manifests: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute neutral wall-time and GPU-hour totals strictly from run manifests (zero CU/lease telemetry)."""
+    total_wall = 0.0
+    by_stage: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"run_count": 0, "wall_seconds": 0.0})
+    by_gpu: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"run_count": 0, "wall_seconds": 0.0})
+
+    for m in manifests:
+        raw_wall = m.get("wall_seconds", 0.0)
+        wall = float(raw_wall) if isinstance(raw_wall, (int, float)) and not isinstance(raw_wall, bool) and raw_wall >= 0 else 0.0
+        stage = str(m.get("stage", "unknown") or "unknown").strip().lower() or "unknown"
+        hw = m.get("hardware") if isinstance(m.get("hardware"), dict) else {}
+        gpu_raw = hw.get("gpu_name") or hw.get("device_name") or hw.get("gpu") or hw.get("device")
+        gpu_tier = _normalize_gpu_tier_label(gpu_raw)
+
+        total_wall += wall
+        by_stage[stage]["run_count"] += 1
+        by_stage[stage]["wall_seconds"] += wall
+        by_gpu[gpu_tier]["run_count"] += 1
+        by_gpu[gpu_tier]["wall_seconds"] += wall
+
+    def _finalize(buckets: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        return {
+            k: {
+                "run_count": int(v["run_count"]),
+                "wall_seconds": round(float(v["wall_seconds"]), 2),
+                "gpu_hours": round(float(v["wall_seconds"]) / 3600.0, 4),
+            }
+            for k, v in sorted(buckets.items())
+        }
+
+    return {
+        "total_runs": len(manifests),
+        "total_wall_seconds": round(total_wall, 2),
+        "total_gpu_hours": round(total_wall / 3600.0, 4),
+        "by_stage": _finalize(by_stage),
+        "by_gpu_tier": _finalize(by_gpu),
+    }
+
+
+def _infer_kc4_stage(rec: Dict[str, Any]) -> str:
+    """Infer canonical stage label from explicit stage field or checkpoint filename."""
+    stage = str(rec.get("stage", "") or "").strip().lower()
+    if stage and stage != "unknown":
+        return stage
+    ckpt = str(rec.get("checkpoint_name", "") or "").strip().lower()
+    if ckpt:
+        if ckpt.startswith("a1_retry_") or "a1_retry" in ckpt:
+            return "a1_retry"
+        if ckpt.startswith("a1_"):
+            return "a1"
+        if ckpt.startswith("a2"):
+            return ckpt.split("_", 1)[0]
+    return "unknown"
 
 
 def _decode_correct_mask(entry: Dict[str, Any]) -> Optional[np.ndarray]:
@@ -639,35 +723,145 @@ def evaluate_kill_criteria(
 
     # ------------------------------------------------------------------
     # KC-4: Mechanistic Phase-Switching Kill (mean offdiag cos <= 0.95 after k=2 AND batch_shuffle_drop >= 3.0%)
+    # Deduplicated by (task, arm, stage, seed), preferring higher-N Track-1 manifests over stage_a4_probes.json.
     # ------------------------------------------------------------------
     syn_track1 = [m for m in manifests if m.get("track") == "track1" and m.get("arm") == "synaploop"]
-    offdiag_vals: List[float] = []
-    shuffle_drops: List[float] = []
-    freeze_drops: List[float] = []
+    kc4_dedup: Dict[Tuple[str, str, str, int], Tuple[Tuple[int, int, str], Dict[str, Any]]] = {}
+    manifest_stages_by_tas: Dict[Tuple[str, str, int], List[str]] = defaultdict(list)
+
     for m in syn_track1:
         cf = m.get("counterfactuals") or {}
-        if cf.get("mean_offdiag_cosine_after_k2") is not None:
-            offdiag_vals.append(float(cf["mean_offdiag_cosine_after_k2"]))
-        if cf.get("batch_shuffle_drop") is not None:
-            shuffle_drops.append(float(cf["batch_shuffle_drop"]))
-        if cf.get("freeze_wf_drop") is not None:
-            freeze_drops.append(float(cf["freeze_wf_drop"]))
+        if (
+            cf.get("mean_offdiag_cosine_after_k2") is None
+            and cf.get("batch_shuffle_drop") is None
+            and cf.get("freeze_wf_drop") is None
+        ):
+            continue
+        task = str(m.get("task", "unknown") or "unknown").strip().lower()
+        arm = str(m.get("arm", "unknown") or "unknown").strip().lower()
+        stage = _infer_kc4_stage(m)
+        seed = int(m.get("seed", 0))
+        key = (task, arm, stage, seed)
+        if stage not in manifest_stages_by_tas[(task, arm, seed)]:
+            manifest_stages_by_tas[(task, arm, seed)].append(stage)
+        raw_n = cf.get("num_examples")
+        n_examples = int(raw_n) if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool) and raw_n > 0 else 0
+        rank = (n_examples, 1, str(m.get("timestamp_utc", "")))
+        entry = {
+            "mean_offdiag_cosine_after_k2": (
+                float(cf["mean_offdiag_cosine_after_k2"])
+                if cf.get("mean_offdiag_cosine_after_k2") is not None
+                else None
+            ),
+            "batch_shuffle_drop": (
+                float(cf["batch_shuffle_drop"])
+                if cf.get("batch_shuffle_drop") is not None
+                else None
+            ),
+            "freeze_wf_drop": (
+                float(cf["freeze_wf_drop"])
+                if cf.get("freeze_wf_drop") is not None
+                else None
+            ),
+            "num_examples": n_examples,
+            "source": "track1_manifest",
+        }
+        prev = kc4_dedup.get(key)
+        if prev is None or rank > prev[0]:
+            kc4_dedup[key] = (rank, entry)
 
-    # Also check Stage A4 probe file if present
+    # Also check Stage A4 probe file if present; deduplicate against Track-1 manifests by (task, arm, stage, seed)
+    # while preserving the full separate stage_a4_probes breakdown (including taboo_by_bucket).
+    stage_a4_probes_breakdown: List[Dict[str, Any]] = []
     probe_path = Path(results_dir) / "runs" / "probes" / "stage_a4_probes.json"
     if probe_path.is_file():
         try:
             pdata = json.loads(probe_path.read_text(encoding="utf-8"))
             for item in pdata.get("probes", []):
-                if item.get("arm") == "synaploop":
-                    if item.get("mean_offdiag_cosine_after_k2") is not None:
-                        offdiag_vals.append(float(item["mean_offdiag_cosine_after_k2"]))
-                    if item.get("batch_shuffle_drop") is not None:
-                        shuffle_drops.append(float(item["batch_shuffle_drop"]))
-                    if item.get("freeze_wf_drop") is not None:
-                        freeze_drops.append(float(item["freeze_wf_drop"]))
+                if not isinstance(item, dict):
+                    continue
+                p_task = str(item.get("task", "unknown") or "unknown").strip().lower()
+                p_arm = str(item.get("arm", "unknown") or "unknown").strip().lower()
+                p_stage = _infer_kc4_stage(item)
+                p_seed = int(item.get("seed", 0))
+                raw_pn = item.get("num_examples")
+                p_n = int(raw_pn) if isinstance(raw_pn, (int, float)) and not isinstance(raw_pn, bool) and raw_pn > 0 else 0
+
+                probe_rec: Dict[str, Any] = {
+                    "task": p_task,
+                    "arm": p_arm,
+                    "stage": p_stage,
+                    "seed": p_seed,
+                    "checkpoint_name": item.get("checkpoint_name"),
+                    "K": item.get("K", item.get("probe_k")),
+                    "num_examples": p_n if p_n > 0 else None,
+                    "mean_offdiag_cosine_after_k2": (
+                        float(item["mean_offdiag_cosine_after_k2"])
+                        if item.get("mean_offdiag_cosine_after_k2") is not None
+                        else None
+                    ),
+                    "batch_shuffle_drop": (
+                        float(item["batch_shuffle_drop"])
+                        if item.get("batch_shuffle_drop") is not None
+                        else None
+                    ),
+                    "freeze_wf_drop": (
+                        float(item["freeze_wf_drop"])
+                        if item.get("freeze_wf_drop") is not None
+                        else None
+                    ),
+                }
+                tb = item.get("taboo_by_bucket")
+                if isinstance(tb, dict) and tb:
+                    probe_rec["taboo_by_bucket"] = {
+                        bk: {
+                            "count": bv.get("count"),
+                            "mean_taboo_rate": bv.get("mean_taboo_rate"),
+                        }
+                        for bk, bv in sorted(tb.items())
+                        if isinstance(bv, dict)
+                    }
+                stage_a4_probes_breakdown.append(probe_rec)
+
+                if p_arm != "synaploop":
+                    continue
+                if (
+                    item.get("mean_offdiag_cosine_after_k2") is None
+                    and item.get("batch_shuffle_drop") is None
+                    and item.get("freeze_wf_drop") is None
+                ):
+                    continue
+                dedup_stage = p_stage
+                if dedup_stage == "unknown":
+                    known_stages = manifest_stages_by_tas.get((p_task, p_arm, p_seed), [])
+                    if len(known_stages) == 1:
+                        dedup_stage = known_stages[0]
+                key = (p_task, p_arm, dedup_stage, p_seed)
+                rank = (p_n, 0, str(pdata.get("timestamp_utc", "")))
+                entry = {
+                    "mean_offdiag_cosine_after_k2": probe_rec["mean_offdiag_cosine_after_k2"],
+                    "batch_shuffle_drop": probe_rec["batch_shuffle_drop"],
+                    "freeze_wf_drop": probe_rec["freeze_wf_drop"],
+                    "num_examples": p_n,
+                    "source": "stage_a4_probes",
+                }
+                prev = kc4_dedup.get(key)
+                if prev is None or rank > prev[0]:
+                    kc4_dedup[key] = (rank, entry)
         except Exception:
             pass
+
+    offdiag_vals: List[float] = []
+    shuffle_drops: List[float] = []
+    freeze_drops: List[float] = []
+    for key in sorted(kc4_dedup):
+        _, entry = kc4_dedup[key]
+        if entry["mean_offdiag_cosine_after_k2"] is not None:
+            offdiag_vals.append(entry["mean_offdiag_cosine_after_k2"])
+        if entry["batch_shuffle_drop"] is not None:
+            shuffle_drops.append(entry["batch_shuffle_drop"])
+        if entry["freeze_wf_drop"] is not None:
+            freeze_drops.append(entry["freeze_wf_drop"])
 
     if not offdiag_vals or not shuffle_drops:
         kc4_verdict = "PENDING"
@@ -737,6 +931,8 @@ def evaluate_kill_criteria(
     return {
         "evaluated_at_utc": utc_now_iso(),
         "manifest_count": len(manifests),
+        "compute_gpu_hours": summarize_compute_gpu_hours(manifests),
+        "stage_a4_probes": stage_a4_probes_breakdown,
         "early_gate_a1": early_gate,
         "kc1_autonomous_clock": kc1,
         "kc2_non_commutative": kc2,

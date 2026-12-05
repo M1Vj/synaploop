@@ -316,6 +316,7 @@ def draw_empty_state(
     detail: Optional[str] = None,
     *,
     accent_color: str = OKABE_ITO["blue"],
+    headline_fontsize: Optional[float] = None,
 ) -> None:
     """Render a clean, intentional empty-state card inside `ax` for in-flight/pending panels."""
     style_axes(ax, grid_axis="none")
@@ -337,6 +338,11 @@ def draw_empty_state(
         linewidth=2.0,
         solid_capstyle="round",
     )
+    if headline_fontsize is None:
+        max_line = max((len(line) for line in headline.splitlines()), default=0)
+        hl_fs = 8.1 if max_line > 42 else (8.8 if max_line > 32 else 9.5)
+    else:
+        hl_fs = float(headline_fontsize)
     ax.text(
         0.5,
         0.56,
@@ -344,19 +350,19 @@ def draw_empty_state(
         ha="center",
         va="center",
         transform=ax.transAxes,
-        fontsize=9.5,
+        fontsize=hl_fs,
         fontweight="bold",
         color=NEUTRAL_DARK,
     )
     if detail:
         ax.text(
             0.5,
-            0.38,
+            0.37,
             detail,
             ha="center",
             va="center",
             transform=ax.transAxes,
-            fontsize=8.2,
+            fontsize=8.0,
             color=NEUTRAL_MID,
             linespacing=1.35,
         )
@@ -475,5 +481,39 @@ def check_figure_layout_no_overlap(fig: Figure, tol_px: float = 2.0) -> List[str
         for idx, (_, ax_bbox) in enumerate(ax_boxes):
             if _bboxes_overlap(leg_bbox, ax_bbox, tol=tol_px):
                 issues.append(f"Figure legend {l_idx} overlaps subplot {idx} data box")
+
+    return issues
+
+
+def check_axes_text_no_overlap(ax: Axes, tol_px: float = 1.5) -> List[str]:
+    """Check display-space bounding boxes of in-axes text labels and legend for overlaps.
+
+    Returns a list of overlap diagnostics (empty == clean).
+    """
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    issues: List[str] = []
+
+    text_boxes: List[Tuple[str, Bbox]] = []
+    for txt in ax.texts:
+        if not txt.get_visible():
+            continue
+        content = txt.get_text().strip()
+        if not content:
+            continue
+        text_boxes.append((content.replace("\n", " "), txt.get_window_extent(renderer=renderer)))
+
+    for i in range(len(text_boxes)):
+        for j in range(i + 1, len(text_boxes)):
+            if _bboxes_overlap(text_boxes[i][1], text_boxes[j][1], tol=tol_px):
+                issues.append(f"Text '{text_boxes[i][0]}' overlaps '{text_boxes[j][0]}'")
+
+    leg = ax.get_legend()
+    if leg is not None and leg.get_visible():
+        leg_bbox = leg.get_window_extent(renderer=renderer)
+        for label, tb in text_boxes:
+            if _bboxes_overlap(leg_bbox, tb, tol=tol_px):
+                issues.append(f"Axes legend overlaps text '{label}'")
 
     return issues

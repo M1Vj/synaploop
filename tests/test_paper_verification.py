@@ -607,3 +607,435 @@ def test_sync_and_verify_attempt1_retry1_and_stage_a4_probes_coexistence(tmp_pat
     )
     assert bad_report["passed"] is False
     assert any("taboo" in err for err in bad_report["errors"])
+
+
+def _write_complete_track2_manifests(results_dir: Path) -> None:
+    """Write deterministic Track 2 Ouro-1.4B manifests for all 5 arms across K in {4, 8, 12, 16}."""
+    arm_k_scores = {
+        "vanilla": {
+            4: (16, 6),   # 80.00% / 30.00% / 55.00%
+            8: (14, 6),   # 70.00% / 30.00% / 50.00%
+            12: (10, 4),  # 50.00% / 20.00% / 35.00%
+            16: (2, 2),   # 10.00% / 10.00% / 10.00%  (delta=-40.00%)
+        },
+        "loop_film": {
+            4: (16, 7),
+            8: (15, 7),
+            12: (13, 6),
+            16: (10, 5),
+        },
+        "rld": {
+            4: (16, 7),
+            8: (15, 8),
+            12: (14, 7),
+            16: (13, 7),
+        },
+        "synaploop_token_local": {
+            4: (16, 7),
+            8: (16, 7),
+            12: (15, 7),
+            16: (14, 7),
+        },
+        "synaploop_causal": {
+            4: (17, 8),   # 85.00% / 40.00% / 62.50%
+            8: (18, 9),   # 90.00% / 45.00% / 67.50%
+            12: (18, 10), # 90.00% / 50.00% / 70.00%
+            16: (17, 10), # 85.00% / 50.00% / 67.50%  (delta=+0.00%)
+        },
+    }
+    for arm, k_map in arm_k_scores.items():
+        by_k: Dict[str, Any] = {}
+        for K, (g_ok, m_ok) in k_map.items():
+            by_k[str(K)] = {
+                "K": K,
+                "combined_acc": (g_ok + m_ok) / 40.0,
+                "gsm8k": {
+                    "accuracy": g_ok / 20.0,
+                    "correct_bits": "1" * g_ok + "0" * (20 - g_ok),
+                    "num_examples": 20,
+                },
+                "math500": {
+                    "accuracy": m_ok / 20.0,
+                    "correct_bits": "1" * m_ok + "0" * (20 - m_ok),
+                    "num_examples": 20,
+                },
+            }
+        write_run_manifest(
+            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": arm,
+                "task": "ouro_math",
+                "seed": 42,
+                "param_count": 0 if arm == "vanilla" else 4_198_596,
+                "flops_per_loop": 1_000_000,
+                "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+                "wall_seconds": 900.0,
+                "estimated_cu": 0.0,
+                "metrics": {"by_k": by_k},
+                "counterfactuals": {},
+            },
+        )
+
+
+def test_verify_track2_full_numeric_parity_and_kc5_handling(tmp_path: Path) -> None:
+    """Track 2 syncs GSM8K, MATH-500, combined, cliff delta, and KC-5 cleanly; verifier catches >0.01% mismatches."""
+    import json
+
+    sync_mod = _load_script("synaploop_sync_t2", "sync_paper_results.py")
+    verify_mod = _load_script("synaploop_verify_t2", "verify_paper_numbers.py")
+    paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+
+    results_dir = tmp_path / "results"
+    dst_track1 = results_dir / "runs" / "track1"
+    dst_track1.mkdir(parents=True, exist_ok=True)
+    for f in sorted((REPO_ROOT / "results" / "runs" / "track1").glob("*.json")):
+        shutil.copy2(f, dst_track1 / f.name)
+    _write_complete_track2_manifests(results_dir)
+
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    report = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert report["passed"] is True, f"Track 2 parity failed: {report['errors']}"
+
+    # Confirm GSM8K / MATH-500 / Combined and Delta values are synced into both docs
+    paper_txt = paper_dst.read_text(encoding="utf-8")
+    readme_txt = readme_dst.read_text(encoding="utf-8")
+    for doc_txt in (paper_txt, readme_txt):
+        assert "80.00% / 30.00% / 55.00%" in doc_txt
+        assert "85.00% / 50.00% / 67.50%" in doc_txt
+        assert "-40.00%" in doc_txt
+        assert "**PASS**" in doc_txt
+
+    # Corrupting GSM8K, MATH-500, combined, or cliff delta by >0.01% must fail verification
+    for orig, bad, expected_key in (
+        ("80.00% / 30.00% / 55.00%", "80.50% / 30.00% / 55.00%", "gsm8k"),
+        ("80.00% / 30.00% / 55.00%", "80.00% / 30.50% / 55.00%", "math500"),
+        ("80.00% / 30.00% / 55.00%", "80.00% / 30.00% / 55.50%", "combined"),
+        ("| -40.00% |", "| -39.50% |", "Delta_8_16"),
+    ):
+        assert orig in paper_txt
+        paper_dst.write_text(paper_txt.replace(orig, bad, 1), encoding="utf-8")
+        bad_rep = verify_mod.verify_repository(
+            paper_path=paper_dst,
+            readme_path=readme_dst,
+            results_dir=results_dir,
+            figures_dir=figures_dir,
+            strict=False,
+            n_resamples=200,
+        )
+        assert bad_rep["passed"] is False, f"Expected mismatch failure for {expected_key}"
+        assert any(expected_key in err for err in bad_rep["errors"]), f"Missing {expected_key} in {bad_rep['errors']}"
+
+    # Stale PENDING cell when Track 2 manifest exists must fail verification
+    paper_dst.write_text(paper_txt.replace("80.00% / 30.00% / 55.00%", "PENDING", 1), encoding="utf-8")
+    stale_rep = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert stale_rep["passed"] is False
+    assert any("PENDING but source Track 2 manifest exists" in err for err in stale_rep["errors"])
+
+    # Safe handling in sync_paper_results.py when summary.json uses `kc5_track2` OR omits KC-5 completely
+    paper_dst.write_text(paper_txt, encoding="utf-8")
+    base_kc = sync_mod.evaluate_kill_criteria(results_dir, n_resamples=200)
+    kc5_payload = base_kc.pop("kc5_ouro_causal_transfer")
+    # Case 1: summary.json provides `kc5_track2` instead of `kc5_ouro_causal_transfer`
+    summary_with_kc5_track2 = {
+        "manifest_count": 8,
+        "track1": {},
+        "track2": {},
+        "kill_criteria": {**base_kc, "kc5_track2": kc5_payload},
+    }
+    (results_dir / "summary.json").write_text(json.dumps(summary_with_kc5_track2, indent=2), encoding="utf-8")
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    rep_alias = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_alias["passed"] is True, f"kc5_track2 alias sync failed: {rep_alias['errors']}"
+
+    # Case 2: summary.json omits BOTH `kc5_ouro_causal_transfer` and `kc5_track2`
+    summary_without_kc5 = {
+        "manifest_count": 8,
+        "track1": {},
+        "track2": {},
+        "kill_criteria": base_kc,
+    }
+    (results_dir / "summary.json").write_text(json.dumps(summary_without_kc5, indent=2), encoding="utf-8")
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    rep_absent = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_absent["passed"] is True, f"Absent KC-5 fallback sync failed: {rep_absent['errors']}"
+
+
+def test_halted_stage_a2_sync_and_strict_verification(tmp_path: Path) -> None:
+    """When both early_gate_a1 and early_gate_a1_retry fail (or --finalize-halted-stage-a2 is passed),
+    Stage A2 tables and KC-1..KC-3 clear all [PENDING_GPU_RESULTS] and pass verify_paper_numbers --strict."""
+    import json
+
+    build_mod = _load_script("synaploop_btf_halted", "build_tables_figures.py")
+    sync_mod = _load_script("synaploop_sync_halted", "sync_paper_results.py")
+    verify_mod = _load_script("synaploop_verify_halted", "verify_paper_numbers.py")
+
+    paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+    results_dir = tmp_path / "results"
+    dst_track1 = results_dir / "runs" / "track1"
+    dst_track1.mkdir(parents=True, exist_ok=True)
+
+    # 1) Copy real Stage A1 Attempt 1 manifests (Early Gate Attempt 1 = FAIL)
+    for f in sorted((REPO_ROOT / "results" / "runs" / "track1").glob("*.json")):
+        shutil.copy2(f, dst_track1 / f.name)
+
+    # 2) Write a FAILING Stage A1 Retry 1 manifest (gain < +2.5% & shuffle_drop < 5.0%)
+    def _fail_retry_k(K: int, n_ok: int, b0: int, b14: int, bge5: int) -> Dict[str, Any]:
+        return {
+            "K": K,
+            "num_examples": 5000,
+            "exact_acc": round(n_ok / 5000.0, 6),
+            "token_acc": 0.530,
+            "loss": 0.42,
+            "wf_frob_max": 1.45,
+            "has_nan_or_inf": False,
+            "correct_bits": "1" * n_ok + "0" * (5000 - n_ok),
+            "stratified": {
+                "backtrack_0": {"count": 1245, "exact_acc": round(b0 / 1245.0, 6), "correct_bits": "1" * b0 + "0" * (1245 - b0)},
+                "backtrack_1_4": {"count": 884, "exact_acc": round(b14 / 884.0, 6), "correct_bits": "1" * b14 + "0" * (884 - b14)},
+                "backtrack_ge5": {"count": 2871, "exact_acc": round(bge5 / 2871.0, 6), "correct_bits": "1" * bge5 + "0" * (2871 - bge5)},
+            },
+        }
+
+    write_run_manifest(
+        dst_track1 / "a1_retry_sudoku_synaploop_seed42.json",
+        {
+            "stage": "a1_retry",
+            "track": "track1",
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "timestamp_utc": "2026-12-06T00:00:00+00:00",
+            "param_count": 25_333_172,
+            "flops_per_loop": 4_204_869_632,
+            "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            "wall_seconds": 1410.50,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "4": _fail_retry_k(4, 170, 150, 15, 5),
+                    "8": _fail_retry_k(8, 260, 210, 40, 10),
+                    "16": _fail_retry_k(16, 385, 290, 75, 20),
+                    "32": _fail_retry_k(32, 445, 330, 90, 25),
+                    "64": _fail_retry_k(64, 480, 350, 98, 32),  # 9.60% (+1.00% vs FlatLoop -> FAIL)
+                    "128": _fail_retry_k(128, 490, 355, 100, 35),
+                }
+            },
+            "counterfactuals": {
+                "K": 64,
+                "clean_exact_acc": 0.096,
+                "batch_shuffle_exact_acc": 0.086,
+                "freeze_wf_exact_acc": 0.092,
+                "batch_shuffle_drop": 0.010,  # 1.00% < 5.00% -> FAIL
+                "freeze_wf_drop": 0.004,
+                "mean_offdiag_cosine_after_k2": 0.72,
+                "wf_frob_max": 1.45,
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            },
+        },
+    )
+
+    # 3) Write complete Track 2 manifests and compile summary.json + all 4 figures
+    _write_complete_track2_manifests(results_dir)
+    assert build_mod.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    ) == 0
+    summary = json.loads((results_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["kill_criteria"]["early_gate_a1"]["verdict"] == "FAIL"
+    assert summary["kill_criteria"]["early_gate_a1_retry"]["verdict"] == "FAIL"
+
+    # 4) Auto-sync WITHOUT explicit flag: auto-detects both failed -> halts Stage A2 cleanly
+    res1 = sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    assert res1["stage_a2_halted"] is True
+
+    # Confirm idempotency
+    res2 = sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    assert res2["changed_files"] == []
+
+    paper_txt = paper_dst.read_text(encoding="utf-8")
+    readme_txt = readme_dst.read_text(encoding="utf-8")
+    assert "[PENDING_GPU_RESULTS]" not in paper_txt
+    assert "[PENDING_GPU_RESULTS]" not in readme_txt
+    assert "Halted (Early Kill-Gate)" in paper_txt
+    assert "Not Run (Stage A1 Early Kill-Gate Halted)" in paper_txt
+    assert "Halted (Early Kill-Gate)" in readme_txt
+
+    # 5) --strict MUST PASS cleanly with 0 PENDING markers!
+    strict_report = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=True,
+        n_resamples=200,
+    )
+    assert strict_report["passed"] is True, f"Halted Stage A2 --strict failed: {strict_report['errors']}"
+    assert strict_report["pending_markers_total"] == 0
+    assert strict_report["pending_cells"] == 0
+    assert strict_report["halted_cells"] > 0
+    assert strict_report["stage_a2_halted"] is True
+
+    # 6) Explicit CLI --finalize-halted-stage-a2 also works when Retry 1 manifest is absent (only Attempt 1 failed)
+    (dst_track1 / "a1_retry_sudoku_synaploop_seed42.json").unlink()
+    (results_dir / "summary.json").unlink()
+    rc = sync_mod.main(
+        [
+            "--results-dir", str(results_dir),
+            "--figures-dir", str(figures_dir),
+            "--paper", str(paper_dst),
+            "--readme", str(readme_dst),
+            "--n-resamples", "200",
+            "--finalize-halted-stage-a2",
+        ]
+    )
+    assert rc == 0
+    strict_forced = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=True,
+        n_resamples=200,
+    )
+    assert strict_forced["passed"] is True, f"Forced --finalize-halted-stage-a2 --strict failed: {strict_forced['errors']}"
+
+    # 7) If a Track 2 arm is removed (leaving PENDING), --strict MUST FAIL even with halted Stage A2
+    (results_dir / "runs" / "track2" / "ouro_loop_film_seed42.json").unlink()
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+        finalize_halted_stage_a2=True,
+    )
+    strict_missing_t2 = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=True,
+        n_resamples=200,
+    )
+    assert strict_missing_t2["passed"] is False
+    assert any("--strict forbids remaining PENDING" in err for err in strict_missing_t2["errors"])
+
+    # 8) Hiding a real Stage A1 cell behind 'Halted (Early Kill-Gate)' must fail verification
+    paper_forced_txt = paper_dst.read_text(encoding="utf-8")
+    assert "6.72% (n=1)" in paper_forced_txt
+    paper_dst.write_text(paper_forced_txt.replace("6.72% (n=1)", "Halted (Early Kill-Gate)", 1), encoding="utf-8")
+    bad_hide = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert bad_hide["passed"] is False
+    assert any("source manifest exists" in err for err in bad_hide["errors"])
+
+
+def test_hardened_gfm_math_links_and_privacy_linter(tmp_path: Path) -> None:
+    """Hardened linter catches subtle math/GFM/link/figure/privacy issues with zero false positives."""
+    verify_mod = _load_script("synaploop_verify_hardened", "verify_paper_numbers.py")
+    paper_dst, _, figures_dir = _copy_docs_to_tmp(tmp_path)
+
+    # Math: bare % after LaTeX newline \\, empty $$, blank line inside $$, stray $ inside $$
+    assert any("bare unescaped '%'" in e for e in verify_mod.check_latex_math("Inline $a \\\\% b$.\n", "m.md"))
+    assert any("empty display math" in e for e in verify_mod.check_latex_math("$$\n$$\n", "m.md"))
+    assert any("blank line inside display math" in e for e in verify_mod.check_latex_math("$$\nx = 1\n\ny = 2\n$$\n", "m.md"))
+    assert any("stray unescaped '$'" in e for e in verify_mod.check_latex_math("$$\nx = $1$\n$$\n", "m.md"))
+    assert verify_mod.check_latex_math("$$\nx = 5\\% \\\\\ny = 10\\%\n$$\n", "m.md") == []
+
+    # Tables: double-backtick unescaped |, \\| unescaped pipe in math, unescaped | in inline $$
+    assert any("unescaped '|'" in e for e in verify_mod.check_gfm_tables("| A | B |\n|---|---|\n| x | ``a | b`` |\n", "t.md"))
+    assert any("unescaped '|'" in e for e in verify_mod.check_gfm_tables("| A | B |\n|---|---|\n| x | $a \\\\| b$ |\n", "t.md"))
+    assert any("unescaped '|'" in e for e in verify_mod.check_gfm_tables("| A | B |\n|---|---|\n| x | $$a | b$$ |\n", "t.md"))
+
+    # Links & figures: broken badge link, broken HTML img, broken reference link, 0-byte figure PNG
+    empty_png = figures_dir / "empty_fig.png"
+    empty_png.write_bytes(b"")
+    link_md = (
+        "[![Badge](https://example.com/b.svg)](missing_badge_target.md)\n"
+        "<img src=\"figures/missing_html.png\" />\n"
+        "![Empty](figures/empty_fig.png)\n"
+        "[ref1]: missing_ref_target.md\n"
+    )
+    link_errs = verify_mod.check_links_and_figures(link_md, paper_dst, figures_dir, is_paper=False, strict=False)
+    assert len(link_errs) == 4, f"Expected 4 link/figure errors, got: {link_errs}"
+
+    # Privacy & proprietary telemetry (constructed via concatenation; zero hardcoded PII)
+    priv_samples = [
+        ("cu_ledger", "See results/" + "cu_budget" + "_ledger.jsonl for raw rows.\n"),
+        ("colab_dev", "Provisioned via " + "colab" + ".dev tunnel.\n"),
+        ("account_name", "Executed on " + "billing" + " account primary.\n"),
+        ("acct_id", "Worker " + "acct" + "_01 completed.\n"),
+        ("account_kv", "account" + "=" + "runner_alpha\n"),
+        ("local_users_bare", "Path prefix /" + "Users/ is forbidden.\n"),
+        ("gh_fine_pat", "Token " + "github_pat_" + "1234567890abcdef1234567890\n"),
+        ("jwt", "Header " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".sig\n"),
+    ]
+    for kind, content in priv_samples:
+        errs = verify_mod.check_privacy_and_hygiene(content, f"{kind}.md")
+        assert errs, f"Expected privacy/telemetry check to catch {kind}"

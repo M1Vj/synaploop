@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Local-side resumable Colab GPU lease orchestrator for SYNAPLOOP.
 
-Loads the external lease broker dynamically via --lease-broker or COLAB_LEASE_BROKER
-(defaulting to ~/.codex/task-context/colab-research-20261204/colab_lease.py).
-Contains ZERO hardcoded account names, emails, or credentials.
+Loads the external lease broker dynamically via --lease-broker or COLAB_LEASE_BROKER.
+Contains ZERO hardcoded personal paths, account names, emails, or credentials.
 
 Enforces:
 - Hard per-lease timeout cap <= 2700s (45 minutes)
@@ -21,6 +20,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
+import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional
@@ -66,7 +66,6 @@ def _install_resilient_stdio() -> None:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_BROKER_REL = ".codex/task-context/colab-research-20261204/colab_lease.py"
 MAX_LEASE_TIMEOUT_SEC = 2700.0
 DEFAULT_CU_HARD_CAP = 340.0
 
@@ -94,14 +93,30 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _resolve_broker_path(cli_broker: Optional[str]) -> Path:
-    raw = cli_broker or os.environ.get("COLAB_LEASE_BROKER")
-    if raw:
-        return Path(raw).expanduser().resolve()
-    return (Path.home() / DEFAULT_BROKER_REL).resolve()
+def _get_local_git_sha(repo_root: Path = REPO_ROOT) -> str:
+    """Return short local git HEAD SHA or 'unknown' if unavailable."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
 
 
-def _load_lease_broker(broker_path: Path):
+def _resolve_broker_path(cli_broker: Optional[str]) -> Optional[Path]:
+    raw = (cli_broker or os.environ.get("COLAB_LEASE_BROKER") or "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser().resolve()
+
+
+def _load_lease_broker(broker_path: Optional[Path]):
+    if broker_path is None:
+        raise FileNotFoundError("Set COLAB_LEASE_BROKER or pass --lease-broker.")
     if not broker_path.is_file():
         raise FileNotFoundError(
             f"Colab lease broker not found at {broker_path}. "
@@ -303,19 +318,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     broker_path = _resolve_broker_path(args.lease_broker)
     remote_args_list = shlex.split(args.remote_args) if args.remote_args else []
+    git_sha = _get_local_git_sha(REPO_ROOT)
 
     if args.dry_run:
         summary = {
             "dry_run": True,
             "stage": args.stage,
             "gpu": args.gpu,
+            "git_sha": git_sha,
             "remote_script": remote_script_rel,
             "remote_args": remote_args_list,
             "timeout_sec": args.timeout,
             "cu_spent_so_far": cu_spent,
             "cu_hard_cap": args.cu_hard_cap,
             "projected_max_lease_cu": projected_max_cu,
-            "broker_exists": broker_path.is_file(),
+            "broker_exists": bool(broker_path is not None and broker_path.is_file()),
         }
         print(json.dumps(summary, indent=2))
         return 0
@@ -394,7 +411,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         remote_root=remote_root,
                         remote_script_rel=remote_script_rel,
                         remote_args=remote_args_list,
-                        extra_env={"SYNAPLOOP_STAGE": args.stage},
+                        extra_env={
+                            "SYNAPLOOP_STAGE": args.stage,
+                            "SYNAPLOOP_GIT_SHA": git_sha,
+                        },
                     )
                     res = sess.stream_exec(
                         code,

@@ -620,3 +620,411 @@ def test_stage_a1_attempt1_and_retry1_coexist_with_stage_a4_taboo_by_bucket(
 
     for stem, issues in overlap_reports.items():
         assert issues == [], f"Layout overlaps detected in {stem} (Attempt 1 + Retry 1 + probes): {issues}"
+
+
+def test_track2_paired_bootstrap_mcnemar_and_kc5_adjudication(tmp_path: Path) -> None:
+    """Verify Track-2 correct_bits paired bootstrap 95% CIs, exact McNemar p-values,
+    explicit overthinking-cliff metrics (delta_k12_vs_k4, delta_k16_vs_k4), and kc5_track2 adjudication
+    for both PASS and FAIL scenarios."""
+    build_tf = _load_script("synaploop_btf_t2_stats", "build_tables_figures.py")
+
+    # Sanity-check exact McNemar p-value against closed-form binomial exact test
+    # Discordant pairs: n10=12, n01=2 -> n_disc=14, k=2 -> 2 * (C(14,0)+C(14,1)+C(14,2)) / 2^14 = 212/16384
+    a_mask = [1] * 20 + [1] * 12 + [0] * 2 + [0] * 6
+    b_mask = [1] * 20 + [0] * 12 + [1] * 2 + [0] * 6
+    mc = build_tf.exact_mcnemar_test(a_mask, b_mask)
+    assert mc is not None
+    assert mc["n_paired"] == 40
+    assert mc["n11_both_correct"] == 20
+    assert mc["n10_a_only"] == 12
+    assert mc["n01_b_only"] == 2
+    assert mc["n00_both_wrong"] == 6
+    assert mc["n_discordant"] == 14
+    assert mc["p_value"] == pytest.approx(212.0 / 16384.0, abs=1e-7)
+
+    # Identical masks -> p_value == 1.0
+    mc_eq = build_tf.exact_mcnemar_test([1, 0, 1, 0], [1, 0, 1, 0])
+    assert mc_eq is not None and mc_eq["p_value"] == 1.0 and mc_eq["n_discordant"] == 0
+
+    # --- Scenario 1: Full Track 2 PASS ---
+    res_pass = tmp_path / "pass_results"
+    fig_pass = tmp_path / "pass_figures"
+    _populate_full_synthetic_manifests(res_pass)
+
+    rc = build_tf.main(
+        ["--results-dir", str(res_pass), "--figures-dir", str(fig_pass), "--n-resamples", "300"]
+    )
+    assert rc == 0
+    summary = _assert_valid_json_artifacts(res_pass, fig_pass)
+    assert "kc5_track2" in summary
+    kc5_t2 = summary["kc5_track2"]
+    assert kc5_t2["verdict"] == "PASS"
+    assert kc5_t2["arms_missing"] == []
+    assert set(kc5_t2["arms_present"]) == {
+        "vanilla",
+        "rld",
+        "loop_film",
+        "synaploop_token_local",
+        "synaploop_causal",
+    }
+
+    # Check paired comparisons for synaploop_causal vs all 4 comparison arms across K in {4, 8, 12, 16}
+    pc = kc5_t2["paired_comparisons"]
+    for baseline in ("vanilla", "rld", "loop_film", "synaploop_token_local"):
+        key = f"vs_{baseline}"
+        assert key in pc
+        for k_str in ("4", "8", "12", "16"):
+            comp = pc[key][k_str]["combined"]
+            assert comp is not None
+            assert comp["paired"] is True
+            assert comp["level"] == "per_example_paired"
+            assert comp["mcnemar"] is not None
+            assert 0.0 <= comp["mcnemar_p_value"] <= 1.0
+            assert comp["ci_low"] <= comp["mean"] <= comp["ci_high"]
+
+    # At K=16, synaploop_causal (60/80=0.75) vs vanilla (28/80=0.35): +40pp, McNemar p << 0.001
+    c16_van = pc["vs_vanilla"]["16"]["combined"]
+    assert c16_van["mean"] == pytest.approx(0.40, abs=1e-6)
+    assert c16_van["mcnemar_p_value"] < 1e-4
+
+    # Explicit overthinking-cliff metrics for every arm
+    cliff = kc5_t2["overthinking_cliff"]
+    # vanilla: K=4 (42/80=0.525), K=12 (39/80=0.4875), K=16 (28/80=0.35)
+    assert cliff["vanilla"]["combined"]["delta_k12_vs_k4"]["mean"] == pytest.approx(-0.0375, abs=1e-6)
+    assert cliff["vanilla"]["combined"]["delta_k16_vs_k4"]["mean"] == pytest.approx(-0.175, abs=1e-6)
+    assert cliff["vanilla"]["combined"]["overthinking_drop_k8_to_k16"] == pytest.approx(0.275, abs=1e-6)
+    # synaploop_causal: K=4 (48/80=0.60), K=8 (58/80=0.725), K=12 (60/80=0.75), K=16 (60/80=0.75)
+    assert cliff["synaploop_causal"]["combined"]["delta_k12_vs_k4"]["mean"] == pytest.approx(0.15, abs=1e-6)
+    assert cliff["synaploop_causal"]["combined"]["delta_k16_vs_k4"]["mean"] == pytest.approx(0.15, abs=1e-6)
+    assert cliff["synaploop_causal"]["combined"]["overthinking_drop_k8_to_k16"] == pytest.approx(-0.025, abs=1e-6)
+
+    adj = kc5_t2["adjudication"]
+    assert adj["k12_pass"] is True
+    assert adj["k16_pass"] is True
+    assert adj["cliff_drop_ok"] is True
+    assert adj["delta_k12_vs_k4"] == pytest.approx(0.15, abs=1e-6)
+    assert adj["delta_k16_vs_k4"] == pytest.approx(0.15, abs=1e-6)
+
+    # Wilson CIs are attached inside track2 entries
+    assert "wilson_ci_low" in summary["track2"]["synaploop_causal"]["16"]["gsm8k"]
+    assert "wilson_ci_high" in summary["track2"]["synaploop_causal"]["16"]["gsm8k"]
+
+    # Markdown tables remain GFM-valid and include overthinking-cliff & paired McNemar sections
+    md_text = (res_pass / "tables.md").read_text(encoding="utf-8")
+    _assert_valid_gfm_tables(md_text)
+    assert "Track 2 Overthinking-Cliff Deltas" in md_text
+    assert "Exact McNemar p" in md_text
+
+    # --- Scenario 2: KC-5 FAIL (overthinking cliff exceeds 3.0% drop from K=8->16) ---
+    res_fail = tmp_path / "fail_results"
+    fig_fail = tmp_path / "fail_figures"
+    t2_fail_curves = {
+        "vanilla": {4: (26, 16), 8: (28, 18), 12: (22, 14), 16: (18, 10)},
+        "rld": {4: (27, 17), 8: (29, 19), 12: (25, 16), 16: (22, 14)},
+        "synaploop_causal": {4: (28, 18), 8: (35, 25), 12: (33, 23), 16: (28, 18)},  # K=8->16 drops 17.5pp > 3%
+    }
+    for arm, k_prof in t2_fail_curves.items():
+        by_k = {}
+        for K, (g_ok, m_ok) in k_prof.items():
+            by_k[str(K)] = {
+                "K": K,
+                "combined_acc": (g_ok + m_ok) / 80.0,
+                "gsm8k": {"accuracy": g_ok / 40.0, "correct_bits": _bits(g_ok, 40), "num_examples": 40},
+                "math500": {"accuracy": m_ok / 40.0, "correct_bits": _bits(m_ok, 40), "num_examples": 40},
+            }
+        write_run_manifest(
+            res_fail / "runs" / "track2" / f"ouro_{arm}_seed42.json",
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": arm,
+                "task": "ouro_math",
+                "seed": 42,
+                "param_count": 4_198_596 if arm != "vanilla" else 0,
+                "flops_per_loop": 1_000_000,
+                "hardware": {"device": "cuda"},
+                "wall_seconds": 60.0,
+                "estimated_cu": 0.12,
+                "metrics": {"by_k": by_k},
+                "counterfactuals": {},
+            },
+        )
+    rc_fail = build_tf.main(
+        ["--results-dir", str(res_fail), "--figures-dir", str(fig_fail), "--n-resamples", "200"]
+    )
+    assert rc_fail == 0
+    sum_fail = json.loads((res_fail / "summary.json").read_text(encoding="utf-8"))
+    assert sum_fail["kc5_track2"]["verdict"] == "FAIL"
+    assert sum_fail["kc5_track2"]["adjudication"]["cliff_drop_ok"] is False
+    assert sum_fail["kc5_track2"]["adjudication"]["overthinking_drop_k8_to_k16"] == pytest.approx(0.175, abs=1e-6)
+
+
+def test_fig3_track2_partial_and_full_zero_bbox_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify fig3 renders cleanly with Okabe-Ito styles, 95% error bars, zero bbox overlaps,
+    and honest still-running arm notes for partial Track-2 subsets."""
+    plot_style = _load_script("synaploop_ps_fig3", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_fig3", "build_tables_figures.py")
+
+    results_dir = tmp_path / "partial_t2_results"
+    figures_dir = tmp_path / "partial_t2_figures"
+
+    # Partial Track 2: only vanilla (full K=4..16) and rld (single K=4 so far); 3 arms still running
+    partial_profiles = {
+        "vanilla": {4: (32, 13), 8: (34, 15), 12: (28, 12), 16: (22, 9)},
+        "rld": {4: (31, 14)},
+    }
+    for arm, k_prof in partial_profiles.items():
+        by_k = {}
+        for K, (g_ok, m_ok) in k_prof.items():
+            by_k[str(K)] = {
+                "K": K,
+                "combined_acc": (g_ok + m_ok) / 80.0,
+                "gsm8k": {"accuracy": g_ok / 40.0, "correct_bits": _bits(g_ok, 40), "num_examples": 40},
+                "math500": {"accuracy": m_ok / 40.0, "correct_bits": _bits(m_ok, 40), "num_examples": 40},
+            }
+        write_run_manifest(
+            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": arm,
+                "task": "ouro_math",
+                "seed": 42,
+                "param_count": 4_198_596 if arm != "vanilla" else 0,
+                "flops_per_loop": 1_000_000,
+                "hardware": {"device": "cuda"},
+                "wall_seconds": 60.0,
+                "estimated_cu": 0.12,
+                "metrics": {"by_k": by_k},
+                "counterfactuals": {},
+            },
+        )
+
+    overlap_issues: Dict[str, List[str]] = {}
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        stem = Path(base_path).stem
+        issues = list(plot_style.check_figure_layout_no_overlap(fig))
+        if stem == "fig3_track2_ouro_causal":
+            for ax in fig.axes:
+                issues.extend(plot_style.check_axes_text_no_overlap(ax))
+        overlap_issues[stem] = issues
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+    rc = build_tf.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    )
+    assert rc == 0
+    _assert_valid_figures(figures_dir)
+    assert overlap_issues["fig3_track2_ouro_causal"] == []
+
+    summary = json.loads((results_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["kc5_track2"]["verdict"] == "PENDING"
+    assert summary["kc5_track2"]["arms_present"] == ["vanilla", "rld"]
+    assert set(summary["kc5_track2"]["arms_missing"]) == {"loop_film", "synaploop_token_local", "synaploop_causal"}
+
+    fig3_svg = (figures_dir / "fig3_track2_ouro_causal.svg").read_text(encoding="utf-8")
+    assert "Ouro-1.4B (Vanilla)" in fig3_svg
+    assert "RLD (4.2M)" in fig3_svg
+    assert "Still running (not yet plotted):" in fig3_svg
+    assert "SYNAPLOOP Causal (4.2M)" in fig3_svg
+
+
+def test_fig4_panel_d_sample_size_transparency_and_zero_text_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify fig4 Panel (d) explicitly shows (N = 1,024 Probe Subset) for stage_a4_probes.json,
+    (N = 5,000 Full Test) for Track-1 manifest counterfactuals, and zero text/legend overlaps
+    when comparing Attempt 1 and Retry 1 grouped bars."""
+    plot_style = _load_script("synaploop_ps_fig4_n", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_fig4_n", "build_tables_figures.py")
+
+    def _make_probe(stage: str, origin: str, num_examples: int, clean: float, shuf: float, frz: float) -> Dict[str, Any]:
+        K = 16
+        grid = np.arange(K, dtype=np.float64)
+        cos_mat = np.clip(0.5 + 0.5 * np.eye(K), 0.0, 1.0)
+        rec: Dict[str, Any] = {
+            "_origin": origin,
+            "stage": stage,
+            "task": "sudoku",
+            "arm": "synaploop",
+            "seed": 42,
+            "K": 64,
+            "num_examples": num_examples,
+            "clean_exact_acc": clean,
+            "batch_shuffle_exact_acc": shuf,
+            "freeze_wf_exact_acc": frz,
+            "batch_shuffle_drop": round(clean - shuf, 6),
+            "freeze_wf_drop": round(clean - frz, 6),
+            "mean_offdiag_cosine_after_k2": 0.55,
+            "wf_cosine_matrix": cos_mat.tolist(),
+            "wf_frob_by_step": (0.6 + 0.05 * grid).tolist(),
+            "wf_frob_max": 1.35,
+            "effective_rank_by_step": (3.0 + 0.2 * grid).tolist(),
+            "taboo_trigger_rate_by_step": (0.1 + 0.01 * grid).tolist(),
+            "has_nan_or_inf": False,
+            "has_wf_state": True,
+        }
+        if origin == "track1_manifest":
+            rec["_manifest_num_examples"] = num_examples
+        return rec
+
+    captured_issues: List[str] = []
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        captured_issues.clear()
+        captured_issues.extend(plot_style.check_figure_layout_no_overlap(fig))
+        # Panel (d) is the bottom-right primary axis (index 3 in 2x2 subplots)
+        ax_cf = fig.axes[3]
+        captured_issues.extend(plot_style.check_axes_text_no_overlap(ax_cf))
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+
+    # Case 1: Single probe from stage_a4_probes.json (N = 1,024 Probe Subset)
+    p_a4_only = [_make_probe("a1", "stage_a4_probe", 1024, 0.088867, 0.088867, 0.088867)]
+    _, svg1 = build_tf._plot_fig4_mechanistic(p_a4_only, tmp_path / "fig4_case1")
+    assert captured_issues == [], f"Case 1 overlaps: {captured_issues}"
+    svg1_txt = svg1.read_text(encoding="utf-8")
+    assert "(N = 1,024 Probe Subset)" in svg1_txt
+
+    # Case 2: Single probe from Track-1 manifest (N = 5,000 Full Test)
+    p_manifest_only = [_make_probe("a1", "track1_manifest", 5000, 0.0948, 0.0948, 0.0948)]
+    _, svg2 = build_tf._plot_fig4_mechanistic(p_manifest_only, tmp_path / "fig4_case2")
+    assert captured_issues == [], f"Case 2 overlaps: {captured_issues}"
+    svg2_txt = svg2.read_text(encoding="utf-8")
+    assert "(N = 5,000 Full Test)" in svg2_txt
+
+    # Case 3: Attempt 1 + Retry 1 BOTH from stage_a4_probes.json (N = 1,024 Probe Subset), null-effect bars
+    p_both_a4 = [
+        _make_probe("a1", "stage_a4_probe", 1024, 0.088867, 0.088867, 0.088867),
+        _make_probe("a1_retry", "stage_a4_probe", 1024, 0.091797, 0.090820, 0.091797),
+    ]
+    _, svg3 = build_tf._plot_fig4_mechanistic(p_both_a4, tmp_path / "fig4_case3")
+    assert captured_issues == [], f"Case 3 overlaps: {captured_issues}"
+    svg3_txt = svg3.read_text(encoding="utf-8")
+    assert "(N = 1,024 Probe Subset)" in svg3_txt
+    assert "SYNAPLOOP (Attempt 1)" in svg3_txt
+    assert "SYNAPLOOP (Retry 1)" in svg3_txt
+
+    # Case 4: Mixed sources — Attempt 1 from stage_a4_probes.json (1,024) + Retry 1 from Track-1 manifest (5,000)
+    p_mixed = [
+        _make_probe("a1", "stage_a4_probe", 1024, 0.088867, 0.088867, 0.088867),
+        _make_probe("a1_retry", "track1_manifest", 5000, 0.1640, 0.0840, 0.1180),
+    ]
+    _, svg4 = build_tf._plot_fig4_mechanistic(p_mixed, tmp_path / "fig4_case4")
+    assert captured_issues == [], f"Case 4 overlaps: {captured_issues}"
+    svg4_txt = svg4.read_text(encoding="utf-8")
+    assert "N = 1,024 Probe Subset" in svg4_txt
+    assert "N = 5,000 Full Test" in svg4_txt
+
+
+def test_fig1_panels_b_c_halted_by_early_kill_gate_when_both_attempts_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify fig1 panels (b)/(c) display 'Halted by Pre-Registered Early Kill-Gate (Stage A1)'
+    instead of 'Pending Stage A2 Runs' once BOTH Attempt 1 and Retry 1 fail Stage A1."""
+    plot_style = _load_script("synaploop_ps_fig1_halt", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_fig1_halt", "build_tables_figures.py")
+
+    src_track1 = REPO_ROOT / "results" / "runs" / "track1"
+    real_files = sorted(src_track1.glob("*.json"))
+    assert len(real_files) >= 3, "Expected real Stage A1 Attempt 1 manifests"
+
+    results_dir = tmp_path / "results"
+    figures_dir = tmp_path / "figures"
+    dst_track1 = results_dir / "runs" / "track1"
+    dst_track1.mkdir(parents=True, exist_ok=True)
+    for f in real_files:
+        shutil.copy2(f, dst_track1 / f.name)
+
+    # Add a failing Retry 1 manifest (accuracy below +2.5% margin & shuffle drop 0.0 < 5.0%)
+    def _fail_retry_k(K: int, n_ok: int) -> Dict[str, Any]:
+        return {
+            "K": K,
+            "num_examples": 5000,
+            "exact_acc": round(n_ok / 5000.0, 6),
+            "token_acc": 0.53,
+            "loss": 0.42,
+            "wf_frob_max": 0.72,
+            "has_nan_or_inf": False,
+            "correct_bits": "1" * n_ok + "0" * (5000 - n_ok),
+            "stratified": {
+                "backtrack_0": {"count": 1245, "exact_acc": 0.25, "correct_bits": "1" * 311 + "0" * 934},
+                "backtrack_1_4": {"count": 884, "exact_acc": 0.11, "correct_bits": "1" * 97 + "0" * 787},
+                "backtrack_ge5": {"count": 2871, "exact_acc": 0.01, "correct_bits": "1" * 29 + "0" * 2842},
+            },
+        }
+
+    write_run_manifest(
+        dst_track1 / "a1_retry_sudoku_synaploop_seed42.json",
+        {
+            "stage": "a1_retry",
+            "track": "track1",
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "timestamp_utc": "2026-12-06T00:00:00+00:00",
+            "param_count": 25_333_172,
+            "flops_per_loop": 4_204_869_632,
+            "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            "wall_seconds": 1400.0,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "4": _fail_retry_k(4, 170),
+                    "8": _fail_retry_k(8, 270),
+                    "16": _fail_retry_k(16, 360),
+                    "32": _fail_retry_k(32, 420),
+                    "64": _fail_retry_k(64, 460),   # 9.20% -> +0.60pp vs FlatLoop (< 2.5pp)
+                    "128": _fail_retry_k(128, 465),  # 9.30%
+                }
+            },
+            "counterfactuals": {
+                "K": 64,
+                "num_examples": 5000,
+                "clean_exact_acc": 0.092,
+                "batch_shuffle_exact_acc": 0.092,
+                "freeze_wf_exact_acc": 0.092,
+                "batch_shuffle_drop": 0.0,  # < 5.0% FAIL
+                "freeze_wf_drop": 0.0,
+                "mean_offdiag_cosine_after_k2": 0.84,
+                "wf_frob_max": 0.72,
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            },
+        },
+    )
+
+    overlap_reports: Dict[str, List[str]] = {}
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        stem = Path(base_path).stem
+        overlap_reports[stem] = plot_style.check_figure_layout_no_overlap(fig)
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+    rc = build_tf.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    )
+    assert rc == 0
+
+    summary = json.loads((results_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["kill_criteria"]["early_gate_a1"]["verdict"] == "FAIL"
+    assert summary["kill_criteria"]["early_gate_a1_retry"]["verdict"] == "FAIL"
+
+    fig1_svg = (figures_dir / "fig1_track1_depth_extrapolation.svg").read_text(encoding="utf-8")
+    assert fig1_svg.count("Halted by Pre-Registered Early Kill-Gate (Stage A1)") == 2
+    assert "Pending Stage A2 Runs" not in fig1_svg
+
+    fig2_svg = (figures_dir / "fig2_ablation_and_backtracking.svg").read_text(encoding="utf-8")
+    assert "halted by Stage A1 Early Kill-Gate" in fig2_svg
+
+    for stem, issues in overlap_reports.items():
+        assert issues == [], f"Layout overlaps detected in {stem} (both attempts failed): {issues}"

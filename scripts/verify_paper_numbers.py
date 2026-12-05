@@ -40,6 +40,13 @@ from synaploop.manifest import (  # noqa: E402
 )
 
 RETRY_ARM_KEY = "synaploop_a1_retry"
+HALTED_STAGE_A2_VERDICT = "Halted (Early Kill-Gate)"
+HALTED_STAGE_A2_OBS = "Not Run (Stage A1 Early Kill-Gate Halted)"
+STAGE_A2_KC_KEYS: Tuple[str, ...] = (
+    "kc1_autonomous_clock",
+    "kc2_non_commutative",
+    "kc3_anti_hebbian_taboo",
+)
 
 
 EXPECTED_FIGURES: Tuple[str, ...] = (
@@ -52,30 +59,62 @@ EXPECTED_FIGURES: Tuple[str, ...] = (
 START_RE = re.compile(r"<!--\s*AUTO:RESULTS:START:([A-Z0-9_]+)\s*-->")
 END_RE = re.compile(r"<!--\s*AUTO:RESULTS:END:([A-Z0-9_]+)\s*-->")
 
-# Privacy, secrets, local path, and proprietary lease patterns
+# Regex helpers with exact even-backslash escape handling (0, 2, 4... preceding backslashes)
+UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\|")
+UNESCAPED_PCT_RE = re.compile(r"(?<!\\)(?:\\\\)*%")
+UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)(?:\\\\)*\$")
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)([^`\n]+?)(?<!`)\1(?!`)")
+
+# Privacy, secrets, local path, account-name, and proprietary telemetry patterns
 PRIVACY_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "email address",
         re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     ),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{10,}\b")),
+    ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")),
     ("OpenAI/API secret key", re.compile(r"\bsk-[A-Za-z0-9]{16,}\b")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{8,}\b")),
     ("HuggingFace token", re.compile(r"\bhf_[A-Za-z0-9]{10,}\b")),
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("OAuth bearer token", re.compile(r"\bya29\.[0-9A-Za-z\-_]{10,}\b")),
+    ("JWT token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?\b")),
+    ("Bearer credential", re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{16,}\b")),
     ("private key header", re.compile(r"BEGIN [A-Z ]*PRIVATE KEY")),
-    ("local macOS /Users/ path", re.compile(r"/Users/[A-Za-z0-9._-]+")),
-    ("local Linux /home/ path", re.compile(r"/home/[A-Za-z0-9._-]+/")),
-    ("local Windows Users path", re.compile(r"C:\\Users\\[A-Za-z0-9._-]+")),
-    ("proprietary Colab reference", re.compile(r"\bcolab\b|colab\.dev|colab_orchestrator", re.IGNORECASE)),
-    ("proprietary GPU lease reference", re.compile(r"\bGPU leases?\b|\blease slots?\b", re.IGNORECASE)),
+    ("local macOS /Users/ path", re.compile(r"/Users/(?:[A-Za-z0-9._-]+)?")),
+    ("local Linux /home/ path", re.compile(r"/home/[A-Za-z0-9._-]+(?:/|\b)")),
+    ("local Windows Users path", re.compile(r"(?:[A-Za-z]:\\Users\\|/mnt/c/Users/)[A-Za-z0-9._-]+")),
+    ("local home Projects path", re.compile(r"~/Projects/[A-Za-z0-9._-]+")),
+    ("local macOS temp path", re.compile(r"(?:/private/var/folders/|/var/folders/)[A-Za-z0-9._/-]+")),
     (
-        "proprietary Compute Unit (CU) reference",
-        re.compile(r"\bcompute units?\b|\bcu_budget\b|\bcu_delta\b|\bcu_per_hour\b|\bestimated_cu\b", re.IGNORECASE),
+        "proprietary Colab reference",
+        re.compile(
+            r"\bcolab\b|colab\.dev|colab\.research\.google\.com|colab_orchestrator|/content/drive\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "proprietary GPU lease reference",
+        re.compile(r"\bGPU leases?\b|\blease slots?\b|\blease_id\b|\blease_token\b|\bgpu_lease(?:_ledger)?\b", re.IGNORECASE),
+    ),
+    (
+        "proprietary Compute Unit (CU) / ledger reference",
+        re.compile(
+            r"\bcompute units?\b|\bcu_budget(?:_ledger(?:\.jsonl)?)?\b|\bcu_delta\b|\bcu_per_hour\b|\bestimated_cu\b",
+            re.IGNORECASE,
+        ),
     ),
     ("proprietary CU unit abbreviation", re.compile(r"\bCU\b")),
+    (
+        "account name / internal account identifier",
+        re.compile(
+            r"\b(?:colab|google|gmail|gcp|billing|lease|worker|host)[_\s-]accounts?(?:_id|_name)?\b"
+            r"|\baccount[_\s](?:names?|id|email|handle|alias)\b"
+            r"|\baccount\s*[:=]\s*['\"]?[A-Za-z0-9._@-]{3,}"
+            r"|\b(?:acct|account)[_-]\d+\b",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 
@@ -120,9 +159,16 @@ def _split_gfm_row(line: str) -> List[str]:
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|") and not s.endswith(r"\|"):
+    if s.endswith("|") and not re.search(r"(?<!\\)(?:\\\\)*\\\|$", s):
         s = s[:-1]
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", s)]
+    parts: List[str] = []
+    last = 0
+    for m in UNESCAPED_PIPE_RE.finditer(s):
+        pipe_idx = m.end() - 1
+        parts.append(s[last:pipe_idx].strip())
+        last = m.end()
+    parts.append(s[last:].strip())
+    return parts
 
 
 def _is_separator_row(cells: List[str]) -> bool:
@@ -156,8 +202,8 @@ def _iter_non_fenced_lines(text: str) -> List[Tuple[int, str]]:
 
 
 def _strip_inline_code(line: str) -> str:
-    """Remove inline backtick code spans while preserving character positions roughly."""
-    return re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), line)
+    """Remove inline backtick code spans (single or multi-backtick) while preserving positions."""
+    return INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
 
 
 def extract_auto_blocks(text: str, filename: str) -> Tuple[Dict[str, Tuple[int, str]], List[str]]:
@@ -245,15 +291,20 @@ def check_gfm_tables(text: str, filename: str) -> List[str]:
             )
 
         for rno, rline in table_lines:
-            # Check raw unescaped | inside inline code or inline math BEFORE splitting
-            for m in re.finditer(r"`([^`\n]+)`", rline):
-                if re.search(r"(?<!\\)\|", m.group(1)):
+            # Check raw unescaped | inside inline code or inline/display math BEFORE splitting
+            for m in INLINE_CODE_RE.finditer(rline):
+                if UNESCAPED_PIPE_RE.search(m.group(2)):
                     errors.append(
                         f"{filename}:{rno}: unescaped '|' inside inline code in table cell: {m.group(0)}"
                     )
             rline_no_code = _strip_inline_code(rline)
+            for m in re.finditer(r"\$\$([^$\n]+?)\$\$", rline_no_code):
+                if UNESCAPED_PIPE_RE.search(m.group(1)):
+                    errors.append(
+                        f"{filename}:{rno}: unescaped '|' inside display math in table cell: {m.group(0)}"
+                    )
             for m in re.finditer(r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)", rline_no_code):
-                if re.search(r"(?<!\\)\|", m.group(1)):
+                if UNESCAPED_PIPE_RE.search(m.group(1)):
                     errors.append(
                         f"{filename}:{rno}: unescaped '|' inside math in table cell: {m.group(0)}"
                     )
@@ -272,6 +323,7 @@ def check_latex_math(text: str, filename: str) -> List[str]:
     non_fenced = _iter_non_fenced_lines(text)
     in_display = False
     display_start_line = 0
+    display_content_lines = 0
 
     for lineno, line in non_fenced:
         no_code = _strip_inline_code(line)
@@ -285,14 +337,19 @@ def check_latex_math(text: str, filename: str) -> List[str]:
             # Standalone $$ delimiter line (allowing <=3 spaces indent for list continuations)
             leading_spaces = len(line) - len(line.lstrip(" "))
             if stripped == "$$":
-                if not in_display and leading_spaces >= 4:
+                if leading_spaces >= 4:
                     errors.append(
                         f"{filename}:{lineno}: display math '$$' indented by {leading_spaces} spaces (>=4 triggers CommonMark code block)"
                     )
                 if not in_display:
                     in_display = True
                     display_start_line = lineno
+                    display_content_lines = 0
                 else:
+                    if display_content_lines == 0:
+                        errors.append(
+                            f"{filename}:{display_start_line}: empty display math '$$' block"
+                        )
                     in_display = False
                 continue
             else:
@@ -300,18 +357,30 @@ def check_latex_math(text: str, filename: str) -> List[str]:
                     f"{filename}:{lineno}: '$$' display math delimiter must be on a standalone line"
                 )
                 # Still check bare % inside inline $$...$$ if present
+                found_pair = False
                 for m in re.finditer(r"\$\$(.+?)\$\$", no_code):
-                    if re.search(r"(?<!\\)%", m.group(1)):
+                    found_pair = True
+                    if UNESCAPED_PCT_RE.search(m.group(1)):
                         errors.append(f"{filename}:{lineno}: bare unescaped '%' inside display math")
+                if not found_pair and UNESCAPED_PCT_RE.search(no_code):
+                    errors.append(f"{filename}:{lineno}: bare unescaped '%' inside malformed display math")
                 continue
 
         if in_display:
-            if re.search(r"(?<!\\)%", line):
+            if not stripped:
+                errors.append(
+                    f"{filename}:{lineno}: blank line inside display math '$$' block (breaks GFM math rendering)"
+                )
+                continue
+            display_content_lines += 1
+            if UNESCAPED_PCT_RE.search(line):
                 errors.append(f"{filename}:{lineno}: bare unescaped '%' inside display math block")
+            if UNESCAPED_DOLLAR_RE.search(line):
+                errors.append(f"{filename}:{lineno}: stray unescaped '$' inside display math '$$' block")
             continue
 
         # Outside display math: check balanced unescaped `$` on line and bare `%` inside `$...$`
-        dollar_positions = [m.start() for m in re.finditer(r"(?<!\\)\$", no_code)]
+        dollar_positions = [m.end() - 1 for m in UNESCAPED_DOLLAR_RE.finditer(no_code)]
         if len(dollar_positions) % 2 != 0:
             errors.append(f"{filename}:{lineno}: mismatched/odd number of unescaped '$' ({len(dollar_positions)})")
             continue
@@ -321,7 +390,7 @@ def check_latex_math(text: str, filename: str) -> List[str]:
             if not span.strip():
                 errors.append(f"{filename}:{lineno}: empty math span '$$'")
                 continue
-            if re.search(r"(?<!\\)%", span):
+            if UNESCAPED_PCT_RE.search(span):
                 errors.append(
                     f"{filename}:{lineno}: bare unescaped '%' inside inline math: ${span}$"
                 )
@@ -346,11 +415,36 @@ def check_links_and_figures(
     is_paper: bool,
     strict: bool,
 ) -> List[str]:
-    """Audit (e) relative Markdown links & referenced figures."""
+    """Audit (e) relative Markdown links, nested badge links, HTML media tags & referenced figures."""
     errors: List[str] = []
     base_dir = file_path.parent
     referenced_targets: List[str] = []
     in_display = False
+
+    def _check_target(raw_target: str, lineno: int, *, is_img: bool) -> None:
+        raw = raw_target.strip()
+        if raw.startswith("<") and ">" in raw:
+            target = raw[1 : raw.index(">")].strip()
+        else:
+            target = raw.split()[0].strip() if raw else ""
+        if not target:
+            return
+        if target.startswith(("http://", "https://", "mailto:", "#", "data:")):
+            return
+        referenced_targets.append(target)
+        path_part = target.split("#", 1)[0].split("?", 1)[0]
+        if not path_part:
+            return
+        resolved = (base_dir / path_part).resolve()
+        kind = "figure" if is_img else "link"
+        if not resolved.exists():
+            errors.append(
+                f"{file_path.name}:{lineno}: broken relative {kind} '{target}' (resolved target does not exist)"
+            )
+        elif is_img and (not resolved.is_file() or resolved.stat().st_size == 0):
+            errors.append(
+                f"{file_path.name}:{lineno}: empty or non-file relative figure '{target}'"
+            )
 
     for lineno, line in _iter_non_fenced_lines(text):
         no_code = _strip_inline_code(line)
@@ -360,33 +454,32 @@ def check_links_and_figures(
         if in_display:
             continue
         cleaned = _strip_inline_code_and_math(line)
-        # Match both ![alt](target) and [text](target)
+
+        # Nested badge links: [![alt](badge_img)](link_target)
+        for m in re.finditer(r"\[!\[[^\]]*\]\([^)\n]+\)\]\(([^)\n]+)\)", cleaned):
+            _check_target(m.group(1), lineno, is_img=False)
+
+        # Standard ![alt](target) and [text](target)
         for m in re.finditer(r"(!?)\[([^\]]*)\]\(([^)\n]+)\)", cleaned):
-            raw_target = m.group(3).strip()
-            # Handle optional title in quotes: (path "title")
-            if raw_target.startswith("<") and ">" in raw_target:
-                target = raw_target[1 : raw_target.index(">")].strip()
-            else:
-                target = raw_target.split()[0].strip()
-            if not target:
-                continue
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            referenced_targets.append(target)
-            path_part = target.split("#", 1)[0].split("?", 1)[0]
-            if not path_part:
-                continue
-            resolved = (base_dir / path_part).resolve()
-            if not resolved.exists():
-                kind = "figure" if m.group(1) == "!" else "link"
-                errors.append(
-                    f"{file_path.name}:{lineno}: broken relative {kind} '{target}' (resolved target does not exist)"
-                )
+            _check_target(m.group(3), lineno, is_img=(m.group(1) == "!"))
+
+        # HTML <img src="..."> and <a href="...">
+        for m in re.finditer(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", cleaned, flags=re.IGNORECASE):
+            _check_target(m.group(1), lineno, is_img=True)
+        for m in re.finditer(r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"']", cleaned, flags=re.IGNORECASE):
+            _check_target(m.group(1), lineno, is_img=False)
+
+        # Markdown reference link definitions: [label]: path/to/target
+        ref_m = re.match(r"^\s*\[([^\]]+)\]:\s*(\S+)", cleaned)
+        if ref_m:
+            tgt = ref_m.group(2).strip()
+            is_img_ref = tgt.lower().endswith((".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif"))
+            _check_target(tgt, lineno, is_img=is_img_ref)
 
     if strict and is_paper:
         for fig_name in EXPECTED_FIGURES:
             fig_path = figures_dir / fig_name
-            if not fig_path.is_file():
+            if not fig_path.is_file() or fig_path.stat().st_size == 0:
                 errors.append(f"{file_path.name}: --strict requires compiled figure '{fig_name}'")
             elif not any(t.endswith(fig_name) for t in referenced_targets):
                 errors.append(f"{file_path.name}: --strict requires figure '{fig_name}' to be embedded")
@@ -430,6 +523,39 @@ def _parse_tables_in_block(block_text: str) -> List[Tuple[List[str], List[List[s
 def _is_pending_cell(cell: str) -> bool:
     u = cell.upper()
     return "PENDING" in u
+
+
+def _is_halted_cell(cell: str) -> bool:
+    s = cell.replace("*", "").strip().lower()
+    return "halted" in s and "early kill-gate" in s
+
+
+def _get_kc5(kc: Dict[str, Any]) -> Dict[str, Any]:
+    for key in ("kc5_ouro_causal_transfer", "kc5_track2"):
+        val = kc.get(key)
+        if isinstance(val, dict):
+            return val
+    return {"verdict": "PENDING", "overthinking_drop_k8_to_k16": None, "by_k": {}}
+
+
+def _is_stage_a2_halted(kill_criteria: Dict[str, Any]) -> bool:
+    eg1 = kill_criteria.get("early_gate_a1")
+    eg2 = kill_criteria.get("early_gate_a1_retry")
+    return (
+        isinstance(eg1, dict)
+        and isinstance(eg2, dict)
+        and str(eg1.get("verdict", "")).upper() == "FAIL"
+        and str(eg2.get("verdict", "")).upper() == "FAIL"
+    )
+
+
+def _is_stage_a2_halt_eligible(kill_criteria: Dict[str, Any]) -> bool:
+    """True when Stage A1 Attempt 1 failed and Retry 1 did not pass."""
+    eg1 = kill_criteria.get("early_gate_a1")
+    eg2 = kill_criteria.get("early_gate_a1_retry")
+    eg1_fail = isinstance(eg1, dict) and str(eg1.get("verdict", "")).upper() == "FAIL"
+    eg2_pass = isinstance(eg2, dict) and str(eg2.get("verdict", "")).upper() == "PASS"
+    return eg1_fail and not eg2_pass
 
 
 def _extract_first_pct(cell: str) -> Optional[float]:
@@ -610,6 +736,22 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
                     except ValueError:
                         pass
 
+    # Re-pass Track 2 sorted strictly by timestamp_utc so latest run per (arm, seed, K) wins
+    t2_raw.clear()
+    for m in sorted(
+        (x for x in manifests if x.get("track") == "track2"),
+        key=lambda d: str(d.get("timestamp_utc", "")),
+    ):
+        arm = str(m.get("arm", ""))
+        seed = int(m.get("seed", 0))
+        by_k = (m.get("metrics") or {}).get("by_k") or {}
+        for k_str, ent in by_k.items():
+            if isinstance(ent, dict):
+                try:
+                    t2_raw[(arm, int(k_str))][seed] = ent
+                except ValueError:
+                    pass
+
     t1_truth: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
     for key, by_seed in t1_raw.items():
         masks = []
@@ -661,33 +803,23 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
                                 sub_ms.append(mk)
                     if sub_ms:
                         masks.append(np.concatenate(sub_ms))
-                    if ent.get("combined_acc") is not None:
-                        accs.append(float(ent["combined_acc"]))
+                    comb_v = ent.get("combined_acc", ent.get("accuracy"))
+                    if comb_v is not None:
+                        accs.append(float(comb_v))
                 else:
                     sub = ent.get(sub_name)
                     if isinstance(sub, dict):
                         mk = _decode_correct_mask(sub)
                         if mk is not None and mk.size > 0:
                             masks.append(mk)
-                        if sub.get("accuracy") is not None:
-                            accs.append(float(sub["accuracy"]))
+                        acc_v = sub.get("accuracy", sub.get("exact_acc"))
+                        if acc_v is not None:
+                            accs.append(float(acc_v))
             if masks:
                 rec[sub_name] = float(np.concatenate(masks).mean())
             elif accs:
                 rec[sub_name] = float(np.mean(accs))
         t2_truth[key] = rec
-
-    # Cross-check results/summary.json if present
-    summary_path = results_dir / "summary.json"
-    if summary_path.is_file():
-        try:
-            sdata = json.loads(summary_path.read_text(encoding="utf-8"))
-            if isinstance(sdata, dict) and sdata.get("manifest_count") != len(manifests):
-                errors.append(
-                    f"results/summary.json is stale: manifest_count={sdata.get('manifest_count')} != actual {len(manifests)}"
-                )
-        except Exception as exc:
-            errors.append(f"results/summary.json could not be parsed: {exc}")
 
     kc = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
     kc["early_gate_a1"] = _evaluate_early_gate_for_stage(
@@ -696,6 +828,30 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
     kc["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
         manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
     )
+
+    # Cross-check results/summary.json if present
+    summary_stage_a2_halted = False
+    summary_path = results_dir / "summary.json"
+    if summary_path.is_file():
+        try:
+            sdata = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(sdata, dict):
+                if sdata.get("manifest_count") != len(manifests):
+                    errors.append(
+                        f"results/summary.json is stale: manifest_count={sdata.get('manifest_count')} != actual {len(manifests)}"
+                    )
+                skc = sdata.get("kill_criteria")
+                if isinstance(skc, dict):
+                    summary_stage_a2_halted = _is_stage_a2_halted(skc)
+                    s_kc5 = skc.get("kc5_ouro_causal_transfer") or skc.get("kc5_track2")
+                    if isinstance(s_kc5, dict) and s_kc5.get("verdict") is not None:
+                        exp_kc5_v = str(_get_kc5(kc).get("verdict", "PENDING"))
+                        if str(s_kc5["verdict"]) != exp_kc5_v and sdata.get("manifest_count") == len(manifests):
+                            errors.append(
+                                f"results/summary.json KC-5 verdict '{s_kc5['verdict']}' != manifest-computed '{exp_kc5_v}'"
+                            )
+        except Exception as exc:
+            errors.append(f"results/summary.json could not be parsed: {exc}")
 
     # Load optional Stage A4 probes file
     probes_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
@@ -708,12 +864,17 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
         except Exception as exc:
             errors.append(f"results/runs/probes/stage_a4_probes.json could not be parsed: {exc}")
 
+    stage_a2_halted = _is_stage_a2_halted(kc) or summary_stage_a2_halted
+    stage_a2_halt_eligible = stage_a2_halted or _is_stage_a2_halt_eligible(kc)
+
     return {
         "manifests": manifests,
         "stage_a1": stage_a1,
         "t1_truth": t1_truth,
         "t2_truth": t2_truth,
         "kill_criteria": kc,
+        "stage_a2_halted": stage_a2_halted,
+        "stage_a2_halt_eligible": stage_a2_halt_eligible,
         "stage_a4_probes": stage_a4_probes,
         "errors": errors,
     }
@@ -866,6 +1027,7 @@ def _verify_track1_multi_block(
         return
     headers, rows = tables[0]
     t1_truth = truth["t1_truth"]
+    halt_eligible = bool(truth.get("stage_a2_halt_eligible", False))
     for row in rows:
         arm = _normalize_arm_key(row[0])
         if arm is None:
@@ -874,15 +1036,37 @@ def _verify_track1_multi_block(
         for h, cell in zip(headers[1:], row[1:]):
             if "N/A" in cell or "Stage A1 only" in cell or cell == "—":
                 continue
-            if _is_pending_cell(cell):
-                stats["pending_cells"] += 1
-                continue
             hl = h.lower()
             task = "sudoku" if "sudoku" in hl else ("sat3" if "sat" in hl else ("s5" if "s_5" in hl or "s5" in hl else None))
             km = re.search(r"K\s*=\s*(\d+)", h)
-            if task is None or km is None:
+            k_val = int(km.group(1)) if km else None
+            if _is_halted_cell(cell):
+                if not halt_eligible:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/{h}]: cell marked '{cell}' but Stage A1 Early Kill-Gate did not halt Stage A2"
+                    )
+                elif task is not None and k_val is not None:
+                    rec = t1_truth.get((task, arm, k_val))
+                    if rec and rec.get("mean") is not None:
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/{task}/K={k_val}]: cell marked '{cell}' but source manifest exists"
+                        )
+                    else:
+                        stats["halted_cells"] += 1
+                else:
+                    stats["halted_cells"] += 1
                 continue
-            k_val = int(km.group(1))
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                if task is not None and k_val is not None:
+                    rec = t1_truth.get((task, arm, k_val))
+                    if rec and rec.get("mean") is not None:
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/{task}/K={k_val}]: cell is PENDING but source manifest exists"
+                        )
+                continue
+            if task is None or k_val is None:
+                continue
             rec = t1_truth.get((task, arm, k_val))
             if not rec or rec.get("mean") is None:
                 errors.append(f"{ctx_prefix}[{arm}/{task}/K={k_val}]: reported '{cell}' with NO source manifest")
@@ -914,15 +1098,13 @@ def _verify_backtrack_block(
         return
     headers, rows = tables[0]
     t1_truth = truth["t1_truth"]
+    halt_eligible = bool(truth.get("stage_a2_halt_eligible", False))
     for row in rows:
         arm = _normalize_arm_key(row[0])
         if arm is None:
             continue
         for h, cell in zip(headers[1:], row[1:]):
             if "Stage A1 only" in cell or cell == "—":
-                continue
-            if _is_pending_cell(cell):
-                stats["pending_cells"] += 1
                 continue
             if "`0` BT" in h:
                 task, bucket = "sudoku", "backtrack_0"
@@ -936,6 +1118,25 @@ def _verify_backtrack_block(
                 continue
             rec = t1_truth.get((task, arm, 64))
             actual = ((rec or {}).get("stratified") or {}).get(bucket)
+            if _is_halted_cell(cell):
+                if not halt_eligible:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/{task}:{bucket}]: cell marked '{cell}' but Stage A1 Early Kill-Gate did not halt Stage A2"
+                    )
+                elif actual is not None:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/{task}:{bucket}]: cell marked '{cell}' but source manifest exists"
+                    )
+                else:
+                    stats["halted_cells"] += 1
+                continue
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                if actual is not None:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/{task}:{bucket}]: cell is PENDING but source manifest exists"
+                    )
+                continue
             if actual is None:
                 errors.append(f"{ctx_prefix}[{arm}/{task}:{bucket}]: reported '{cell}' with NO source manifest")
                 continue
@@ -961,10 +1162,13 @@ def _verify_track2_block(
         return
     headers, rows = tables[0]
     t2_truth = truth["t2_truth"]
+    seen_arms: set[str] = set()
     for row in rows:
         arm = _normalize_arm_key(row[0])
         if arm is None:
+            errors.append(f"{ctx_prefix}: unrecognized Track 2 arm '{row[0]}'")
             continue
+        seen_arms.add(arm)
         for h, cell in zip(headers[1:], row[1:]):
             if "Seeds" in h:
                 sm = re.match(r"^(\d+)/(\d+)$", cell.strip())
@@ -974,12 +1178,16 @@ def _verify_track2_block(
                     if obs != actual_seeds:
                         errors.append(f"{ctx_prefix}[{arm}/Seeds]: reported {obs} != manifest {actual_seeds}")
                 continue
-            if _is_pending_cell(cell):
-                stats["pending_cells"] += 1
-                continue
-            if "Delta" in h or "K=8" in h and "16" in h:
+            if ("Delta" in h) or ("K=8" in h and "16" in h):
                 r8 = t2_truth.get((arm, 8))
                 r16 = t2_truth.get((arm, 16))
+                if _is_pending_cell(cell):
+                    stats["pending_cells"] += 1
+                    if r8 and r16 and "combined" in r8 and "combined" in r16:
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/Delta_8_16]: cell is PENDING but source K=8 & K=16 manifests exist"
+                        )
+                    continue
                 if not r8 or not r16 or "combined" not in r8 or "combined" not in r16:
                     errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' with NO source manifest")
                     continue
@@ -997,16 +1205,42 @@ def _verify_track2_block(
                 continue
             k_val = int(km.group(1))
             rec = t2_truth.get((arm, k_val))
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                if rec and "gsm8k" in rec and "math500" in rec:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/K={k_val}]: cell is PENDING but source Track 2 manifest exists"
+                    )
+                continue
             if not rec:
                 errors.append(f"{ctx_prefix}[{arm}/K={k_val}]: reported '{cell}' with NO source manifest")
                 continue
-            stats["populated_cells"] += 1
             pcts = _extract_all_pcts(cell)
-            if len(pcts) != 2 or "gsm8k" not in rec or "math500" not in rec:
-                errors.append(f"{ctx_prefix}[{arm}/K={k_val}]: expected 'GSM8K% / MATH-500%', got '{cell}'")
-                continue
-            _check_pct_close(pcts[0], float(rec["gsm8k"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/gsm8k]", errors)
-            _check_pct_close(pcts[1], float(rec["math500"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/math500]", errors)
+            expects_comb = "comb" in h.lower()
+            if expects_comb:
+                if len(pcts) != 3 or "gsm8k" not in rec or "math500" not in rec or "combined" not in rec:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/K={k_val}]: expected 'GSM8K% / MATH-500% / Comb%', got '{cell}'"
+                    )
+                    continue
+                stats["populated_cells"] += 1
+                _check_pct_close(pcts[0], float(rec["gsm8k"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/gsm8k]", errors)
+                _check_pct_close(pcts[1], float(rec["math500"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/math500]", errors)
+                _check_pct_close(pcts[2], float(rec["combined"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/combined]", errors)
+            else:
+                if len(pcts) not in (2, 3) or "gsm8k" not in rec or "math500" not in rec:
+                    errors.append(f"{ctx_prefix}[{arm}/K={k_val}]: expected 'GSM8K% / MATH-500%', got '{cell}'")
+                    continue
+                stats["populated_cells"] += 1
+                _check_pct_close(pcts[0], float(rec["gsm8k"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/gsm8k]", errors)
+                _check_pct_close(pcts[1], float(rec["math500"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/math500]", errors)
+                if len(pcts) == 3 and "combined" in rec:
+                    _check_pct_close(pcts[2], float(rec["combined"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/combined]", errors)
+
+    # Confirm no Track 2 manifest arm is silently omitted from the table
+    for manifest_arm in sorted({a for (a, _) in t2_truth}):
+        if manifest_arm not in seen_arms:
+            errors.append(f"{ctx_prefix}: committed Track 2 arm '{manifest_arm}' missing from table")
 
 
 def _verify_kill_criteria_block(
@@ -1029,6 +1263,7 @@ def _verify_kill_criteria_block(
         return
 
     kc = truth["kill_criteria"]
+    halt_eligible = bool(truth.get("stage_a2_halt_eligible", False))
     key_map = (
         ("Retry 1", "early_gate_a1_retry"),
         ("Early Gate", "early_gate_a1"),
@@ -1043,8 +1278,32 @@ def _verify_kill_criteria_block(
         kc_key = next((k for prefix, k in key_map if prefix in gate_label), None)
         if kc_key is None:
             continue
-        expected_verdict = str(kc[kc_key]["verdict"])
+        kc_obj = _get_kc5(kc) if kc_key == "kc5_ouro_causal_transfer" else (kc.get(kc_key) or {})
+        expected_verdict = str(kc_obj.get("verdict", "PENDING"))
         reported_verdict = row[verdict_col].replace("*", "").strip()
+        obs_cell = row[obs_col]
+
+        if kc_key in STAGE_A2_KC_KEYS and expected_verdict == "PENDING":
+            if _is_halted_cell(reported_verdict):
+                if not halt_eligible:
+                    errors.append(
+                        f"{ctx_prefix}[{kc_key}]: verdict '{reported_verdict}' invalid because Stage A1 Early Kill-Gate did not halt Stage A2"
+                    )
+                else:
+                    stats["halted_cells"] += 1
+                    if _is_pending_cell(obs_cell):
+                        errors.append(
+                            f"{ctx_prefix}[{kc_key}]: verdict is Halted but Observed column still contains PENDING"
+                        )
+                continue
+            if reported_verdict != expected_verdict:
+                errors.append(
+                    f"{ctx_prefix}[{kc_key}]: verdict '{reported_verdict}' != computed '{expected_verdict}'"
+                )
+            else:
+                stats["pending_cells"] += 1
+            continue
+
         if reported_verdict != expected_verdict:
             errors.append(
                 f"{ctx_prefix}[{kc_key}]: verdict '{reported_verdict}' != computed '{expected_verdict}'"
@@ -1055,7 +1314,6 @@ def _verify_kill_criteria_block(
             stats["populated_cells"] += 1
 
         # Cross-check cited FlatLoop/Loop-FiLM K=64 numbers inside Early Gate observed text
-        obs_cell = row[obs_col]
         if kc_key in ("early_gate_a1", "early_gate_a1_retry"):
             a1 = truth["stage_a1"]
             for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
@@ -1066,6 +1324,42 @@ def _verify_kill_criteria_block(
                     else:
                         actual = float(a1[arm_key]["metrics"]["by_k"]["64"]["exact_acc"])
                         _check_pct_close(float(m_pct.group(1)), actual, tol_pct, f"{ctx_prefix}[{kc_key}/{label}]", errors)
+        elif kc_key == "kc5_ouro_causal_transfer":
+            by_k = kc_obj.get("by_k") or {}
+            for k_str in ("12", "16"):
+                k_ent = by_k.get(f"K={k_str}") or {}
+                for lbl, cmp_key in (("Vanilla", "vs_vanilla"), ("RLD", "vs_rld")):
+                    m_cmp = re.search(
+                        rf"\$K={k_str}\$\s+vs\s+`{lbl}`:\s*([+-]?\d+(?:\.\d+)?)%",
+                        obs_cell,
+                    )
+                    if m_cmp:
+                        exp_cmp = k_ent.get(cmp_key)
+                        if not isinstance(exp_cmp, dict) or exp_cmp.get("mean") is None:
+                            errors.append(
+                                f"{ctx_prefix}[kc5/K={k_str}/{lbl}]: cited {m_cmp.group(1)}% with NO manifest"
+                            )
+                        else:
+                            _check_pct_close(
+                                float(m_cmp.group(1)),
+                                float(exp_cmp["mean"]),
+                                tol_pct,
+                                f"{ctx_prefix}[kc5/K={k_str}/{lbl}]",
+                                errors,
+                            )
+            m_drop = re.search(r"\$K=8\\to\s*16\$\s+drop:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
+            if m_drop:
+                exp_drop = kc_obj.get("overthinking_drop_k8_to_k16")
+                if exp_drop is None:
+                    errors.append(f"{ctx_prefix}[kc5/cliff_drop]: cited {m_drop.group(1)}% with NO manifest")
+                else:
+                    _check_pct_close(
+                        float(m_drop.group(1)),
+                        float(exp_drop),
+                        tol_pct,
+                        f"{ctx_prefix}[kc5/cliff_drop]",
+                        errors,
+                    )
 
 
 def _verify_mechanistic_probes_block(
@@ -1271,7 +1565,12 @@ def verify_repository(
     n_resamples: int = 2000,
 ) -> Dict[str, Any]:
     errors: List[str] = []
-    stats: Dict[str, int] = {"populated_cells": 0, "pending_cells": 0, "pending_markers_total": 0}
+    stats: Dict[str, int] = {
+        "populated_cells": 0,
+        "halted_cells": 0,
+        "pending_cells": 0,
+        "pending_markers_total": 0,
+    }
 
     paper_text = paper_path.read_text(encoding="utf-8")
     readme_text = readme_path.read_text(encoding="utf-8")
@@ -1382,8 +1681,10 @@ def verify_repository(
         "manifest_count": len(truth["manifests"]),
         "populated_arms": populated_arms,
         "populated_cells": stats["populated_cells"],
+        "halted_cells": stats["halted_cells"],
         "pending_cells": stats["pending_cells"],
         "pending_markers_total": stats["pending_markers_total"],
+        "stage_a2_halted": bool(truth.get("stage_a2_halted", False)),
         "error_count": len(errors),
         "errors": errors,
     }
@@ -1428,6 +1729,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"[verify_paper_numbers] {status} ({mode}) | "
             f"manifests={report['manifest_count']} "
             f"populated_cells={report['populated_cells']} "
+            f"halted_cells={report['halted_cells']} "
             f"pending_cells={report['pending_cells']} "
             f"pending_markers={report['pending_markers_total']} "
             f"errors={report['error_count']}",

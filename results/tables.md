@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-05T14:28:10.401187+00:00`
-- Git SHA: `f59408216f138583f161ef291dc1e1e1e32f4695`
+- Generated UTC: `2026-12-05T22:53:15.220213+00:00`
+- Git SHA: `6e5878bc3c9759956c33005e9510794dcff5de3e`
 - Manifests Compiled: `3`
-- Cumulative CU Logged: `79.33 CU` across `24` leases
+- Total GPU-Hours Logged: `1.29 h` (`4,637.28 s` across `3` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -13,7 +13,7 @@
 | KC-1 (Autonomous & Clock Confounder) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
-| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8341, shuffle_drop=0.00% |
+| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8337, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **PENDING** | K=8->16 drop=— |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
@@ -40,11 +40,11 @@ _No Track 2 run manifests found yet._
 
 ## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)
 
-| Task | Arm | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-Wf Acc (Drop) | Off-Diag Cos (k>=2) | Max Wf Frob Norm |
-|---|---|---:|---:|---:|---:|---:|---:|
-| sudoku | FlatLoop | 64 | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
-| sudoku | Loop-FiLM | 64 | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
-| sudoku | SYNAPLOOP (Attempt 1) | 64 | 8.89% | 8.89% (0.00%) | 8.89% (0.00%) | 0.8345 | 0.594 |
+| Task | Arm | K | Sample | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-Wf Acc (Drop) | Off-Diag Cos (k>=2) | Max Wf Frob Norm |
+|---|---|---:|---|---:|---:|---:|---:|---:|
+| sudoku | FlatLoop | 64 | N = 2,560 Eval Subset | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
+| sudoku | Loop-FiLM | 64 | N = 2,560 Eval Subset | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
+| sudoku | SYNAPLOOP (Attempt 1) | 64 | N = 1,024 Probe Subset | 8.89% | 8.89% (0.00%) | 8.89% (0.00%) | 0.8345 | 0.594 |
 
 ### Difficulty-Stratified Anti-Hebbian Taboo Activation (`stage_a4_probes.json`)
 

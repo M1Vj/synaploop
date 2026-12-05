@@ -15,7 +15,7 @@
 
 Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepLoop, OperLoop, InfiLoop, and RLD—execute a **time-homogeneous autonomous dynamical system** whose synaptic weight matrices remain strictly frozen across all reasoning iterations $k = 0, \dots, K-1$. That invariance forces the activation state $H^{(k)}$ to simultaneously encode working problem data (*tape*) and the active algorithmic phase (*program counter*), while leaving the model without a synaptic mechanism to mark locally consistent dead-end basins as *taboo* and backtrack cleanly in $O(1)$ depth memory.
 
-**SYNAPLOOP** equips any weight-tied looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^*$ ($W_f^{(0)} = \mathbf{0}$, reset per instance) that evolves along the **recurrent depth axis $k$** via a **non-commutative Delta-Rule update** coupled with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. Maintained in `fp32` master precision under a quartic ($p=4$) smooth Frobenius-ball clamp with provable global BIBO stability for arbitrary $K_{\text{test}} \to \infty$, SYNAPLOOP runs both as a from-scratch bidirectional `25.4M` reasoning core (Track 1) and as a strictly causal `4.20M`-parameter retrofit for frozen open-weight `ByteDance/Ouro-1.4B` with bit-exact prefill/decode parity and R2 P0-A5/P1-A5/P1-A6 hardening (Track 2).
+**SYNAPLOOP** equips any weight-tied looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^{\ast}$ ($W_f^{(0)} = \mathbf{0}$, reset per instance) that evolves along the **recurrent depth axis $k$** via a **non-commutative Delta-Rule update** coupled with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. Maintained in `fp32` master precision under a quartic ($p=4$) smooth Frobenius-ball clamp with provable global BIBO stability for arbitrary $K_{\text{test}} \to \infty$, SYNAPLOOP runs both as a from-scratch bidirectional `25.4M` reasoning core (Track 1) and as a strictly causal `4.20M`-parameter retrofit for frozen open-weight `ByteDance/Ouro-1.4B` with bit-exact prefill/decode parity and R2 P0-A5/P1-A5/P1-A6 hardening (Track 2).
 
 Full mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1), prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
 
@@ -63,44 +63,44 @@ flowchart LR
 
 All six core invariants are formally proved in [docs/paper.md](docs/paper.md) (Proposition 1, Lemma 1, Theorem 1) and verified on CPU by our automated property, causal, parity, oracle, and end-to-end test suite in [tests/](tests/):
 
-1. **Unified Column-Vector / Left-Action Convention ($V \otimes K^*$):**
+1. **Unified Column-Vector / Left-Action Convention ($V \otimes K^{\ast}$):**
    Readouts apply $W_{f,g}^{(k)}$ from the left to column queries via $Y_g^{(k)} = Q_g^{(k)} (W_{f,g}^{(k)})^\top$ (`Q_g @ W_f_g.mT`), matching rank-1 writes $v \hat{k}^\top$ identically (`test_transpose_and_rank1_overwrite`).
 
 2. **Smooth Radial $L_2$-Ball Innovation Squash:**
-   Innovation vectors $\tilde{v}_{i,g}^{(k)} = (\tilde{h}_i^{(k+1)} - h_i^{(k)}) W_{V,g}$ are bounded via:
+   Innovation vectors $\tilde{v}\_{i,g}^{(k)} = (\tilde{h}\_i^{(k+1)} - h\_i^{(k)}) W\_{V,g}$ are bounded via:
 
 $$
-v_{i,g}^{(k)} = M_v \frac{\tilde{v}_{i,g}^{(k)}}{\sqrt{\|\tilde{v}_{i,g}^{(k)}\|_2^2 + M_v^2}} \qquad (M_v = 1.0),
+v_{i,g}^{(k)} = M_v \frac{\tilde{v}_{i,g}^{(k)}}{\sqrt{\lVert \tilde{v}_{i,g}^{(k)} \rVert_2^2 + M_v^2}} \qquad (M_v = 1.0),
 $$
 
-   guaranteeing $\|v_{i,g}^{(k)}\|_2 < M_v$ while preserving $v(0) = 0$ and linear small-signal fidelity (unlike `RMSNorm(Δh)`, which amplifies near-zero converged jitter to norm $\sqrt{d_f}$).
+   guaranteeing $\lVert v\_{i,g}^{(k)} \rVert\_2 < M\_v$ while preserving $v(0) = 0$ and linear small-signal fidelity (unlike `RMSNorm(Δh)`, which amplifies near-zero converged jitter to norm $\sqrt{d_f}$).
 
-3. **$V \otimes K^*$ Basin-Anchor Anti-Hebbian Taboo (Lemma 1):**
-   Stagnant tokens ($s_i^{(k)} \approx 1$: high unresolved uncertainty $u_i^{(k)}$ and low state velocity $\delta_i^{(k)}$) trigger multiplicative erasure $-\alpha \gamma_{\text{erase}} W_f T$ plus basin-anchor repulsion $-\gamma_{\text{repel}} R$ built from $\hat{b}_{i,g}^{(k)} = b_{i,g}^{(k)} / \sqrt{\|b_{i,g}^{(k)}\|_2^2 + \varepsilon^2}$ where $b_{i,g}^{(k)} = \mathrm{RMSNorm}(h_i^{(k)}) W_{V,g} \in V$. This eliminates both the cold-start $0/0$ singularity ($W_f^{(0)} = 0$) and multi-step sign-flip oscillation, proving monotone convergence to $a^* < 0$ and strict descent on the pooled repulsive energy $\widetilde{\mathcal{J}}_{\text{taboo}}(W)$ without key-orthogonality assumptions (`test_taboo_monotone_descent_and_cold_start`).
+3. **$V \otimes K^{\ast}$ Basin-Anchor Anti-Hebbian Taboo (Lemma 1):**
+   Stagnant tokens ($s_i^{(k)} \approx 1$: high unresolved uncertainty $u_i^{(k)}$ and low state velocity $\delta_i^{(k)}$) trigger multiplicative erasure $-\alpha \gamma_{\text{erase}} W_f T$ plus basin-anchor repulsion $-\gamma_{\text{repel}} R$ built from $\hat{b}\_{i,g}^{(k)} = b\_{i,g}^{(k)} / \sqrt{\lVert b\_{i,g}^{(k)} \rVert\_2^2 + \varepsilon^2}$ where $b\_{i,g}^{(k)} = \mathrm{RMSNorm}(h\_i^{(k)}) W\_{V,g} \in V$. This eliminates both the cold-start $0/0$ singularity ($W_f^{(0)} = 0$) and multi-step sign-flip oscillation, proving monotone convergence to $a^{\ast} < 0$ and strict descent on the pooled repulsive energy $\widetilde{\mathcal{J}}\_{\text{taboo}}(W)$ without key-orthogonality assumptions (`test_taboo_monotone_descent_and_cold_start`).
 
 4. **Quartic ($p=4$) Smooth Recurrent BIBO Clamp (Theorem 1):**
    With $\alpha_{\max} = 0.99 < 1$ and $\max(\beta_g^{(k)}, \gamma_{\text{erase},g}^{(k)}) \le 1$, the contraction operator $A_g^{(k)} = \alpha_g^{(k)}(I - \beta_g^{(k)} C_g^{(k)} - \gamma_{\text{erase},g}^{(k)} T_g^{(k)})$ satisfies $0 \preceq A_g^{(k)} \preceq \alpha_{\max} I$ everywhere—including on $\ker(C_g^{(k)}) \cap \ker(T_g^{(k)})$. Applying the quartic clamp directly to the `fp32` master state:
 
 $$
-\mathcal{C}_{\rho_{\max}}^{(4)}(W) = \frac{\rho_{\max} W}{\big(\|W\|_F^4 + \rho_{\max}^4\big)^{1/4}} \qquad (\rho_{\max} = 4.0)
+\mathcal{C}_{\rho_{\max}}^{(4)}(W) = \frac{\rho_{\max} W}{\big(\lVert W \rVert_F^4 + \rho_{\max}^4\big)^{1/4}} \qquad (\rho_{\max} = 4.0)
 $$
 
-   enforces $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ strictly for all $k \to \infty$ across `fp32`, `bf16`, `fp16`, and mixed precision, with $30\times$ lower interior distortion than $p=2$ (`0.097%` at $0.25\rho_{\max}$) and non-vanishing radial gradients (`test_bibo_frobenius_stability_1024_steps`).
+   enforces $\lVert W\_{f,g}^{(k)} \rVert\_F < \rho\_{\max}$ strictly for all $k \to \infty$ across `fp32`, `bf16`, `fp16`, and mixed precision, with $30\times$ lower interior distortion than $p=2$ (`0.097%` at $0.25\rho_{\max}$) and non-vanishing radial gradients (`test_bibo_frobenius_stability_1024_steps`).
 
 5. **Strictly Causal `SynapLoopCacheState` & Track-2 `Ouro-1.4B` R2 Hardening (P0-A5 / P1-A5 / P1-A6):**
    - **Zero future-token leakage:** Track 2 pools strictly over valid causal prefixes $i \le t$ (`test_causal_no_future_leakage`: exact `0.0` leakage across all cutoffs).
-   - **P0-A5 (Direct late-step supervision & `use_weighted_exit=False`):** Bypasses `OuroForCausalLM.compute_expected_logits()` (whose frozen `early_exit_gate` saturates by $k \le 3$ and starves late steps), computing answer-only causal LM loss directly on `lm_head(last_hidden_state)` / late steps $k \in \{K-2, K-1\}$ with `use_weighted_exit = False` locked across all evaluation depths (`test_ouro_late_step_k7_nonzero_gradient`). Unresolved uncertainty reuses `Ouro`'s native gate monotonically as $u_t^{(k)} = 1 - \sigma(\mathrm{early\_exit\_gate}(\tilde{h}_t^{(k+1)}))$, while zero-initializing only `g_out = 0` (keeping Kaiming-initialized `P_out`) yields exact step-0 identity with non-zero step-0 gradients (`test_zero_init_and_uncertainty_monotonicity`).
+   - **P0-A5 (Direct late-step supervision & `use_weighted_exit=False`):** Bypasses `OuroForCausalLM.compute_expected_logits()` (whose frozen `early_exit_gate` saturates by $k \le 3$ and starves late steps), computing answer-only causal LM loss directly on `lm_head(last_hidden_state)` / late steps $k \in \lbrace K-2, K-1 \rbrace$ with `use_weighted_exit = False` locked across all evaluation depths (`test_ouro_late_step_k7_nonzero_gradient`). Unresolved uncertainty reuses `Ouro`'s native gate monotonically as $u\_t^{(k)} = 1 - \sigma(\mathrm{early\\_exit\\_gate}(\tilde{h}\_t^{(k+1)}))$, while zero-initializing only `g_out = 0` (keeping Kaiming-initialized `P_out`) yields exact step-0 identity with non-zero step-0 gradients (`test_zero_init_and_uncertainty_monotonicity`).
    - **P1-A5 (Left-padded batch invariance):** `SynapLoopCacheState` tracks per-sequence `seen_valid_tokens: (B,)` gated by `attention_mask`, preventing left-padding pollution during batched autoregressive generation (`test_left_padded_batch_invariance`), with fallback to `SimpleUniversalTransformerCache` when `transformers==4.55.0` cache attributes are read-only.
    - **P1-A6 (Chunked prefill & $O(1)$ decode parity):** Prefill runs in `chunk_len = 64` blocks (`< 1 GiB` 5D plasticity spike on 40 GB GPUs) and matches full teacher-forced evaluation and `seq_len = 1` incremental decoding (`test_chunked_causal_prefix_equivalence`, `test_prefill_decode_equivalence`).
 
 6. **Non-Commutative Separation & Full-BPTT Credit Assignment (Proposition 1):**
-   Non-commutative Delta-Rule transitions $\Phi_{k,j} = \prod_{m=j+1}^{k-1} A^{(m)}$ cannot be replicated by any static linear combination of past depth summaries (`test_non_commutativity_and_duality`). Track 1 trains with Full BPTT and per-loop activation checkpointing over $K_{\text{train}} \sim \mathrm{Uniform}\{4, \dots, 16\}$, confirming non-zero gradients reach steps $k = 0, 1$ (`test_full_bptt_k16_early_gate_gradients`).
+   Non-commutative Delta-Rule transitions $\Phi_{k,j} = \prod_{m=j+1}^{k-1} A^{(m)}$ cannot be replicated by any static linear combination of past depth summaries (`test_non_commutativity_and_duality`). Track 1 trains with Full BPTT and per-loop activation checkpointing over $K_{\text{train}} \sim \mathrm{Uniform}\lbrace 4, \dots, 16 \rbrace$, confirming non-zero gradients reach steps $k = 0, 1$ (`test_full_bptt_k16_early_gate_gradients`).
 
 ---
 
 ## Verified Iso-Parameter & Iso-FLOP Parity
 
-All experimental arms are verified by [tests/test_iso_param_flop.py](tests/test_iso_param_flop.py) to match parameter count within **$\pm 0.5\%$** and per-loop FLOPs within **$\pm 3.0\%$**.
+All experimental arms are verified by [tests/test_iso_param_flop.py](tests/test_iso_param_flop.py) to match parameter count within **$\pm 0.5$%** and per-loop FLOPs within **$\pm 3.0$%**.
 
 ### Track 1: From-Scratch Bidirectional Looped Core (25.4M Nominal; Reference `vocab=16, seq_len=81`)
 
@@ -110,11 +110,13 @@ All experimental arms are verified by [tests/test_iso_param_flop.py](tests/test_
 | `operloop` | 1D state-space optimizer loop (static $\Theta$) | 2312 | 25,322,880 | -0.071% | 4,166,277,120 | -0.918% |
 | `isomem_flatloop` | Widened auxiliary register state matching $H + W_f$ bytes | 2260 | 25,348,481 | +0.030% | 4,089,189,888 | -2.751% |
 | `loop_film` | Exogenous loop-index FiLM/AdaLN clock (static $\Theta$) | 2288 | 25,334,144 | -0.026% | 4,110,596,096 | -2.242% |
-| `infiloop` | Per-token softmax loop-native depth attention ($O(KLd)$) | 2324 | 25,330,560 | -0.041% | 4,168,433,664 | -0.867% |
+| `infiloop` | Per-token softmax loop-native depth attention with $O(KLd)$ memory | 2324 | 25,330,560 | -0.041% | 4,168,433,664 | -0.867% |
 | `synaploop_additive` | Sequence-pooled additive Hebbian fast weights | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
 | `synaploop_delta_only` | Non-commutative Delta-Rule ($\gamma_{\text{erase}}=\gamma_{\text{repel}}=0$) | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
 | `synaploop_random_kick` | Delta-Rule + matched-norm isotropic kick gated by $s_i^{(k)}$ | 2304 | 25,340,852 | +0.000% | 4,204,869,632 | +0.000% |
-| **`synaploop`** | **Full Bipolar Delta-Rule + $V \otimes K^*$ Anti-Hebbian Taboo** | **2304** | **25,340,852** | **+0.000%** | **4,204,869,632** | **+0.000%** |
+| **`synaploop`** | **Full Bipolar Delta-Rule + $V \otimes K^{\ast}$ Anti-Hebbian Taboo** | **2304** | **25,340,852** | **+0.000%** | **4,204,869,632** | **+0.000%** |
+
+> **Vocab-Size Parameter Delta:** Reference counts above use `vocab=16, num_classes=16`; Sudoku-Extreme (`vocab=10, num_classes=10`) uniformly shifts embedding and output-head parameters by `-7,680` across every arm (e.g., `SYNAPLOOP`: `25,333,172`), preserving identical $\pm 0.08$% parameter parity.
 
 ### Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Adapters (`d_model=2048`, 4.20M `RLD` Parity)
 
@@ -150,8 +152,8 @@ Every empirical table below is updated deterministically from `results/runs/**/*
 
 > **Stage A1 Attempt 1 Mechanistic Discovery & Single Pre-Registered Bounded Retry:**
 > - **OOD Exogenous Clock Collapse:** `Loop-FiLM` degrades from `5.10%` ($K=16$) to `4.42%` ($K=64$) and collapses to **`0.00%`** at $K=128$, confirming that explicit loop-index clocks fail under $8\times$ depth extrapolation.
-> - **Monotonic Scaling & BIBO Stability:** `SYNAPLOOP` (Attempt 1) scales monotonically through $K=128$ (**`9.48% -> 9.68%`**, reaching `1.43%` vs. `FlatLoop`'s `1.08%` on hard `≥5`-backtrack puzzles at $K=128$), beating `FlatLoop` at $K=64$ by `+0.88%` (`95% CI [+0.04%, +1.74%]`, $p = 0.0452$) and `Loop-FiLM` by `+5.06%` ($p < 10^{-4}$), with zero `NaN`/`Inf` and $\max \lVert W_f \rVert_F = 0.5942 < 4.0$.
-> - **Transparent Early Gate FAIL & Root Cause:** Although $W_f^{(k)}$ evolved non-trivially (off-diagonal cosine `0.8337 <= 0.95`), `batch_shuffle` at $k = K/2$ produced a **`0.00%`** drop (Early Gate **FAIL**). Diagnostic inspection isolated the root cause: zero-mean gate bias initialization ($\alpha \approx 0.49$) + small output gate ($g_{\text{out}} = 0.105$) under `weight_decay = 0.1` starved the fast-weight readout norm to $\approx 0.015$ against the slow residual stream norm $\approx 25$. Per [PREREGISTRATION.md](PREREGISTRATION.md), this triggered our single pre-registered bounded diagnostic retry (`stage="a1_retry"`), which syncs automatically alongside Attempt 1 via `AUTO:RESULTS` without overwriting or averaging Attempt 1.
+> - **Monotonic Scaling & BIBO Stability:** `SYNAPLOOP` (Attempt 1) scales monotonically through $K=128$ (**`9.48% -> 9.68%`**, reaching `1.43%` vs. `FlatLoop`'s `1.08%` on hard `≥5`-backtrack puzzles at $K=128$), beating `FlatLoop` at $K=64$ by `+0.88%` (`95% CI [+0.04%, +1.74%]`, $p = 0.0452$) and `Loop-FiLM` by `+5.06%` ($p < 10^{-4}$), with zero `NaN`/`Inf` and $\max \lVert W\_f \rVert\_F = 0.5942 < 4.0$.
+> - **Transparent Early Gate FAIL & Root Cause:** Although $W_f^{(k)}$ evolved non-trivially (off-diagonal cosine `0.8337 <= 0.95`), `batch_shuffle` at $k = K/2$ produced a **`0.00%`** drop (Early Gate **FAIL**). Diagnostic inspection isolated the root cause: zero-mean gate bias initialization ($\alpha \approx 0.49$) + small output gate ($g_{\text{out}} = 0.105$) under `weight_decay = 0.01` (which Attempt 1 applied to 1D `g_out` prior to the Retry-1 1D no-decay parameter-group fix) starved the fast-weight readout norm to $\approx 0.015$ against the slow residual stream norm $\approx 25$. Per [PREREGISTRATION.md](PREREGISTRATION.md), this triggered our single pre-registered bounded diagnostic retry (`stage="a1_retry"`), which syncs automatically alongside Attempt 1 via `AUTO:RESULTS` without overwriting or averaging Attempt 1.
 
 ### Pre-Registered Kill-Criteria Scoreboard
 
@@ -160,18 +162,18 @@ All scientific claims are governed by six falsification gates locked prior to GP
 <!-- AUTO:RESULTS:START:README_KILL_CRITERIA -->
 | Criterion | Target Threshold | Verdict | Observed Metric / 95% Paired Bootstrap CI |
 |---|---|---|---|
-| **Early Gate (Stage A1 — Attempt 1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0\%$ | **FAIL** | `FlatLoop` $K=64$: 8.60%; `Loop-FiLM` $K=64$: 4.42%; vs `FlatLoop`: +0.88% [+0.04%, +1.74%]; vs `Loop-FiLM`: +5.06% [+4.36%, +5.76%]; shuffle drop: 0.00%; $\max \lVert W_f \rVert_F$: 0.5942 |
-| **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
-| **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
-| **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | **PENDING** | [PENDING_GPU_RESULTS] |
-| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | **FAIL** | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8341; shuffle drop: 0.00% |
-| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | **PENDING** | [PENDING_GPU_RESULTS] |
+| **Early Gate (Stage A1 — Attempt 1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to $K=128$; $\ge +2.5$% vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0$% | **FAIL** | `FlatLoop` $K=64$: 8.60%; `Loop-FiLM` $K=64$: 4.42%; vs `FlatLoop`: +0.88% [+0.04%, +1.74%]; vs `Loop-FiLM`: +5.06% [+4.36%, +5.76%]; shuffle drop: 0.00%; $\max \lVert W_f \rVert_F$: 0.5942 |
+| **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0$% (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0$% at $K \in \lbrace 32, 64 \rbrace$ on $\ge 2/3$ Track-1 tasks | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0$% on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0$% | **FAIL** | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8337; shuffle drop: 0.00% |
+| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0$% at $K \in \lbrace 12, 16 \rbrace$ with $\le 3.0$% drop from $K=8 \to 16$ | **PENDING** | [PENDING_GPU_RESULTS] |
 <!-- AUTO:RESULTS:END:README_KILL_CRITERIA -->
 
 ### Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (`4.20M` Adapters)
 
 <!-- AUTO:RESULTS:START:README_TRACK2_SUMMARY -->
-| Arm (`4.20M` Params) | Seeds (Obs/Plan) | $K=4$ (GSM8K / MATH-500) | $K=8$ (GSM8K / MATH-500) | $K=12$ (GSM8K / MATH-500) | $K=16$ Cliff (GSM8K / MATH-500) | $\Delta_{K=8\to 16}$ Combined |
+| Arm (`4.20M` Params) | Seeds (Obs/Plan) | $K=4$ (GSM8K / MATH-500 / Comb) | $K=8$ (GSM8K / MATH-500 / Comb) | $K=12$ (GSM8K / MATH-500 / Comb) | $K=16$ Cliff (GSM8K / MATH-500 / Comb) | $\Delta_{K=8\to 16}$ Combined |
 |---|---:|---:|---:|---:|---:|---:|
 | `Ouro-1.4B (Vanilla)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `Loop-FiLM` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
@@ -219,7 +221,7 @@ python3 scripts/stage_a0_prep.py --allow-cpu --data-dir data_cache --results-dir
 Verified benchmark splits:
 - **Sudoku-Extreme:** 50,000 train / 5,000 rating-stratified test with exact DLX backtrack counts (`0`: 1,245; `1–4`: 884; `≥5`: 2,871).
 - **Random 3-SAT:** 50,000 train ($\alpha \in [2.8, 4.0]$) / 5,000 test ($\alpha \in [2.5, 4.5]$, including 2,726 critical-region instances in $[4.1, 4.4]$).
-- **$S_5$ Group Composition:** 50,000 train ($N \in [8, 24]$) / 6,000 OOD test (2,000 each at $N \in \{32, 48, 64\}$).
+- **$S_5$ Group Composition:** 50,000 train ($N \in [8, 24]$) / 6,000 OOD test (2,000 each at $N \in \lbrace 32, 48, 64 \rbrace$).
 - **Track 2 Math:** 3,000 balanced training traces (`1,500` `openai/gsm8k` + `1,500` `SevenAIGmbH/MATH-lighteval`) and stratified eval (`300` GSM8K + `200` MATH-500).
 
 ### 4. Stage A1 Early Kill-Gate & Track 1 Multi-Seed Sweeps
@@ -275,7 +277,7 @@ python3 scripts/sync_paper_results.py && python3 scripts/verify_paper_numbers.py
 
 | Stage / Script | Inputs | Deterministic Outputs | Verification Gate |
 |---|---|---|---|
-| [scripts/stage_a0_prep.py](scripts/stage_a0_prep.py) | Seed `42`, public math/Sudoku datasets | `data_cache/*`, `results/stage_a0_data_manifest.json` | Exact DLX/DPLL/$S_5$ oracles + SHA-256 hashes |
+| [scripts/stage_a0_prep.py](scripts/stage_a0_prep.py) | Seed `42`, public math/Sudoku datasets | `data_cache/*`, `results/stage_a0_data_manifest.json` | Exact DLX, DPLL, and $S_5$ oracles + SHA-256 hashes |
 | [scripts/run_track1.py](scripts/run_track1.py) | `data_cache/{sudoku,sat3,s5}` | `results/runs/track1/*.json` | Per-example bitstrings, `wf_frob_max < 4.0`, counterfactuals |
 | [scripts/run_track2_ouro.py](scripts/run_track2_ouro.py) | Frozen `ByteDance/Ouro-1.4B`, `data_cache/math` | `results/runs/track2/*.json` | Frozen base check, R2 P0-A5/P1-A5/P1-A6 parity |
 | [scripts/run_stage_a4_probes.py](scripts/run_stage_a4_probes.py) | Saved Track-1 checkpoints | `results/runs/probes/stage_a4_probes.json` | Cosine matrix $S_{k,k'}$, SVD rank, bucketed taboo rate |
