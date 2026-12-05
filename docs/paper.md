@@ -4,6 +4,8 @@
 Repository & Reproducible Artifacts: [github.com/M1Vj/synaploop](https://github.com/M1Vj/synaploop)  
 Pre-Registered Protocol: [PREREGISTRATION.md](../PREREGISTRATION.md) · License: [Apache-2.0](../LICENSE)
 
+> **AI Involvement Disclosure:** AI coding and research agents were heavily involved across ideation, literature synthesis, mathematical formulation, software implementation, remote GPU experiment orchestration, statistical verification, figure compilation, adversarial auditing, and manuscript drafting under the human author's direction, oversight, and release approval. See [Section 8: AI Involvement & Transparency Disclosure](#8-ai-involvement--transparency-disclosure).
+
 ---
 
 ## Abstract
@@ -664,6 +666,19 @@ Every claim in this manuscript is bound to its pre-registered kill criterion and
 2. **Capacity Trade-Off vs. Unbounded Depth History.** Maintaining $\Phi_{k,j}$ implicitly in fixed $d_f \times d_f$ matrices trades exact lossless recall of arbitrary past depth activations (as in `InfiLoop`'s $O(K L d)$ cache) for $O(1)$ depth memory and non-commutative state overwriting. KC-2 directly tests whether this inductive bias yields superior accuracy or serves primarily as a constant-memory approximation.
 3. **Frozen Backbone Constraint in Track 2.** Keeping `ByteDance/Ouro-1.4B` 100% frozen isolates the causal plasticity retrofit under strict `4.20M` parity with `RLD`, but prevents the slow weights $\Theta_{\text{slow}}$ from co-adapting with $W_f^{(k)}$ during pre-training. Joint pre-training of billion-scale SYNAPLOOP LoopLMs remains future work.
 4. **Benchmark Scope.** Track 1 focuses on exact, programmatically verifiable combinatorial and algebraic benchmarks (`sudoku-extreme`, Random 3-SAT, $S_5$); high-variance small $N$ benchmarks such as ARC-AGI are intentionally excluded to preserve statistical power.
+
+---
+
+## 8. AI Involvement & Transparency Disclosure
+
+This research artifact was developed with **heavy AI involvement** throughout its full lifecycle. Under the human author's direction, supervision, scope control, and final release approval, AI coding and research agents substantially contributed to:
+
+1. **Ideation & Literature Review:** Surveying recent recurrent-depth, looped-transformer, and fast-weight-programmer literature, mapping prior-art boundaries, and formulating the initial pre-registered hypotheses and kill criteria.
+2. **Mathematical Derivation & Software Implementation:** Drafting formal proofs (Proposition 1, Lemma 1, Theorem 1), implementing `UnifiedSynapLoopPlasticity`, Track-1/Track-2 training and evaluation pipelines, matched iso-parameter/iso-FLOP baselines, and automated CPU property/oracle test suites.
+3. **Remote GPU Orchestration & Diagnostics:** Launching, resuming, and monitoring remote GPU experiment bursts, diagnosing empirical failure modes (including Stage A1 Attempt 1 readout attenuation), and compiling deterministic JSON manifests, tables, and publication figures.
+4. **Statistical Verification, Adversarial Auditing & Manuscript Writing:** Running paired bootstrap/McNemar verification, automated numeric-to-prose cross-checking (`scripts/verify_paper_numbers.py`), live GitHub Flavored Markdown and privacy audits, and drafting and editing both this manuscript and repository documentation.
+
+All reported experimental numbers are bound mechanically to immutable committed JSON manifests (`results/runs/`), verified by automated unit and parity checks (`tests/`, `scripts/verify_paper_numbers.py`), and reviewed by the human author, who retains sole responsibility for scientific accuracy, ethical compliance, and public release decisions.
 
 ---
 

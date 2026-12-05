@@ -9,6 +9,8 @@
 [![Protocol: Pre-Registered](https://img.shields.io/badge/Protocol-Pre--Registered-2B8A3E.svg)](PREREGISTRATION.md)
 [![CPU Tests: Verified](https://img.shields.io/badge/CPU_Tests-Property_%2B_E2E_%2B_Verifier-2B8A3E.svg)](tests/)
 
+> **AI Involvement & Transparency Disclosure:** This repository, its experiments, and its accompanying manuscript were produced with **heavy AI involvement** across ideation, literature review, experimental design, software implementation, remote GPU orchestration, statistical verification, figure generation, adversarial auditing, and writing under the human author's direction, oversight, and release approval. See [AI Involvement & Transparency Disclosure](#ai-involvement--transparency-disclosure) below.
+
 ---
 
 ## Abstract & Overview
@@ -317,6 +319,19 @@ synaploop/
 ├── tests/                        # Mathematical, causal, parity, oracle, e2e & verifier test suites
 └── results/                      # Immutable JSON run manifests, summary.json, tables.md, hashes
 ```
+
+---
+
+## AI Involvement & Transparency Disclosure
+
+This work involves **heavy AI assistance** across the entire research and engineering workflow. Under the human author's direction, oversight, and final release approval, AI coding and research agents were used extensively for:
+
+- **Ideation & Literature Synthesis:** Reviewing looped-transformer and fast-weight-programmer prior art and drafting the pre-registered experimental protocol ([PREREGISTRATION.md](PREREGISTRATION.md)).
+- **Implementation & Testing:** Writing the PyTorch core (`src/synaploop/`), matched baselines, exact combinatorial/math oracles, and the automated CPU verification suite (`tests/`).
+- **Remote GPU Experiment Orchestration & Analysis:** Managing remote GPU training/evaluation bursts, running mechanistic probes, computing paired bootstrap and exact McNemar statistics, and generating deterministic tables and Okabe-Ito figures (`scripts/build_tables_figures.py`).
+- **Adversarial Auditing & Writing:** Auditing code-to-paper fidelity, live GitHub Flavored Markdown rendering, and privacy hygiene, as well as drafting and editing [docs/paper.md](docs/paper.md) and this README.
+
+Every empirical claim is generated from committed JSON manifests (`results/runs/`) and enforced by [scripts/verify_paper_numbers.py](scripts/verify_paper_numbers.py). The human author directs all goals, verifies deliverables, and bears final responsibility for release.
 
 ---
 
