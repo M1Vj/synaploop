@@ -341,11 +341,14 @@ def test_build_tables_figures_partial_real_manifests(tmp_path: Path) -> None:
     summary = _assert_valid_json_artifacts(results_dir, figures_dir)
     assert summary["manifest_count"] == len(real_files)
     assert "sudoku" in summary["track1"]
+    assert "early_gate_a1" in summary["kill_criteria"]
+    assert "early_gate_a1_retry" in summary["kill_criteria"]
 
     md_text = (results_dir / "tables.md").read_text(encoding="utf-8")
     _assert_valid_gfm_tables(md_text)
     assert "FlatLoop" in md_text
     assert "Loop-FiLM" in md_text
+    assert "SYNAPLOOP (Attempt 1)" in md_text
 
     _assert_valid_figures(figures_dir)
 
@@ -428,3 +431,192 @@ def test_figure_layout_zero_bbox_overlap(tmp_path: Path, monkeypatch: pytest.Mon
     assert set(overlap_reports.keys()) == set(EXPECTED_FIGURE_STEMS)
     for stem, issues in overlap_reports.items():
         assert issues == [], f"Layout overlaps detected in {stem}: {issues}"
+
+
+def test_stage_a1_attempt1_and_retry1_coexist_with_stage_a4_taboo_by_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Attempt 1 (stage='a1') and Retry 1 (stage='a1_retry') coexist without overwriting or averaging,
+    compute separate early_gate_a1 & early_gate_a1_retry, integrate stage_a4_probes.json taboo_by_bucket,
+    and render zero-overlap figures."""
+    plot_style = _load_script("synaploop_plot_style_retry", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_retry", "build_tables_figures.py")
+
+    src_track1 = REPO_ROOT / "results" / "runs" / "track1"
+    real_files = sorted(src_track1.glob("*.json"))
+    assert len(real_files) >= 3, "Expected real Stage A1 Attempt 1 manifests"
+
+    results_dir = tmp_path / "results"
+    figures_dir = tmp_path / "figures"
+    dst_track1 = results_dir / "runs" / "track1"
+    dst_track1.mkdir(parents=True, exist_ok=True)
+    for f in real_files:
+        shutil.copy2(f, dst_track1 / f.name)
+
+    # Synthetic Bounded Diagnostic Retry 1 (stage='a1_retry', arm='synaploop', seed=42)
+    # Use N=5000 bits to pair cleanly with real Attempt 1 FlatLoop & Loop-FiLM masks
+    def _retry_k_entry(K: int, n_ok: int, b0_ok: int, b14_ok: int, bge5_ok: int) -> Dict[str, Any]:
+        return {
+            "K": K,
+            "num_examples": 5000,
+            "exact_acc": round(n_ok / 5000.0, 6),
+            "token_acc": 0.59,
+            "loss": 0.30,
+            "wf_frob_max": 1.85,
+            "has_nan_or_inf": False,
+            "correct_bits": "1" * n_ok + "0" * (5000 - n_ok),
+            "stratified": {
+                "backtrack_0": {"count": 1245, "exact_acc": round(b0_ok / 1245.0, 6), "correct_bits": "1" * b0_ok + "0" * (1245 - b0_ok)},
+                "backtrack_1_4": {"count": 884, "exact_acc": round(b14_ok / 884.0, 6), "correct_bits": "1" * b14_ok + "0" * (884 - b14_ok)},
+                "backtrack_ge5": {"count": 2871, "exact_acc": round(bge5_ok / 2871.0, 6), "correct_bits": "1" * bge5_ok + "0" * (2871 - bge5_ok)},
+            },
+        }
+
+    K = 64
+    grid = np.arange(K, dtype=np.float64)
+    phase = np.floor(grid / 20.0)
+    same_p = (phase[:, None] == phase[None, :]).astype(np.float64)
+    cos_mat = np.clip(0.80 * same_p * np.exp(-np.abs(grid[:, None] - grid[None, :]) / 16.0) + 0.22 * (1.0 - same_p), -0.1, 1.0)
+    np.fill_diagonal(cos_mat, 1.0)
+    cos_mat = 0.5 * (cos_mat + cos_mat.T)
+    wf_frob_retry = (1.65 * (1.0 - np.exp(-(grid + 1.0) / 10.0)) + 0.12).tolist()
+    erank_retry = (2.8 + 6.5 * (1.0 - np.exp(-(grid + 1.0) / 12.0))).tolist()
+    taboo_retry = (0.05 + 0.35 * (1.0 - np.exp(-grid / 18.0))).tolist()
+
+    write_run_manifest(
+        dst_track1 / "a1_retry_sudoku_synaploop_seed42.json",
+        {
+            "stage": "a1_retry",
+            "track": "track1",
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "timestamp_utc": "2026-12-06T00:00:00+00:00",
+            "param_count": 25_333_172,
+            "flops_per_loop": 4_204_869_632,
+            "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            "wall_seconds": 1410.5,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "4": _retry_k_entry(4, 210, 180, 25, 5),
+                    "8": _retry_k_entry(8, 360, 260, 75, 25),
+                    "16": _retry_k_entry(16, 550, 360, 130, 60),
+                    "32": _retry_k_entry(32, 700, 440, 175, 85),
+                    "64": _retry_k_entry(64, 820, 490, 210, 120),  # 16.40% -> +7.80% vs FlatLoop (8.60%)
+                    "128": _retry_k_entry(128, 860, 505, 220, 135),  # 17.20%
+                }
+            },
+            "counterfactuals": {
+                "K": K,
+                "clean_exact_acc": 0.164,
+                "batch_shuffle_exact_acc": 0.084,
+                "freeze_wf_exact_acc": 0.118,
+                "batch_shuffle_drop": 0.080,  # >= 5.0% PASS
+                "freeze_wf_drop": 0.046,
+                "mean_offdiag_cosine_after_k2": 0.48,
+                "wf_cosine_matrix": [[round(float(v), 5) for v in row] for row in cos_mat.tolist()],
+                "wf_frob_by_step": [round(float(v), 5) for v in wf_frob_retry],
+                "wf_frob_max": 1.85,
+                "effective_rank_by_step": [round(float(v), 5) for v in erank_retry],
+                "taboo_trigger_rate_by_step": [round(float(v), 5) for v in taboo_retry],
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            },
+        },
+    )
+
+    # Synthetic Stage A4 probe with taboo_by_bucket across backtrack_0 / backtrack_1_4 / backtrack_ge5
+    probes_dir = results_dir / "runs" / "probes"
+    probes_dir.mkdir(parents=True, exist_ok=True)
+    b0_curve = (0.04 + 0.08 * (1.0 - np.exp(-grid / 20.0))).tolist()
+    b14_curve = (0.06 + 0.22 * (1.0 - np.exp(-grid / 16.0))).tolist()
+    bge5_curve = (0.08 + 0.46 * (1.0 - np.exp(-grid / 14.0))).tolist()
+    probe_payload = {
+        "timestamp_utc": "2026-12-06T01:00:00+00:00",
+        "git_sha": "testsha",
+        "probe_count": 1,
+        "probes": [
+            {
+                "source": "checkpoint",
+                "checkpoint_name": "a1_retry_sudoku_synaploop_seed42.pt",
+                "stage": "a1_retry",
+                "task": "sudoku",
+                "arm": "synaploop",
+                "seed": 42,
+                "K": K,
+                "probe_k": K,
+                "clean_exact_acc": 0.164,
+                "batch_shuffle_exact_acc": 0.084,
+                "freeze_wf_exact_acc": 0.118,
+                "batch_shuffle_drop": 0.080,
+                "freeze_wf_drop": 0.046,
+                "mean_offdiag_cosine_after_k2": 0.48,
+                "wf_cosine_matrix": [[round(float(v), 5) for v in row] for row in cos_mat.tolist()],
+                "wf_frob_by_step": [round(float(v), 5) for v in wf_frob_retry],
+                "wf_frob_max": 1.85,
+                "effective_rank_by_step": [round(float(v), 5) for v in erank_retry],
+                "taboo_trigger_rate_by_step": [round(float(v), 5) for v in taboo_retry],
+                "taboo_by_bucket": {
+                    "backtrack_0": {"count": 256, "mean_taboo_rate": round(float(np.mean(b0_curve)), 6), "taboo_rate_by_step": [round(float(v), 6) for v in b0_curve]},
+                    "backtrack_1_4": {"count": 256, "mean_taboo_rate": round(float(np.mean(b14_curve)), 6), "taboo_rate_by_step": [round(float(v), 6) for v in b14_curve]},
+                    "backtrack_ge5": {"count": 256, "mean_taboo_rate": round(float(np.mean(bge5_curve)), 6), "taboo_rate_by_step": [round(float(v), 6) for v in bge5_curve]},
+                },
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            }
+        ],
+    }
+    (probes_dir / "stage_a4_probes.json").write_text(json.dumps(probe_payload, indent=2) + "\n", encoding="utf-8")
+
+    overlap_reports: Dict[str, List[str]] = {}
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        stem = Path(base_path).stem
+        overlap_reports[stem] = plot_style.check_figure_layout_no_overlap(fig)
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+    rc = build_tf.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    )
+    assert rc == 0
+
+    summary = _assert_valid_json_artifacts(results_dir, figures_dir)
+    sud = summary["track1"]["sudoku"]
+    assert "synaploop" in sud and "synaploop_a1_retry" in sud
+    # Strict non-overwriting / non-averaging checks!
+    assert sud["synaploop"]["64"]["mean"] == pytest.approx(0.0948, abs=1e-4)
+    assert sud["synaploop"]["128"]["mean"] == pytest.approx(0.0968, abs=1e-4)
+    assert sud["synaploop_a1_retry"]["64"]["mean"] == pytest.approx(0.1640, abs=1e-4)
+    assert sud["synaploop_a1_retry"]["128"]["mean"] == pytest.approx(0.1720, abs=1e-4)
+
+    kc = summary["kill_criteria"]
+    assert kc["early_gate_a1"]["verdict"] == "FAIL"
+    assert kc["early_gate_a1"]["batch_shuffle_drop_k64"] == pytest.approx(0.0, abs=1e-6)
+    assert kc["early_gate_a1_retry"]["verdict"] == "PASS"
+    assert kc["early_gate_a1_retry"]["batch_shuffle_drop_k64"] == pytest.approx(0.08, abs=1e-6)
+
+    probe_sum = summary["mechanistic_probe_summary"]
+    assert set(probe_sum["taboo_by_bucket"].keys()) == {"backtrack_0", "backtrack_1_4", "backtrack_ge5"}
+    assert set(probe_sum["by_stage"].keys()) == {"a1", "a1_retry"}
+
+    md_text = (results_dir / "tables.md").read_text(encoding="utf-8")
+    _assert_valid_gfm_tables(md_text)
+    assert "SYNAPLOOP (Attempt 1)" in md_text
+    assert "SYNAPLOOP (Retry 1)" in md_text
+    assert "Early Gate (Stage A1) — Attempt 1" in md_text
+    assert "Early Gate (Stage A1 — Retry 1)" in md_text
+    assert "Difficulty-Stratified Anti-Hebbian Taboo Activation" in md_text
+
+    _assert_valid_figures(figures_dir)
+    for stem in ("fig1_track1_depth_extrapolation", "fig2_ablation_and_backtracking", "fig4_mechanistic_wf_phase"):
+        svg = (figures_dir / f"{stem}.svg").read_text(encoding="utf-8")
+        assert "SYNAPLOOP (Attempt 1)" in svg, f"Missing Attempt 1 label in {stem}.svg"
+        assert "SYNAPLOOP (Retry 1)" in svg, f"Missing Retry 1 label in {stem}.svg"
+    fig4_svg = (figures_dir / "fig4_mechanistic_wf_phase.svg").read_text(encoding="utf-8")
+    assert "0 BT" in fig4_svg and "1–4 BT" in fig4_svg
+
+    for stem, issues in overlap_reports.items():
+        assert issues == [], f"Layout overlaps detected in {stem} (Attempt 1 + Retry 1 + probes): {issues}"

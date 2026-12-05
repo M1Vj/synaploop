@@ -204,8 +204,8 @@ def test_verify_catches_fabricated_missing_manifest(tmp_path: Path) -> None:
     )
 
     text = paper_dst.read_text(encoding="utf-8")
-    target = "| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |"
-    replacement = "| **`SYNAPLOOP` (Full)** | 42.00% | PENDING | PENDING | PENDING | PENDING | PENDING |"
+    target = "| **`SYNAPLOOP` (Attempt 1)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |"
+    replacement = "| **`SYNAPLOOP` (Attempt 1)** | 42.00% | PENDING | PENDING | PENDING | PENDING | PENDING |"
     assert target in text
     paper_dst.write_text(text.replace(target, replacement, 1), encoding="utf-8")
 
@@ -439,3 +439,171 @@ def test_verify_catches_broken_links_and_passes_strict_when_complete(tmp_path: P
     )
     assert strict_report["passed"] is True, f"Strict verification failed: {strict_report['errors']}"
     assert strict_report["pending_markers_total"] == 0
+
+
+def test_sync_and_verify_attempt1_retry1_and_stage_a4_probes_coexistence(tmp_path: Path) -> None:
+    """Attempt 1 + Retry 1 + stage_a4_probes.json sync idempotently without overwriting/averaging and verify cleanly."""
+    import json
+    import numpy as np
+
+    build_mod = _load_script("synaploop_btf_coexist", "build_tables_figures.py")
+    sync_mod = _load_script("synaploop_sync_coexist", "sync_paper_results.py")
+    verify_mod = _load_script("synaploop_verify_coexist", "verify_paper_numbers.py")
+
+    paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+    results_dir = tmp_path / "results"
+    dst_track1 = results_dir / "runs" / "track1"
+    dst_track1.mkdir(parents=True, exist_ok=True)
+
+    # Copy committed real Stage A1 Attempt 1 manifests
+    for f in sorted((REPO_ROOT / "results" / "runs" / "track1").glob("*.json")):
+        shutil.copy2(f, dst_track1 / f.name)
+
+    def _retry_k(K: int, n_ok: int, b0: int, b14: int, bge5: int) -> Dict[str, Any]:
+        return {
+            "K": K,
+            "num_examples": 5000,
+            "exact_acc": round(n_ok / 5000.0, 6),
+            "token_acc": 0.585,
+            "loss": 0.31,
+            "wf_frob_max": 1.92,
+            "has_nan_or_inf": False,
+            "correct_bits": "1" * n_ok + "0" * (5000 - n_ok),
+            "stratified": {
+                "backtrack_0": {"count": 1245, "exact_acc": round(b0 / 1245.0, 6), "correct_bits": "1" * b0 + "0" * (1245 - b0)},
+                "backtrack_1_4": {"count": 884, "exact_acc": round(b14 / 884.0, 6), "correct_bits": "1" * b14 + "0" * (884 - b14)},
+                "backtrack_ge5": {"count": 2871, "exact_acc": round(bge5 / 2871.0, 6), "correct_bits": "1" * bge5 + "0" * (2871 - bge5)},
+            },
+        }
+
+    write_run_manifest(
+        dst_track1 / "a1_retry_sudoku_synaploop_seed42.json",
+        {
+            "stage": "a1_retry",
+            "track": "track1",
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "timestamp_utc": "2026-12-06T00:00:00+00:00",
+            "param_count": 25_333_172,
+            "flops_per_loop": 4_204_869_632,
+            "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            "wall_seconds": 1390.25,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "4": _retry_k(4, 200, 175, 20, 5),
+                    "8": _retry_k(8, 340, 250, 70, 20),
+                    "16": _retry_k(16, 520, 350, 120, 50),
+                    "32": _retry_k(32, 680, 430, 170, 80),
+                    "64": _retry_k(64, 790, 480, 200, 110),  # 15.80%
+                    "128": _retry_k(128, 835, 495, 215, 125),  # 16.70%
+                }
+            },
+            "counterfactuals": {
+                "K": 64,
+                "clean_exact_acc": 0.158,
+                "batch_shuffle_exact_acc": 0.088,
+                "freeze_wf_exact_acc": 0.112,
+                "batch_shuffle_drop": 0.070,
+                "freeze_wf_drop": 0.046,
+                "mean_offdiag_cosine_after_k2": 0.51,
+                "wf_frob_max": 1.92,
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            },
+        },
+    )
+
+    probes_dir = results_dir / "runs" / "probes"
+    probes_dir.mkdir(parents=True, exist_ok=True)
+    probe_payload = {
+        "timestamp_utc": "2026-12-06T01:00:00+00:00",
+        "git_sha": "testsha",
+        "probe_count": 1,
+        "probes": [
+            {
+                "source": "checkpoint",
+                "checkpoint_name": "a1_retry_sudoku_synaploop_seed42.pt",
+                "stage": "a1_retry",
+                "task": "sudoku",
+                "arm": "synaploop",
+                "seed": 42,
+                "K": 64,
+                "probe_k": 64,
+                "clean_exact_acc": 0.158,
+                "batch_shuffle_exact_acc": 0.088,
+                "freeze_wf_exact_acc": 0.112,
+                "batch_shuffle_drop": 0.070,
+                "freeze_wf_drop": 0.046,
+                "mean_offdiag_cosine_after_k2": 0.51,
+                "wf_frob_max": 1.92,
+                "taboo_by_bucket": {
+                    "backtrack_0": {"count": 256, "mean_taboo_rate": 0.0912, "taboo_rate_by_step": [0.0912] * 8},
+                    "backtrack_1_4": {"count": 256, "mean_taboo_rate": 0.2145, "taboo_rate_by_step": [0.2145] * 8},
+                    "backtrack_ge5": {"count": 256, "mean_taboo_rate": 0.4321, "taboo_rate_by_step": [0.4321] * 8},
+                },
+                "has_nan_or_inf": False,
+                "has_wf_state": True,
+            }
+        ],
+    }
+    (probes_dir / "stage_a4_probes.json").write_text(json.dumps(probe_payload, indent=2) + "\n", encoding="utf-8")
+
+    # Build figures + summary.json, then sync twice (idempotency check) and verify
+    assert build_mod.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    ) == 0
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    res_second = sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    assert res_second["changed_files"] == []
+
+    report = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert report["passed"] is True, f"Coexistence verification failed: {report['errors']}"
+
+    paper_txt = paper_dst.read_text(encoding="utf-8")
+    readme_txt = readme_dst.read_text(encoding="utf-8")
+    for doc_name, txt in (("paper.md", paper_txt), ("README.md", readme_txt)):
+        assert "**`SYNAPLOOP` (Attempt 1)**" in txt, f"Missing Attempt 1 in {doc_name}"
+        assert "**`SYNAPLOOP` (Retry 1)**" in txt, f"Missing Retry 1 in {doc_name}"
+        assert "9.48%" in txt and "9.68%" in txt, f"Attempt 1 metrics overwritten in {doc_name}"
+        assert "15.80%" in txt and "16.70%" in txt, f"Retry 1 metrics missing in {doc_name}"
+        assert "**Early Gate (Stage A1 — Attempt 1)**" in txt
+        assert "**Early Gate (Stage A1 — Retry 1)**" in txt
+
+    # Stage A4 taboo_by_bucket values must be synced into paper.md
+    assert "0.0912 (N=256)" in paper_txt
+    assert "0.2145 (N=256)" in paper_txt
+    assert "0.4321 (N=256)" in paper_txt
+
+    # Corrupting a Retry 1 cell or taboo_by_bucket rate must fail verification
+    paper_dst.write_text(paper_txt.replace("0.4321 (N=256)", "0.9999 (N=256)", 1), encoding="utf-8")
+    bad_report = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert bad_report["passed"] is False
+    assert any("taboo" in err for err in bad_report["errors"])

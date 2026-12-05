@@ -36,16 +36,19 @@ if str(SRC_ROOT) not in sys.path:
 
 from synaploop.manifest import (  # noqa: E402
     _decode_correct_mask,
+    _get_k_entry,
     evaluate_kill_criteria,
     load_all_manifests,
     paired_bootstrap_ci,
 )
 
 
+RETRY_ARM_KEY = "synaploop_a1_retry"
+
 TRACK1_STAGE_A1_ARMS: Tuple[Tuple[str, str], ...] = (
     ("flatloop", "`FlatLoop`"),
     ("loop_film", "`Loop-FiLM`"),
-    ("synaploop", "**`SYNAPLOOP` (Full)**"),
+    ("synaploop", "**`SYNAPLOOP` (Attempt 1)**"),
 )
 
 TRACK1_ALL_ARMS: Tuple[Tuple[str, str], ...] = (
@@ -169,11 +172,134 @@ def _fmt_hw(hw: Optional[Dict[str, Any]]) -> str:
     return f"{gpu} (`{amp}`)"
 
 
+def _infer_probe_stage(rec: Dict[str, Any]) -> str:
+    stage = str(rec.get("stage", "") or "").strip()
+    if stage and stage != "unknown":
+        return stage
+    ckpt = str(rec.get("checkpoint_name", "") or "").lower()
+    if ckpt.startswith("a1_retry_") or "a1_retry" in ckpt:
+        return "a1_retry"
+    if ckpt.startswith("a1_"):
+        return "a1"
+    if ckpt.startswith("a2"):
+        return ckpt.split("_", 1)[0]
+    return "unknown"
+
+
+def _evaluate_early_gate_for_stage(
+    manifests: List[Dict[str, Any]],
+    target_stage: str,
+    *,
+    n_resamples: int = 2000,
+    rho_max: float = 4.0,
+    fallback_non_retry: bool = False,
+) -> Dict[str, Any]:
+    """Evaluate Stage A1 Early Gate strictly for `target_stage` (`a1` or `a1_retry`)."""
+    def _pick(arm: str, *, stage_match: Optional[str], allow_fallback: bool) -> List[Dict[str, Any]]:
+        cands = [
+            m
+            for m in manifests
+            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
+        ]
+        if stage_match is not None:
+            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
+            if exact:
+                return exact
+            if not allow_fallback:
+                return []
+            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
+        return cands
+
+    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
+        by_seed: Dict[int, Dict[str, Any]] = {}
+        for m in sorted(
+            selected,
+            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
+        ):
+            by_seed[int(m.get("seed", 0))] = m
+        masks: List[np.ndarray] = []
+        means: List[float] = []
+        for seed in sorted(by_seed):
+            ent = _get_k_entry(by_seed[seed], 64)
+            if not ent:
+                continue
+            acc = ent.get("exact_acc", ent.get("accuracy"))
+            if acc is not None:
+                means.append(float(acc))
+            mk = _decode_correct_mask(ent)
+            if mk is not None and mk.size > 0:
+                masks.append(mk)
+        return (np.concatenate(masks) if masks else None), means
+
+    def _compare(
+        sc_a: Optional[np.ndarray], m_a: List[float], sc_b: Optional[np.ndarray], m_b: List[float]
+    ) -> Optional[Dict[str, Any]]:
+        if not m_a or not m_b:
+            return None
+        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
+            ci = paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
+            ci["level"] = "per_example_pooled"
+            ci["seed_mean_a"] = round(float(np.mean(m_a)), 6)
+            ci["seed_mean_b"] = round(float(np.mean(m_b)), 6)
+            return ci
+        ci = paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
+        ci["level"] = "seed_level"
+        return ci
+
+    syn_m = _pick("synaploop", stage_match=target_stage, allow_fallback=fallback_non_retry)
+    flat_m = _pick("flatloop", stage_match="a1", allow_fallback=True)
+    film_m = _pick("loop_film", stage_match="a1", allow_fallback=True)
+
+    syn_sc, syn_means = _extract_k64(syn_m)
+    flat_sc, flat_means = _extract_k64(flat_m)
+    film_sc, film_means = _extract_k64(film_m)
+
+    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
+    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
+
+    zero_nan: Optional[bool] = None
+    wf_frob_max: Optional[float] = None
+    shuffle_drop: Optional[float] = None
+    if syn_m:
+        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
+        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
+        cf = latest_syn.get("counterfactuals") or {}
+        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
+        zero_nan = not has_nan
+        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if v is not None]
+        wf_frob_max = max(frob_cands) if frob_cands else None
+        if cf.get("batch_shuffle_drop") is not None:
+            shuffle_drop = float(cf["batch_shuffle_drop"])
+
+    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
+        verdict = "PENDING"
+    else:
+        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
+        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
+        cf_ok = shuffle_drop >= 0.05
+        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
+
+    return {
+        "verdict": verdict,
+        "thresholds": {
+            "min_delta_vs_flatloop_k64": 0.025,
+            "min_delta_vs_loop_film_k64": 0.025,
+            "min_batch_shuffle_drop_k64": 0.05,
+            "max_wf_frob": rho_max,
+        },
+        "vs_flatloop_k64": vs_flat,
+        "vs_loop_film_k64": vs_film,
+        "zero_nan_inf": zero_nan,
+        "wf_frob_max": wf_frob_max,
+        "batch_shuffle_drop_k64": shuffle_drop,
+    }
+
+
 def _aggregate_track1_direct(
     manifests: List[Dict[str, Any]],
     n_resamples: int = 2000,
 ) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
-    """Aggregate Track 1 manifests identically to build_tables_figures.py."""
+    """Aggregate Track 1 manifests identically to build_tables_figures.py (separating a1 vs a1_retry)."""
     grouped: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
     raw_buckets: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = defaultdict(list)
 
@@ -182,6 +308,12 @@ def _aggregate_track1_direct(
             continue
         task = str(m.get("task", "unknown"))
         arm = str(m.get("arm", "unknown"))
+        stage = str(m.get("stage", ""))
+        agg_arm = (
+            RETRY_ARM_KEY
+            if (stage == "a1_retry" and arm == "synaploop")
+            else (f"{arm}_a1_retry" if stage == "a1_retry" else arm)
+        )
         by_k = (m.get("metrics") or {}).get("by_k") or {}
         for k_str, entry in by_k.items():
             if not isinstance(entry, dict):
@@ -190,18 +322,21 @@ def _aggregate_track1_direct(
                 k_val = int(k_str)
             except ValueError:
                 continue
-            raw_buckets[(task, arm, k_val)].append(
+            raw_buckets[(task, agg_arm, k_val)].append(
                 {
                     "seed": int(m.get("seed", 0)),
-                    "stage": str(m.get("stage", "")),
+                    "stage": stage,
+                    "timestamp_utc": str(m.get("timestamp_utc", "")),
                     "entry": entry,
                 }
             )
 
     for (task, arm, k_val), items in sorted(raw_buckets.items()):
         by_seed: Dict[int, Dict[str, Any]] = {}
-        for it in sorted(items, key=lambda d: (0 if d["stage"].startswith("a1") else 1, d["seed"])):
+        seed_stages: Dict[int, str] = {}
+        for it in sorted(items, key=lambda d: (0 if d["stage"].startswith("a1") else 1, d["timestamp_utc"], d["seed"])):
             by_seed[it["seed"]] = it["entry"]
+            seed_stages[it["seed"]] = it["stage"]
         seed_accs: List[float] = []
         masks: List[np.ndarray] = []
         strat_masks: Dict[str, List[np.ndarray]] = defaultdict(list)
@@ -244,6 +379,7 @@ def _aggregate_track1_direct(
             "seed_mean": round(float(np.mean(seed_accs)), 6) if seed_accs else ci["mean"],
             "n_seeds": len(by_seed),
             "seeds": sorted(by_seed.keys()),
+            "stages": sorted({st for st in seed_stages.values() if st}),
             "stratified": strat_agg,
         }
     return grouped
@@ -343,13 +479,22 @@ def load_experiment_state(
     if summary_data is not None:
         track1 = _normalize_summary_track1(summary_data.get("track1") or {})
         track2 = _normalize_summary_track2(summary_data.get("track2") or {})
-        kill_criteria = summary_data.get("kill_criteria") or evaluate_kill_criteria(
-            results_dir, n_resamples=n_resamples
+        kill_criteria = dict(
+            summary_data.get("kill_criteria") or evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
         )
     else:
         track1 = _aggregate_track1_direct(manifests, n_resamples=n_resamples)
         track2 = _aggregate_track2_direct(manifests, n_resamples=n_resamples)
         kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
+
+    # Always guarantee stage-isolated early_gate_a1 (Attempt 1) & early_gate_a1_retry (Retry 1)
+    if "early_gate_a1_retry" not in kill_criteria or summary_data is None:
+        kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
+            manifests, "a1", n_resamples=n_resamples, fallback_non_retry=True
+        )
+        kill_criteria["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
+            manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
+        )
 
     compute_summary_path = results_dir / "compute_summary.json"
     compute_summary: Optional[Dict[str, Any]] = None
@@ -364,7 +509,7 @@ def load_experiment_state(
     tables_md_path = results_dir / "tables.md"
     tables_md_exists = tables_md_path.is_file()
 
-    # Index Stage A1 Sudoku single-seed manifests (preferring stage='a1', else any sudoku seed42)
+    # Index Stage A1 Sudoku single-seed manifests cleanly separating Attempt 1 (`stage='a1'`) vs Retry 1 (`stage='a1_retry'`)
     stage_a1_manifests: Dict[str, Dict[str, Any]] = {}
     for m in sorted(
         manifests,
@@ -373,11 +518,15 @@ def load_experiment_state(
             str(d.get("timestamp_utc", "")),
         ),
     ):
-        if m.get("track") == "track1" and m.get("task") == "sudoku":
-            arm = str(m.get("arm", ""))
-            if arm in ("flatloop", "loop_film", "synaploop"):
-                if str(m.get("stage", "")) == "a1" or arm not in stage_a1_manifests:
-                    stage_a1_manifests[arm] = m
+        if m.get("track") != "track1" or m.get("task") != "sudoku":
+            continue
+        arm = str(m.get("arm", ""))
+        stage = str(m.get("stage", ""))
+        if stage == "a1_retry" and arm == "synaploop":
+            stage_a1_manifests[RETRY_ARM_KEY] = m
+        elif arm in ("flatloop", "loop_film", "synaploop") and stage != "a1_retry":
+            if stage == "a1" or arm not in stage_a1_manifests:
+                stage_a1_manifests[arm] = m
 
     probe_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
     probes_data: Optional[Dict[str, Any]] = None
@@ -438,8 +587,16 @@ def _stage_a1_row_metrics(m: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _stage_a1_arms_to_render(a1: Dict[str, Dict[str, Any]]) -> List[Tuple[str, str]]:
+    arms = list(TRACK1_STAGE_A1_ARMS)
+    if RETRY_ARM_KEY in a1:
+        arms.append((RETRY_ARM_KEY, "**`SYNAPLOOP` (Retry 1)**"))
+    return arms
+
+
 def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> str:
     a1 = state["stage_a1"]
+    a1_arms = _stage_a1_arms_to_render(a1)
     lines: List[str] = []
     if include_titles:
         lines.append(
@@ -452,11 +609,12 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ $K=64$ | Params | Wall Time | Hardware |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|")
-    for arm_key, label in TRACK1_STAGE_A1_ARMS:
+    for arm_key, label in a1_arms:
         m = a1.get(arm_key)
+        is_syn = arm_key in ("synaploop", RETRY_ARM_KEY)
         if m is None:
-            frob_cell = "PENDING" if arm_key == "synaploop" else "—"
-            shuf_cell = "PENDING" if arm_key == "synaploop" else "—"
+            frob_cell = "PENDING" if is_syn else "—"
+            shuf_cell = "PENDING" if is_syn else "—"
             lines.append(
                 f"| {label} | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | "
                 f"{frob_cell} | PENDING | {shuf_cell} | PENDING | PENDING | PENDING |"
@@ -470,14 +628,14 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         ]
         if rm["has_wf_state"] and rm["wf_frob_max"] is not None:
             frob_cell = f"{rm['wf_frob_max']:.4f}"
-        elif arm_key == "synaploop":
+        elif is_syn:
             frob_cell = f"{rm['wf_frob_max']:.4f}" if rm["wf_frob_max"] is not None else "PENDING"
         else:
             frob_cell = "—"
         nan_cell = "Yes" if rm["has_nan"] else "No"
         if rm["has_wf_state"] and rm["batch_shuffle_drop"] is not None:
             shuf_cell = _fmt_pct(float(rm["batch_shuffle_drop"]), signed=True)
-        elif arm_key == "synaploop":
+        elif is_syn:
             shuf_cell = (
                 _fmt_pct(float(rm["batch_shuffle_drop"]), signed=True)
                 if rm["batch_shuffle_drop"] is not None
@@ -509,7 +667,7 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         "Overall $K=64$ | Token Acc $K=64$ | Overall $K=128$ |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
-    for arm_key, label in TRACK1_STAGE_A1_ARMS:
+    for arm_key, label in a1_arms:
         m = a1.get(arm_key)
         if m is None:
             lines.append(f"| {label} | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |")
@@ -536,8 +694,7 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
     kc = state["kill_criteria"]
     a1 = state["stage_a1"]
 
-    def _early_gate_obs() -> str:
-        eg = kc["early_gate_a1"]
+    def _early_gate_obs(eg: Dict[str, Any], *, arm_tag: str = "`SYNAPLOOP`") -> str:
         parts: List[str] = []
         if "flatloop" in a1:
             k64 = ((a1["flatloop"].get("metrics") or {}).get("by_k") or {}).get("64") or {}
@@ -553,7 +710,7 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
             if eg.get("wf_frob_max") is not None:
                 parts.append(f"$\\max \\lVert W_f \\rVert_F$: {float(eg['wf_frob_max']):.4f}")
         else:
-            parts.append("`SYNAPLOOP`: PENDING")
+            parts.append(f"{arm_tag}: PENDING")
         return "; ".join(parts) if parts else "[PENDING_GPU_RESULTS]"
 
     def _kc1_obs() -> str:
@@ -602,44 +759,62 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
             parts.append(f"$K=8\\to 16$ drop: {_fmt_pct(float(cd))}")
         return "; ".join(parts) if parts else "[PENDING_GPU_RESULTS]"
 
-    rows = [
+    eg_thresh = (
+        "Zero `NaN`/`Inf` & $\\lVert W_f \\rVert_F < 4.0$ to $K=128$; "
+        "$\\ge +2.5\\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\\ge 5.0\\%$"
+    )
+    rows: List[Tuple[str, str, str, str]] = [
         (
-            "**Early Gate (Stage A1)**",
-            "Zero `NaN`/`Inf` & $\\lVert W_f \\rVert_F < 4.0$ to $K=128$; $\\ge +2.5\\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\\ge 5.0\\%$",
-            _early_gate_obs(),
+            "**Early Gate (Stage A1 — Attempt 1)**",
+            eg_thresh,
+            _early_gate_obs(kc["early_gate_a1"], arm_tag="`SYNAPLOOP` (Attempt 1)"),
             kc["early_gate_a1"]["verdict"],
         ),
-        (
-            "**KC-1 (Autonomous & Clock)**",
-            "Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\\ge +5.0\\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\\ge 2/3$ Track-1 tasks",
-            _kc1_obs(),
-            kc["kc1_autonomous_clock"]["verdict"],
-        ),
-        (
-            "**KC-2 (Non-Commutative)**",
-            "Beat `SynapLoop-Additive` & `InfiLoop` by $\\ge +3.0\\%$ at $K \\in \\{32, 64\\}$ on $\\ge 2/3$ Track-1 tasks",
-            _kc2_obs(),
-            kc["kc2_non_commutative"]["verdict"],
-        ),
-        (
-            "**KC-3 (Anti-Hebbian Taboo)**",
-            "Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\\ge +3.0\\%$ on Sudoku ($\\ge 5$ DLX BT) & 3-SAT ($\\alpha_c=4.26$)",
-            _kc3_obs(),
-            kc["kc3_anti_hebbian_taboo"]["verdict"],
-        ),
-        (
-            "**KC-4 (Phase-Switching)**",
-            "Off-diagonal $S_{k,k'}$ ($k \\ge 2$) $\\le 0.95$ AND batch-shuffle drop $\\ge 3.0\\%$",
-            _kc4_obs(),
-            kc["kc4_mechanistic_phase"]["verdict"],
-        ),
-        (
-            "**KC-5 (`Ouro-1.4B` Causal)**",
-            "Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\\ge +2.0\\%$ at $K \\in \\{12, 16\\}$ with $\\le 3.0\\%$ drop from $K=8 \\to 16$",
-            _kc5_obs(),
-            kc["kc5_ouro_causal_transfer"]["verdict"],
-        ),
     ]
+    eg_retry = kc.get("early_gate_a1_retry")
+    if RETRY_ARM_KEY in a1 and isinstance(eg_retry, dict):
+        rows.append(
+            (
+                "**Early Gate (Stage A1 — Retry 1)**",
+                eg_thresh,
+                _early_gate_obs(eg_retry, arm_tag="`SYNAPLOOP` (Retry 1)"),
+                eg_retry["verdict"],
+            )
+        )
+    rows.extend(
+        [
+            (
+                "**KC-1 (Autonomous & Clock)**",
+                "Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\\ge +5.0\\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\\ge 2/3$ Track-1 tasks",
+                _kc1_obs(),
+                kc["kc1_autonomous_clock"]["verdict"],
+            ),
+            (
+                "**KC-2 (Non-Commutative)**",
+                "Beat `SynapLoop-Additive` & `InfiLoop` by $\\ge +3.0\\%$ at $K \\in \\{32, 64\\}$ on $\\ge 2/3$ Track-1 tasks",
+                _kc2_obs(),
+                kc["kc2_non_commutative"]["verdict"],
+            ),
+            (
+                "**KC-3 (Anti-Hebbian Taboo)**",
+                "Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\\ge +3.0\\%$ on Sudoku ($\\ge 5$ DLX BT) & 3-SAT ($\\alpha_c=4.26$)",
+                _kc3_obs(),
+                kc["kc3_anti_hebbian_taboo"]["verdict"],
+            ),
+            (
+                "**KC-4 (Phase-Switching)**",
+                "Off-diagonal $S_{k,k'}$ ($k \\ge 2$) $\\le 0.95$ AND batch-shuffle drop $\\ge 3.0\\%$",
+                _kc4_obs(),
+                kc["kc4_mechanistic_phase"]["verdict"],
+            ),
+            (
+                "**KC-5 (`Ouro-1.4B` Causal)**",
+                "Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\\ge +2.0\\%$ at $K \\in \\{12, 16\\}$ with $\\le 3.0\\%$ drop from $K=8 \\to 16$",
+                _kc5_obs(),
+                kc["kc5_ouro_causal_transfer"]["verdict"],
+            ),
+        ]
+    )
 
     if paper_mode:
         lines = [
@@ -664,6 +839,18 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
     return "\n".join(lines)
 
 
+def _synaploop_track1_row_label(state: Dict[str, Any]) -> str:
+    """Use `SYNAPLOOP (Attempt 1)` when only Stage A1 manifests exist for Track 1, else `SYNAPLOOP (Full)`."""
+    t1_stages = {
+        str(m.get("stage", ""))
+        for m in state["manifests"]
+        if m.get("track") == "track1" and m.get("arm") == "synaploop" and str(m.get("stage", "")) != "a1_retry"
+    }
+    if t1_stages == {"a1"}:
+        return "**`SYNAPLOOP` (Attempt 1)**"
+    return "**`SYNAPLOOP` (Full)**"
+
+
 def _build_track1_multi_table(state: Dict[str, Any]) -> str:
     t1 = state["track1"]
     lines = [
@@ -683,11 +870,21 @@ def _build_track1_multi_table(state: Dict[str, Any]) -> str:
         ("s5", 64),
         ("s5", 128),
     )
-    for arm_key, label in TRACK1_ALL_ARMS:
+    arms_to_show: List[Tuple[str, str]] = [
+        (ak, _synaploop_track1_row_label(state) if ak == "synaploop" else lbl)
+        for ak, lbl in TRACK1_ALL_ARMS
+    ]
+    if RETRY_ARM_KEY in (t1.get("sudoku") or {}):
+        arms_to_show.append((RETRY_ARM_KEY, "**`SYNAPLOOP` (Retry 1)**"))
+
+    for arm_key, label in arms_to_show:
         row_cells = [label]
         for task, k_val in cols:
             if arm_key == "synaploop_random_kick" and task == "s5":
                 row_cells.append("— *(N/A)*")
+                continue
+            if arm_key == RETRY_ARM_KEY and (task != "sudoku" or k_val not in ((t1.get("sudoku") or {}).get(RETRY_ARM_KEY) or {})):
+                row_cells.append("— *(Stage A1 only)*")
                 continue
             ent = ((t1.get(task) or {}).get(arm_key) or {}).get(k_val)
             if not ent or ent.get("mean") is None:
@@ -712,9 +909,19 @@ def _build_backtrack_table(state: Dict[str, Any]) -> str:
         ("sudoku", "backtrack_ge5"),
         ("sat3", "alpha_critical"),
     )
-    for arm_key, label in TRACK1_BACKTRACK_ARMS:
+    arms_to_show: List[Tuple[str, str]] = [
+        (ak, _synaploop_track1_row_label(state) if ak == "synaploop" else lbl)
+        for ak, lbl in TRACK1_BACKTRACK_ARMS
+    ]
+    if RETRY_ARM_KEY in (t1.get("sudoku") or {}):
+        arms_to_show.append((RETRY_ARM_KEY, "**`SYNAPLOOP` (Retry 1)**"))
+
+    for arm_key, label in arms_to_show:
         row_cells = [label]
         for task, bucket in specs:
+            if arm_key == RETRY_ARM_KEY and task != "sudoku":
+                row_cells.append("— *(Stage A1 only)*")
+                continue
             k64 = ((t1.get(task) or {}).get(arm_key) or {}).get(64)
             bent = ((k64 or {}).get("stratified") or {}).get(bucket)
             if not bent or bent.get("mean") is None:
@@ -820,8 +1027,168 @@ def _build_compute_summary_table(state: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _build_mechanistic_probes_block(state: Dict[str, Any]) -> str:
+    """Render auto-synced mechanistic counterfactual & Stage A4 `taboo_by_bucket` telemetry."""
+    manifests = state["manifests"]
+    probes_file = state.get("probes") or {}
+    a4_probes = [r for r in (probes_file.get("probes") or []) if isinstance(r, dict)]
+
+    # Collect SYNAPLOOP counterfactual records preserving Attempt 1 vs Retry 1 vs Stage A4 probes separately
+    cf_entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for m in manifests:
+        if m.get("track") != "track1" or m.get("arm") != "synaploop":
+            continue
+        cf = m.get("counterfactuals") or {}
+        if cf.get("clean_exact_acc") is None:
+            continue
+        task = str(m.get("task", "unknown"))
+        stage = str(m.get("stage", "unknown"))
+        arm_lbl = (
+            "**`SYNAPLOOP` (Retry 1)**"
+            if stage == "a1_retry"
+            else ("**`SYNAPLOOP` (Attempt 1)**" if stage == "a1" else "**`SYNAPLOOP` (Full)**")
+        )
+        cf_entries[(task, arm_lbl)] = {
+            "source": f"manifest (`{stage}`)",
+            "K": cf.get("K", 64),
+            "clean_exact_acc": cf.get("clean_exact_acc"),
+            "batch_shuffle_exact_acc": cf.get("batch_shuffle_exact_acc"),
+            "batch_shuffle_drop": cf.get("batch_shuffle_drop"),
+            "freeze_wf_exact_acc": cf.get("freeze_wf_exact_acc"),
+            "freeze_wf_drop": cf.get("freeze_wf_drop"),
+            "mean_offdiag_cosine_after_k2": cf.get("mean_offdiag_cosine_after_k2"),
+            "wf_frob_max": cf.get("wf_frob_max"),
+        }
+
+    for rec in a4_probes:
+        if rec.get("arm") != "synaploop" or rec.get("clean_exact_acc") is None:
+            continue
+        task = str(rec.get("task", "unknown"))
+        stage = _infer_probe_stage(rec)
+        arm_lbl = (
+            "**`SYNAPLOOP` (Retry 1)**"
+            if stage == "a1_retry"
+            else ("**`SYNAPLOOP` (Attempt 1)**" if stage == "a1" else "**`SYNAPLOOP` (Full)**")
+        )
+        cf_entries[(task, arm_lbl)] = {
+            "source": "Stage A4 probe",
+            "K": rec.get("K", rec.get("probe_k", 64)),
+            "clean_exact_acc": rec.get("clean_exact_acc"),
+            "batch_shuffle_exact_acc": rec.get("batch_shuffle_exact_acc"),
+            "batch_shuffle_drop": rec.get("batch_shuffle_drop"),
+            "freeze_wf_exact_acc": rec.get("freeze_wf_exact_acc"),
+            "freeze_wf_drop": rec.get("freeze_wf_drop"),
+            "mean_offdiag_cosine_after_k2": rec.get("mean_offdiag_cosine_after_k2"),
+            "wf_frob_max": rec.get("wf_frob_max"),
+        }
+
+    lines: List[str] = [
+        "**Table 7a: SYNAPLOOP Mechanistic & Counterfactual Intervention Telemetry ($k = K/2$).**",
+        "",
+        "| Task | Arm | Source | $K$ | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze-$W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ ($k \\ge 2$) | $\\max \\lVert W_f \\rVert_F$ |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    if not cf_entries:
+        lines.append("| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | — | 64 | PENDING | PENDING | PENDING | PENDING | PENDING |")
+    else:
+        for (task, arm_lbl), rec in sorted(cf_entries.items()):
+            clean_s = _fmt_pct(rec.get("clean_exact_acc"))
+            shuf_s = f"{_fmt_pct(rec.get('batch_shuffle_exact_acc'))} ({_fmt_pct(rec.get('batch_shuffle_drop'), signed=True)})"
+            frz_s = f"{_fmt_pct(rec.get('freeze_wf_exact_acc'))} ({_fmt_pct(rec.get('freeze_wf_drop'), signed=True)})"
+            cos_v = rec.get("mean_offdiag_cosine_after_k2")
+            cos_s = f"{float(cos_v):.4f}" if cos_v is not None else "—"
+            frob_v = rec.get("wf_frob_max")
+            frob_s = f"{float(frob_v):.4f}" if frob_v is not None else "—"
+            cells = [
+                f"`{task}`",
+                arm_lbl,
+                str(rec["source"]),
+                str(rec["K"]),
+                clean_s,
+                shuf_s,
+                frz_s,
+                cos_s,
+                frob_s,
+            ]
+            lines.append("| " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
+
+    taboo_probes = [
+        rec for rec in a4_probes if isinstance(rec.get("taboo_by_bucket"), dict) and rec["taboo_by_bucket"]
+    ]
+    if taboo_probes:
+        lines.extend(
+            [
+                "",
+                "**Table 7b: Stage A4 Difficulty-Stratified Anti-Hebbian Taboo Activation (`results/runs/probes/stage_a4_probes.json`).**",
+                "",
+                "| Task | Arm | `0` BT Mean $s^{(k)}$ | `1–4` BT Mean $s^{(k)}$ | `≥5` BT Mean $s^{(k)}$ | Additional Buckets |",
+                "|---|---|---:|---:|---:|---|",
+            ]
+        )
+        for rec in taboo_probes:
+            task = str(rec.get("task", "unknown"))
+            stage = _infer_probe_stage(rec)
+            arm_raw = str(rec.get("arm", "unknown"))
+            if arm_raw == "synaploop":
+                arm_lbl = (
+                    "**`SYNAPLOOP` (Retry 1)**"
+                    if stage == "a1_retry"
+                    else ("**`SYNAPLOOP` (Attempt 1)**" if stage == "a1" else "**`SYNAPLOOP` (Full)**")
+                )
+            else:
+                arm_lbl = f"`{arm_raw}`"
+            tb = rec["taboo_by_bucket"]
+
+            def _fmt_bucket(bkey: str) -> str:
+                b = tb.get(bkey)
+                if not isinstance(b, dict) or b.get("mean_taboo_rate") is None:
+                    return "—"
+                cnt = b.get("count")
+                cnt_s = f" (N={int(cnt)})" if isinstance(cnt, int) else ""
+                return f"{float(b['mean_taboo_rate']):.4f}{cnt_s}"
+
+            extras = [
+                f"`{bk}`={float(bv['mean_taboo_rate']):.4f}"
+                for bk, bv in sorted(tb.items())
+                if bk not in ("backtrack_0", "backtrack_1_4", "backtrack_ge5")
+                and isinstance(bv, dict)
+                and bv.get("mean_taboo_rate") is not None
+            ]
+            cells = [
+                f"`{task}`",
+                arm_lbl,
+                _fmt_bucket("backtrack_0"),
+                _fmt_bucket("backtrack_1_4"),
+                _fmt_bucket("backtrack_ge5"),
+                "; ".join(extras) if extras else "—",
+            ]
+            lines.append("| " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
+    else:
+        lines.extend(
+            [
+                "",
+                "*Difficulty-stratified `taboo_by_bucket` telemetry (`backtrack_0` / `backtrack_1_4` / `backtrack_ge5`) populates automatically once `results/runs/probes/stage_a4_probes.json` is committed.*",
+            ]
+        )
+    return "\n".join(lines)
+
+
 def _build_figure_block(block_id: str, state: Dict[str, Any]) -> str:
     fname, alt, caption = FIGURE_SPECS[block_id]
+    if block_id == "PAPER_FIG4":
+        probes_file = state.get("probes") or {}
+        has_bucket_taboo = any(
+            isinstance(r, dict) and bool(r.get("taboo_by_bucket"))
+            for r in (probes_file.get("probes") or [])
+        )
+        has_retry = RETRY_ARM_KEY in state["stage_a1"]
+        extras: List[str] = []
+        if has_retry:
+            extras.append("Overlays Stage A1 Attempt 1 and Bounded Diagnostic Retry 1 side-by-side without averaging.")
+        if has_bucket_taboo:
+            extras.append("Panel (c) displays difficulty-stratified `taboo_by_bucket` curves (`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`.")
+        if extras:
+            caption = caption[:-1] + " " + " ".join(extras) + "*"
     if state["existing_figures"].get(fname, False):
         return f"![{alt}](figures/{fname})\n\n{caption}"
     return (
@@ -848,14 +1215,24 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
     hw_desc = ", ".join(f"`{g}`" for g in gpu_names) if gpu_names else "`PENDING`"
     a1_done = [arm for arm in ("flatloop", "loop_film", "synaploop") if arm in a1]
     a1_pending = [arm for arm in ("flatloop", "loop_film", "synaploop") if arm not in a1]
+    has_retry = RETRY_ARM_KEY in a1
     t2_done = sum(len(v) for v in t2.values())
 
-    # Check if all Track-1 and Track-2 core cells + kill criteria are resolved
+    # Check if all 6 canonical pre-registered gates and Track 1/2 core cells are resolved
     kc = state["kill_criteria"]
+    primary_kc_keys = (
+        "early_gate_a1",
+        "kc1_autonomous_clock",
+        "kc2_non_commutative",
+        "kc3_anti_hebbian_taboo",
+        "kc4_mechanistic_phase",
+        "kc5_ouro_causal_transfer",
+    )
     any_kc_pending = any(
-        isinstance(v, dict) and v.get("verdict") == "PENDING" for v in kc.values()
+        isinstance(kc.get(k), dict) and kc[k].get("verdict") == "PENDING" for k in primary_kc_keys
     )
     all_complete = (not a1_pending) and (not any_kc_pending) and bool(t1) and (t2_done >= 20)
+    retry_clause = " Stage A1 Retry 1 (`stage=\"a1_retry\"`): committed." if has_retry else ""
 
     if paper_mode:
         if all_complete:
@@ -863,13 +1240,14 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
                 f"> **Auto-Synced Manifest Status:** `{n_manifests}` committed run manifest(s) verified under "
                 f"`results/runs/` on {hw_desc} (`{total_wall:,.2f} s` / `{total_wall / 3600.0:.2f} GPU-hours` total). "
                 f"All Stage A1, Track 1, and Track 2 (`Ouro-1.4B`) result cells (`{t2_done}` Track-2 cells) "
-                f"and pre-registered kill criteria are populated directly from immutable JSON manifests."
+                f"and pre-registered kill criteria are populated directly from immutable JSON manifests.{retry_clause}"
             )
         return (
             f"> **Auto-Synced Manifest Status:** `{n_manifests}` committed run manifest(s) verified under "
             f"`results/runs/` on {hw_desc} (`{total_wall:,.2f} s` / `{total_wall / 3600.0:.2f} GPU-hours` total). "
-            f"Stage A1 populated: {', '.join(f'`{a}`' for a in a1_done) if a1_done else 'none'}; "
-            f"Stage A1 pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'}. "
+            f"Stage A1 Attempt 1 populated: {', '.join(f'`{a}`' for a in a1_done) if a1_done else 'none'}; "
+            f"Stage A1 Attempt 1 pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'}."
+            f"{retry_clause} "
             f"Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `{t2_done}`. "
             f"All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed."
         )
@@ -879,15 +1257,16 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
             f"> **Live Experiment Status (Auto-Synced from `results/runs/`):** "
             f"`{n_manifests}` committed GPU manifest(s) verified ({hw_desc}; `{total_wall:,.2f} s` wall time). "
             f"Stage A1 Sudoku-Extreme (**3/3**), Track 1, and Track 2 (`Ouro-1.4B`) tables and kill-criteria "
-            f"verdicts are fully synchronized from committed JSON manifests."
+            f"verdicts are fully synchronized from committed JSON manifests.{retry_clause}"
         )
 
     return (
         f"> **Live Experiment Status (Auto-Synced from `results/runs/`):** "
         f"`{n_manifests}` committed GPU manifest(s) verified ({hw_desc}; `{total_wall:,.2f} s` wall time). "
-        f"Stage A1 Sudoku-Extreme completed: **{len(a1_done)}/3** "
+        f"Stage A1 Attempt 1 Sudoku-Extreme completed: **{len(a1_done)}/3** "
         f"({', '.join(f'`{a}`' for a in a1_done) if a1_done else 'none'}; "
-        f"pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'}). "
+        f"pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'})."
+        f"{retry_clause} "
         f"Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered."
     )
 
@@ -896,6 +1275,7 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
     a1 = state["stage_a1"]
     kc = state["kill_criteria"]
     eg = kc["early_gate_a1"]
+    eg_retry = kc.get("early_gate_a1_retry") or {}
     kc5 = kc["kc5_ouro_causal_transfer"]
 
     obs_bits: List[str] = []
@@ -911,9 +1291,21 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
         k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
         k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
         obs_bits.append(f"`Loop-FiLM` achieves {k16} at $K=16$, {k64} at $K=64$, and collapses to {k128} at $K=128$")
+    if "synaploop" in a1:
+        b = ((a1["synaploop"].get("metrics") or {}).get("by_k") or {})
+        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
+        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
+        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
+        obs_bits.append(f"`SYNAPLOOP` (Attempt 1) achieves {k16} at $K=16$, {k64} at $K=64$, and {k128} at $K=128$")
+    if RETRY_ARM_KEY in a1:
+        b = ((a1[RETRY_ARM_KEY].get("metrics") or {}).get("by_k") or {})
+        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
+        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
+        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
+        obs_bits.append(f"`SYNAPLOOP` (Retry 1) achieves {k16} at $K=16$, {k64} at $K=64$, and {k128} at $K=128$")
 
     baseline_clause = (
-        f"In completed Stage A1 Sudoku-Extreme baseline runs (`seed=42`, NVIDIA A100-SXM4-40GB), "
+        f"In completed Stage A1 Sudoku-Extreme runs (`seed=42`), "
         f"{'; '.join(obs_bits)}. "
         if obs_bits
         else ""
@@ -921,8 +1313,18 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
 
     if eg["verdict"] != "PENDING" and eg.get("vs_flatloop_k64") is not None:
         a1_gain = _fmt_pct(eg["vs_flatloop_k64"]["mean"], signed=True)
+        a1_verdict_note = f"{a1_gain} Stage A1 Attempt 1 exact-match gain at $K_{{\\text{{test}}}} = 64$ over `FlatLoop` (Early Gate: {eg['verdict']})"
     else:
-        a1_gain = "[PENDING_GPU_RESULTS]"
+        a1_verdict_note = "[PENDING_GPU_RESULTS] Stage A1 exact-match gain at $K_{\\text{test}} = 64$ over `FlatLoop`"
+
+    retry_clause = ""
+    if RETRY_ARM_KEY in a1 and eg_retry.get("verdict") not in (None, "PENDING") and eg_retry.get("vs_flatloop_k64") is not None:
+        r_gain = _fmt_pct(eg_retry["vs_flatloop_k64"]["mean"], signed=True)
+        r_shuf = _fmt_pct(eg_retry.get("batch_shuffle_drop_k64"))
+        retry_clause = (
+            f", {r_gain} on Stage A1 Retry 1 over `FlatLoop` "
+            f"(shuffle drop {r_shuf}, Early Gate Retry 1: {eg_retry['verdict']})"
+        )
 
     kc3_v = kc["kc3_anti_hebbian_taboo"]["verdict"]
     taboo_gain = f"verdict {kc3_v}" if kc3_v != "PENDING" else "[PENDING_GPU_RESULTS]"
@@ -939,7 +1341,7 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
         "Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\\alpha_c = 4.26$, "
         "and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen "
         "`ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements "
-        f"currently report {a1_gain} Stage A1 exact-match gain at $K_{{\\text{{test}}}} = 64$ over `FlatLoop`, "
+        f"currently report {a1_verdict_note}{retry_clause}, "
         f"{taboo_gain} on Anti-Hebbian Taboo high-backtrack traps (KC-3), and {t2_summary} on `Ouro-1.4B` at $K \\in \\{{12, 16\\}}$ (KC-5)."
     )
 
@@ -957,6 +1359,7 @@ def render_blocks(state: Dict[str, Any]) -> Dict[str, str]:
         "PAPER_TRACK1_TABLE": _build_track1_multi_table(state),
         "PAPER_BACKTRACK_TABLE": _build_backtrack_table(state),
         "PAPER_TRACK2_TABLE": _build_track2_table(state),
+        "PAPER_MECHANISTIC_PROBES": _build_mechanistic_probes_block(state),
         "PAPER_KILL_CRITERIA": _build_kill_criteria_table(state, paper_mode=True),
         "PAPER_COMPUTE_SUMMARY": _build_compute_summary_table(state),
     }

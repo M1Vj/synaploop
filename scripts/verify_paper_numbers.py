@@ -33,9 +33,13 @@ if str(SRC_ROOT) not in sys.path:
 
 from synaploop.manifest import (  # noqa: E402
     _decode_correct_mask,
+    _get_k_entry,
     evaluate_kill_criteria,
     load_all_manifests,
+    paired_bootstrap_ci,
 )
+
+RETRY_ARM_KEY = "synaploop_a1_retry"
 
 
 EXPECTED_FIGURES: Tuple[str, ...] = (
@@ -80,6 +84,8 @@ def _normalize_arm_key(raw: str) -> Optional[str]:
     s = raw.lower()
     s = re.sub(r"\[[0-9]+\]", "", s)
     s = s.replace("*", "").replace("`", "").strip()
+    if "synaploop" in s and ("retry" in s or "a1_retry" in s):
+        return RETRY_ARM_KEY
     if "synaploop" in s and "causal" in s:
         return "synaploop_causal"
     if "synaploop" in s and "token_local" in s:
@@ -445,6 +451,116 @@ def _extract_float(cell: str) -> Optional[float]:
     return float(m.group(1).replace(",", "")) if m else None
 
 
+def _infer_probe_stage(rec: Dict[str, Any]) -> str:
+    stage = str(rec.get("stage", "") or "").strip()
+    if stage and stage != "unknown":
+        return stage
+    ckpt = str(rec.get("checkpoint_name", "") or "").lower()
+    if ckpt.startswith("a1_retry_") or "a1_retry" in ckpt:
+        return "a1_retry"
+    if ckpt.startswith("a1_"):
+        return "a1"
+    if ckpt.startswith("a2"):
+        return ckpt.split("_", 1)[0]
+    return "unknown"
+
+
+def _evaluate_early_gate_for_stage(
+    manifests: List[Dict[str, Any]],
+    target_stage: str,
+    *,
+    n_resamples: int = 2000,
+    rho_max: float = 4.0,
+    fallback_non_retry: bool = False,
+) -> Dict[str, Any]:
+    def _pick(arm: str, *, stage_match: Optional[str], allow_fallback: bool) -> List[Dict[str, Any]]:
+        cands = [
+            m
+            for m in manifests
+            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
+        ]
+        if stage_match is not None:
+            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
+            if exact:
+                return exact
+            if not allow_fallback:
+                return []
+            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
+        return cands
+
+    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
+        by_seed: Dict[int, Dict[str, Any]] = {}
+        for m in sorted(
+            selected,
+            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
+        ):
+            by_seed[int(m.get("seed", 0))] = m
+        masks: List[np.ndarray] = []
+        means: List[float] = []
+        for seed in sorted(by_seed):
+            ent = _get_k_entry(by_seed[seed], 64)
+            if not ent:
+                continue
+            acc = ent.get("exact_acc", ent.get("accuracy"))
+            if acc is not None:
+                means.append(float(acc))
+            mk = _decode_correct_mask(ent)
+            if mk is not None and mk.size > 0:
+                masks.append(mk)
+        return (np.concatenate(masks) if masks else None), means
+
+    def _compare(
+        sc_a: Optional[np.ndarray], m_a: List[float], sc_b: Optional[np.ndarray], m_b: List[float]
+    ) -> Optional[Dict[str, Any]]:
+        if not m_a or not m_b:
+            return None
+        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
+            return paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
+        return paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
+
+    syn_m = _pick("synaploop", stage_match=target_stage, allow_fallback=fallback_non_retry)
+    flat_m = _pick("flatloop", stage_match="a1", allow_fallback=True)
+    film_m = _pick("loop_film", stage_match="a1", allow_fallback=True)
+
+    syn_sc, syn_means = _extract_k64(syn_m)
+    flat_sc, flat_means = _extract_k64(flat_m)
+    film_sc, film_means = _extract_k64(film_m)
+
+    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
+    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
+
+    zero_nan: Optional[bool] = None
+    wf_frob_max: Optional[float] = None
+    shuffle_drop: Optional[float] = None
+    if syn_m:
+        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
+        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
+        cf = latest_syn.get("counterfactuals") or {}
+        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
+        zero_nan = not has_nan
+        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if v is not None]
+        wf_frob_max = max(frob_cands) if frob_cands else None
+        if cf.get("batch_shuffle_drop") is not None:
+            shuffle_drop = float(cf["batch_shuffle_drop"])
+
+    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
+        verdict = "PENDING"
+    else:
+        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
+        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
+        cf_ok = shuffle_drop >= 0.05
+        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
+
+    return {
+        "verdict": verdict,
+        "vs_flatloop_k64": vs_flat,
+        "vs_loop_film_k64": vs_film,
+        "zero_nan_inf": zero_nan,
+        "wf_frob_max": wf_frob_max,
+        "batch_shuffle_drop_k64": shuffle_drop,
+    }
+
+
 def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str, Any]:
     """Compute authoritative numeric ground truth from results/runs/**/*.json."""
     manifests = load_all_manifests(results_dir)
@@ -464,19 +580,28 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
     ):
         track = m.get("track")
         arm = str(m.get("arm", ""))
+        stage = str(m.get("stage", ""))
         seed = int(m.get("seed", 0))
         by_k = (m.get("metrics") or {}).get("by_k") or {}
         if track == "track1":
             task = str(m.get("task", ""))
+            agg_arm = (
+                RETRY_ARM_KEY
+                if (stage == "a1_retry" and arm == "synaploop")
+                else (f"{arm}_a1_retry" if stage == "a1_retry" else arm)
+            )
             for k_str, ent in by_k.items():
                 if isinstance(ent, dict):
                     try:
-                        t1_raw[(task, arm, int(k_str))][seed] = ent
+                        t1_raw[(task, agg_arm, int(k_str))][seed] = ent
                     except ValueError:
                         pass
-            if task == "sudoku" and arm in ("flatloop", "loop_film", "synaploop"):
-                if str(m.get("stage", "")) == "a1" or arm not in stage_a1:
-                    stage_a1[arm] = m
+            if task == "sudoku":
+                if stage == "a1_retry" and arm == "synaploop":
+                    stage_a1[RETRY_ARM_KEY] = m
+                elif arm in ("flatloop", "loop_film", "synaploop") and stage != "a1_retry":
+                    if stage == "a1" or arm not in stage_a1:
+                        stage_a1[arm] = m
         elif track == "track2":
             for k_str, ent in by_k.items():
                 if isinstance(ent, dict):
@@ -565,12 +690,31 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
             errors.append(f"results/summary.json could not be parsed: {exc}")
 
     kc = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
+    kc["early_gate_a1"] = _evaluate_early_gate_for_stage(
+        manifests, "a1", n_resamples=n_resamples, fallback_non_retry=True
+    )
+    kc["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
+        manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
+    )
+
+    # Load optional Stage A4 probes file
+    probes_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
+    stage_a4_probes: List[Dict[str, Any]] = []
+    if probes_path.is_file():
+        try:
+            pdata = json.loads(probes_path.read_text(encoding="utf-8"))
+            if isinstance(pdata, dict) and isinstance(pdata.get("probes"), list):
+                stage_a4_probes = [r for r in pdata["probes"] if isinstance(r, dict)]
+        except Exception as exc:
+            errors.append(f"results/runs/probes/stage_a4_probes.json could not be parsed: {exc}")
+
     return {
         "manifests": manifests,
         "stage_a1": stage_a1,
         "t1_truth": t1_truth,
         "t2_truth": t2_truth,
         "kill_criteria": kc,
+        "stage_a4_probes": stage_a4_probes,
         "errors": errors,
     }
 
@@ -728,7 +872,7 @@ def _verify_track1_multi_block(
             errors.append(f"{ctx_prefix}: unrecognized arm '{row[0]}'")
             continue
         for h, cell in zip(headers[1:], row[1:]):
-            if "N/A" in cell or cell == "—":
+            if "N/A" in cell or "Stage A1 only" in cell or cell == "—":
                 continue
             if _is_pending_cell(cell):
                 stats["pending_cells"] += 1
@@ -775,6 +919,8 @@ def _verify_backtrack_block(
         if arm is None:
             continue
         for h, cell in zip(headers[1:], row[1:]):
+            if "Stage A1 only" in cell or cell == "—":
+                continue
             if _is_pending_cell(cell):
                 stats["pending_cells"] += 1
                 continue
@@ -884,6 +1030,7 @@ def _verify_kill_criteria_block(
 
     kc = truth["kill_criteria"]
     key_map = (
+        ("Retry 1", "early_gate_a1_retry"),
         ("Early Gate", "early_gate_a1"),
         ("KC-1", "kc1_autonomous_clock"),
         ("KC-2", "kc2_non_commutative"),
@@ -909,16 +1056,134 @@ def _verify_kill_criteria_block(
 
         # Cross-check cited FlatLoop/Loop-FiLM K=64 numbers inside Early Gate observed text
         obs_cell = row[obs_col]
-        if kc_key == "early_gate_a1":
+        if kc_key in ("early_gate_a1", "early_gate_a1_retry"):
             a1 = truth["stage_a1"]
             for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
                 m_pct = re.search(rf"`{re.escape(label)}`\s*\$K=64\$:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
                 if m_pct:
                     if arm_key not in a1:
-                        errors.append(f"{ctx_prefix}[early_gate/{label}]: cited {m_pct.group(1)}% with NO manifest")
+                        errors.append(f"{ctx_prefix}[{kc_key}/{label}]: cited {m_pct.group(1)}% with NO manifest")
                     else:
                         actual = float(a1[arm_key]["metrics"]["by_k"]["64"]["exact_acc"])
-                        _check_pct_close(float(m_pct.group(1)), actual, tol_pct, f"{ctx_prefix}[early_gate/{label}]", errors)
+                        _check_pct_close(float(m_pct.group(1)), actual, tol_pct, f"{ctx_prefix}[{kc_key}/{label}]", errors)
+
+
+def _verify_mechanistic_probes_block(
+    block_text: str,
+    ctx_prefix: str,
+    truth: Dict[str, Any],
+    tol_pct: float,
+    stats: Dict[str, int],
+    errors: List[str],
+) -> None:
+    """Verify counterfactual telemetry and Stage A4 `taboo_by_bucket` numbers in PAPER_MECHANISTIC_PROBES."""
+    tables = _parse_tables_in_block(block_text)
+    if not tables:
+        errors.append(f"{ctx_prefix}: no GFM table found")
+        return
+
+    # Build expected counterfactual lookup by (task, arm_key)
+    cf_truth: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for m in truth["manifests"]:
+        if m.get("track") != "track1" or m.get("arm") != "synaploop":
+            continue
+        cf = m.get("counterfactuals") or {}
+        if cf.get("clean_exact_acc") is None:
+            continue
+        task = str(m.get("task", ""))
+        arm_k = RETRY_ARM_KEY if str(m.get("stage", "")) == "a1_retry" else "synaploop"
+        cf_truth[(task, arm_k)] = cf
+    for rec in truth.get("stage_a4_probes") or []:
+        if rec.get("arm") != "synaploop" or rec.get("clean_exact_acc") is None:
+            continue
+        task = str(rec.get("task", ""))
+        arm_k = RETRY_ARM_KEY if _infer_probe_stage(rec) == "a1_retry" else "synaploop"
+        cf_truth[(task, arm_k)] = rec
+
+    # Table 1: Counterfactual telemetry
+    headers_1, rows_1 = tables[0]
+    for row in rows_1:
+        task = row[0].replace("`", "").strip()
+        arm = _normalize_arm_key(row[1])
+        if arm is None:
+            continue
+        expected = cf_truth.get((task, arm))
+        for h, cell in zip(headers_1[2:], row[2:]):
+            if cell == "—":
+                continue
+            if _is_pending_cell(cell):
+                stats["pending_cells"] += 1
+                if expected is not None:
+                    errors.append(f"{ctx_prefix}[{task}/{arm}/{h}]: PENDING but telemetry exists")
+                continue
+            if expected is None:
+                errors.append(f"{ctx_prefix}[{task}/{arm}/{h}]: reported '{cell}' with NO source telemetry")
+                continue
+            if "Clean" in h:
+                stats["populated_cells"] += 1
+                rep = _extract_first_pct(cell)
+                if rep is not None:
+                    _check_pct_close(rep, float(expected["clean_exact_acc"]), tol_pct, f"{ctx_prefix}[{task}/{arm}/clean]", errors)
+            elif "Shuffle" in h:
+                stats["populated_cells"] += 1
+                pcts = _extract_all_pcts(cell)
+                if len(pcts) >= 2:
+                    _check_pct_close(pcts[0], float(expected["batch_shuffle_exact_acc"]), tol_pct, f"{ctx_prefix}[{task}/{arm}/shuffle_acc]", errors)
+                    _check_pct_close(pcts[1], float(expected["batch_shuffle_drop"]), tol_pct, f"{ctx_prefix}[{task}/{arm}/shuffle_drop]", errors)
+            elif "Freeze" in h:
+                stats["populated_cells"] += 1
+                pcts = _extract_all_pcts(cell)
+                if len(pcts) >= 2:
+                    _check_pct_close(pcts[0], float(expected["freeze_wf_exact_acc"]), tol_pct, f"{ctx_prefix}[{task}/{arm}/freeze_acc]", errors)
+                    _check_pct_close(pcts[1], float(expected["freeze_wf_drop"]), tol_pct, f"{ctx_prefix}[{task}/{arm}/freeze_drop]", errors)
+            elif "Off-Diag" in h and expected.get("mean_offdiag_cosine_after_k2") is not None:
+                stats["populated_cells"] += 1
+                rep_f = _extract_float(cell)
+                exp_f = float(expected["mean_offdiag_cosine_after_k2"])
+                if rep_f is None or abs(rep_f - exp_f) > 1e-3:
+                    errors.append(f"{ctx_prefix}[{task}/{arm}/offdiag]: reported {rep_f} != {exp_f:.4f}")
+            elif ("W_f" in h or "rVert_F" in h) and expected.get("wf_frob_max") is not None:
+                stats["populated_cells"] += 1
+                rep_f = _extract_float(cell)
+                exp_f = float(expected["wf_frob_max"])
+                if rep_f is None or abs(rep_f - exp_f) > 1e-3:
+                    errors.append(f"{ctx_prefix}[{task}/{arm}/wf_frob_max]: reported {rep_f} != {exp_f:.4f}")
+
+    # Table 2 (when stage_a4_probes.json has taboo_by_bucket)
+    if len(tables) >= 2:
+        taboo_truth: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for rec in truth.get("stage_a4_probes") or []:
+            tb = rec.get("taboo_by_bucket")
+            if not isinstance(tb, dict) or not tb:
+                continue
+            task = str(rec.get("task", ""))
+            arm_raw = str(rec.get("arm", ""))
+            arm_k = RETRY_ARM_KEY if (arm_raw == "synaploop" and _infer_probe_stage(rec) == "a1_retry") else arm_raw
+            taboo_truth[(task, arm_k)] = tb
+
+        headers_2, rows_2 = tables[1]
+        for row in rows_2:
+            task = row[0].replace("`", "").strip()
+            arm = _normalize_arm_key(row[1]) or row[1].replace("`", "").replace("*", "").strip()
+            tb = taboo_truth.get((task, arm))
+            for h, cell in zip(headers_2[2:], row[2:]):
+                if cell == "—" or "Additional" in h:
+                    continue
+                bkey = (
+                    "backtrack_0"
+                    if "`0` BT" in h
+                    else ("backtrack_1_4" if ("1–4" in h or "1-4" in h) else ("backtrack_ge5" if ("≥5" in h or ">=5" in h) else None))
+                )
+                if bkey is None:
+                    continue
+                if tb is None or bkey not in tb:
+                    errors.append(f"{ctx_prefix}[taboo/{task}/{arm}/{bkey}]: reported '{cell}' with NO stage_a4_probes.json entry")
+                    continue
+                stats["populated_cells"] += 1
+                rep_f = _extract_float(cell)
+                exp_f = float(tb[bkey]["mean_taboo_rate"])
+                if rep_f is None or abs(rep_f - exp_f) > 1e-3:
+                    errors.append(f"{ctx_prefix}[taboo/{task}/{arm}/{bkey}]: reported {rep_f} != {exp_f:.4f}")
 
 
 def _verify_compute_summary_block(
@@ -968,16 +1233,21 @@ def _verify_prose_block_numbers(
     if mc and int(mc.group(1)) != len(manifests):
         errors.append(f"{ctx_prefix}: reported {mc.group(1)} manifests != actual {len(manifests)}")
 
-    # Check Stage A1 inline claims for FlatLoop / Loop-FiLM
-    for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
+    # Check Stage A1 inline claims for FlatLoop / Loop-FiLM / SYNAPLOOP Attempt 1 & Retry 1
+    for arm_key, pat_prefix in (
+        ("flatloop", r"`FlatLoop`"),
+        ("loop_film", r"`Loop-FiLM`"),
+        ("synaploop", r"`SYNAPLOOP`\s*\(Attempt 1\)"),
+        (RETRY_ARM_KEY, r"`SYNAPLOOP`\s*\(Retry 1\)"),
+    ):
         pat = re.compile(
-            rf"`{re.escape(label)}`\s+achieves\s+([0-9.]+)%\s+at\s+\$K=16\$,\s+"
+            rf"{pat_prefix}\s+achieves\s+([0-9.]+)%\s+at\s+\$K=16\$,\s+"
             rf"([0-9.]+)%\s+at\s+\$K=64\$,\s+and\s+(?:collapses to\s+)?([0-9.]+)%\s+at\s+\$K=128\$"
         )
         m = pat.search(block_text)
         if m:
             if arm_key not in a1:
-                errors.append(f"{ctx_prefix}[{label}]: inline claim present with NO source manifest")
+                errors.append(f"{ctx_prefix}[{arm_key}]: inline claim present with NO source manifest")
             else:
                 by_k = a1[arm_key]["metrics"]["by_k"]
                 for grp_i, k_str in ((1, "16"), (2, "64"), (3, "128")):
@@ -985,7 +1255,7 @@ def _verify_prose_block_numbers(
                         float(m.group(grp_i)),
                         float(by_k[k_str]["exact_acc"]),
                         tol_pct,
-                        f"{ctx_prefix}[{label}/K={k_str}]",
+                        f"{ctx_prefix}[{arm_key}/K={k_str}]",
                         errors,
                     )
 
@@ -1056,6 +1326,16 @@ def verify_repository(
         _verify_track2_block(readme_blocks["README_TRACK2_SUMMARY"][1], "README.md:README_TRACK2_SUMMARY", truth, tolerance_pct, stats, errors)
     else:
         errors.append("README.md: missing AUTO:RESULTS block README_TRACK2_SUMMARY")
+
+    if "PAPER_MECHANISTIC_PROBES" in paper_blocks:
+        _verify_mechanistic_probes_block(
+            paper_blocks["PAPER_MECHANISTIC_PROBES"][1],
+            "docs/paper.md:PAPER_MECHANISTIC_PROBES",
+            truth,
+            tolerance_pct,
+            stats,
+            errors,
+        )
 
     if "PAPER_KILL_CRITERIA" in paper_blocks:
         _verify_kill_criteria_block(paper_blocks["PAPER_KILL_CRITERIA"][1], "docs/paper.md:PAPER_KILL_CRITERIA", truth, tolerance_pct, stats, errors)

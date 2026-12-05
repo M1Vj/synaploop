@@ -913,40 +913,40 @@ L 1033.92 50.368938
   </g>
   <g id="legend_1">
    <g id="line2d_35">
-    <path d="M 391.217383 333.003008 
-L 401.842383 333.003008 
-L 412.467383 333.003008 
+    <path d="M 377.145234 333.003008 
+L 387.770234 333.003008 
+L 398.395234 333.003008 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #000000; stroke-width: 2"/>
     <g>
-     <use xlink:href="#m1d7f13ee95" x="401.842383" y="333.003008" style="stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+     <use xlink:href="#m1d7f13ee95" x="387.770234" y="333.003008" style="stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_28">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="419.267383" y="335.978008" transform="rotate(-0 419.267383 335.978008)">FlatLoop</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="405.195234" y="335.978008" transform="rotate(-0 405.195234 335.978008)">FlatLoop</text>
    </g>
    <g id="line2d_36">
-    <path d="M 466.91918 333.003008 
-L 477.54418 333.003008 
-L 488.16918 333.003008 
+    <path d="M 452.847031 333.003008 
+L 463.472031 333.003008 
+L 474.097031 333.003008 
 " style="fill: none; stroke-dasharray: 6,2,2,2; stroke-dashoffset: 0; stroke: #cc79a7; stroke-width: 2"/>
     <g>
-     <use xlink:href="#ma1e185da6c" x="477.54418" y="333.003008" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+     <use xlink:href="#ma1e185da6c" x="463.472031" y="333.003008" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_29">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="494.96918" y="335.978008" transform="rotate(-0 494.96918 335.978008)">Loop-FiLM</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="480.897031" y="335.978008" transform="rotate(-0 480.897031 335.978008)">Loop-FiLM</text>
    </g>
    <g id="line2d_37">
-    <path d="M 548.597539 333.003008 
-L 559.222539 333.003008 
-L 569.847539 333.003008 
+    <path d="M 534.525391 333.003008 
+L 545.150391 333.003008 
+L 555.775391 333.003008 
 " style="fill: none; stroke: #d55e00; stroke-width: 2.45; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#mbdbcf2dc6c" x="559.222539" y="333.003008" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="545.150391" y="333.003008" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
     </g>
    </g>
    <g id="text_30">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="576.647539" y="335.978008" transform="rotate(-0 576.647539 335.978008)">SYNAPLOOP (Full)</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="562.575391" y="335.978008" transform="rotate(-0 562.575391 335.978008)">SYNAPLOOP (Attempt 1)</text>
    </g>
   </g>
  </g>

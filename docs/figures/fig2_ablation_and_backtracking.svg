@@ -974,37 +974,37 @@ L 836.480936 83.069152
   </g>
   <g id="legend_1">
    <g id="patch_26">
-    <path d="M 369.21268 350.706055 
-L 387.47268 350.706055 
-L 387.47268 344.896055 
-L 369.21268 344.896055 
+    <path d="M 355.471641 350.706055 
+L 373.731641 350.706055 
+L 373.731641 344.896055 
+L 355.471641 344.896055 
 z
 " style="fill: url(#hf7b514b3a2); opacity: 0.84; stroke: #ffffff; stroke-width: 0.75; stroke-linejoin: miter"/>
    </g>
    <g id="text_47">
-    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="394.11268" y="350.706055" transform="rotate(-0 394.11268 350.706055)">FlatLoop</text>
+    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="380.371641" y="350.706055" transform="rotate(-0 380.371641 350.706055)">FlatLoop</text>
    </g>
    <g id="patch_27">
-    <path d="M 440.643258 350.706055 
-L 458.903258 350.706055 
-L 458.903258 344.896055 
-L 440.643258 344.896055 
+    <path d="M 426.902219 350.706055 
+L 445.162219 350.706055 
+L 445.162219 344.896055 
+L 426.902219 344.896055 
 z
 " style="fill: url(#h981b639b62); opacity: 0.84; stroke: #ffffff; stroke-width: 0.75; stroke-linejoin: miter"/>
    </g>
    <g id="text_48">
-    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="465.543258" y="350.706055" transform="rotate(-0 465.543258 350.706055)">Loop-FiLM</text>
+    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="451.802219" y="350.706055" transform="rotate(-0 451.802219 350.706055)">Loop-FiLM</text>
    </g>
    <g id="patch_28">
-    <path d="M 517.909773 350.706055 
-L 536.169773 350.706055 
-L 536.169773 344.896055 
-L 517.909773 344.896055 
+    <path d="M 504.168734 350.706055 
+L 522.428734 350.706055 
+L 522.428734 344.896055 
+L 504.168734 344.896055 
 z
 " style="fill: #d55e00; opacity: 0.84; stroke: #ffffff; stroke-width: 0.75; stroke-linejoin: miter"/>
    </g>
    <g id="text_49">
-    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="542.809773" y="350.706055" transform="rotate(-0 542.809773 350.706055)">SYNAPLOOP (Full)</text>
+    <text style="font-size: 8.3px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="529.068734" y="350.706055" transform="rotate(-0 529.068734 350.706055)">SYNAPLOOP (Attempt 1)</text>
    </g>
   </g>
  </g>

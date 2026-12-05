@@ -66,6 +66,7 @@ if _HAS_MATPLOTLIB:
     from plot_style import (  # noqa: E402
         ARM_COLORS,
         ARM_LABELS,
+        ArmStyle,
         NEUTRAL_DARK,
         NEUTRAL_LIGHT,
         NEUTRAL_MID,
@@ -81,6 +82,7 @@ if _HAS_MATPLOTLIB:
         style_axes,
     )
 else:
+    ArmStyle = None  # type: ignore[assignment]
     OKABE_ITO = {
         "blue": "#0072B2",
         "orange": "#E69F00",
@@ -139,6 +141,103 @@ FIGURE_STEMS: Tuple[str, ...] = (
 )
 
 BIBO_RHO_MAX = 4.0
+
+TRACK1_ARM_ORDER_EXTENDED: Tuple[str, ...] = tuple(list(TRACK1_ARM_ORDER) + ["synaploop_a1_retry"])
+
+RETRY_ARM_KEY = "synaploop_a1_retry"
+
+
+def _is_a1_only_kmap(k_map: Optional[Dict[Any, Dict[str, Any]]]) -> bool:
+    """Return True when all K entries in `k_map` originate strictly from Stage A1 Attempt 1 (`stage='a1'`)."""
+    if not isinstance(k_map, dict) or not k_map:
+        return False
+    stages: set[str] = set()
+    for ent in k_map.values():
+        if isinstance(ent, dict):
+            for st in ent.get("stages") or []:
+                stages.add(str(st))
+    return stages == {"a1"}
+
+
+def _track1_arm_display_label(arm: str, k_map: Optional[Dict[Any, Dict[str, Any]]] = None) -> str:
+    """Return human-readable Track 1 arm label cleanly separating Attempt 1 vs Retry 1 vs Full."""
+    if arm == RETRY_ARM_KEY:
+        return "SYNAPLOOP (Retry 1)"
+    if arm == "synaploop" and _is_a1_only_kmap(k_map):
+        return "SYNAPLOOP (Attempt 1)"
+    return ARM_LABELS.get(arm, arm)
+
+
+def _resolve_track1_arm_style(
+    arm: str,
+    k_map: Optional[Dict[Any, Dict[str, Any]]],
+    fallback_idx: int = 0,
+    *,
+    has_retry: bool = False,
+) -> Any:
+    """Return colorblind-safe Okabe-Ito ArmStyle distinguishing Attempt 1 vs Retry 1."""
+    if arm == RETRY_ARM_KEY:
+        return ArmStyle(
+            label="SYNAPLOOP (Retry 1)",
+            color=OKABE_ITO["vermilion"],
+            linestyle="-",
+            marker="o",
+            linewidth=2.5,
+            markersize=6.3,
+            hatch="",
+            zorder=8,
+        )
+    if arm == "synaploop" and _is_a1_only_kmap(k_map):
+        if has_retry:
+            return ArmStyle(
+                label="SYNAPLOOP (Attempt 1)",
+                color=OKABE_ITO["blue"],
+                linestyle="-.",
+                marker="^",
+                linewidth=2.05,
+                markersize=5.8,
+                hatch="..",
+                zorder=6,
+            )
+        base = get_arm_style("synaploop", fallback_idx)
+        return ArmStyle(
+            label="SYNAPLOOP (Attempt 1)",
+            color=base.color,
+            linestyle=base.linestyle,
+            marker=base.marker,
+            linewidth=base.linewidth,
+            markersize=base.markersize,
+            hatch=base.hatch,
+            zorder=base.zorder,
+        )
+    return get_arm_style(arm, fallback_idx)
+
+
+def _infer_probe_stage(rec: Dict[str, Any]) -> str:
+    """Infer Stage A1 Attempt 1 vs Retry 1 vs other stage from a probe record."""
+    stage = str(rec.get("stage", "") or "").strip()
+    if stage and stage != "unknown":
+        return stage
+    ckpt = str(rec.get("checkpoint_name", "") or "").lower()
+    if ckpt.startswith("a1_retry_") or "a1_retry" in ckpt:
+        return "a1_retry"
+    if ckpt.startswith("a1_"):
+        return "a1"
+    if ckpt.startswith("a2"):
+        return ckpt.split("_", 1)[0]
+    return "unknown"
+
+
+def _probe_arm_label(probe: Dict[str, Any]) -> str:
+    arm = str(probe.get("arm", "unknown"))
+    stage = _infer_probe_stage(probe)
+    if arm == "synaploop":
+        if stage == "a1_retry":
+            return "SYNAPLOOP (Retry 1)"
+        if stage == "a1":
+            return "SYNAPLOOP (Attempt 1)"
+        return "SYNAPLOOP (Full)"
+    return ARM_LABELS.get(arm, arm)
 
 
 def _utc_now() -> str:
@@ -240,9 +339,11 @@ def _load_probe_records(results_dir: Path, manifests: List[Dict[str, Any]]) -> L
             if isinstance(pdata, dict) and isinstance(pdata.get("probes"), list):
                 for rec in pdata["probes"]:
                     if isinstance(rec, dict):
-                        probes.append({"_origin": "stage_a4_probe", **rec})
+                        stage = _infer_probe_stage(rec)
+                        probes.append({"_origin": "stage_a4_probe", **rec, "stage": stage})
             elif isinstance(pdata, dict) and ("wf_cosine_matrix" in pdata or "clean_exact_acc" in pdata):
-                probes.append({"_origin": "probe_file", **pdata})
+                stage = _infer_probe_stage(pdata)
+                probes.append({"_origin": "probe_file", **pdata, "stage": stage})
 
     for m in manifests:
         if m.get("track") != "track1":
@@ -256,15 +357,26 @@ def _load_probe_records(results_dir: Path, manifests: List[Dict[str, Any]]) -> L
                 "task": m.get("task", "unknown"),
                 "arm": m.get("arm", "unknown"),
                 "seed": int(m.get("seed", 0)),
-                "stage": m.get("stage", "unknown"),
+                "stage": str(m.get("stage", "unknown")),
                 **cf,
             }
         )
     return probes
 
 
+def _probe_richness_score(p: Dict[str, Any]) -> Tuple[int, int, int, int, int, int]:
+    is_a4 = 1 if p.get("_origin") == "stage_a4_probe" else 0
+    has_bucket_taboo = 1 if bool(p.get("taboo_by_bucket")) else 0
+    stage = _infer_probe_stage(p)
+    stage_pref = 2 if stage == "a1_retry" else (1 if stage.startswith("a2") else 0)
+    has_frob = 1 if bool(p.get("wf_frob_by_step")) else 0
+    cos_k = len(p.get("wf_cosine_matrix") or [])
+    has_cf = 1 if p.get("clean_exact_acc") is not None else 0
+    return (is_a4, has_bucket_taboo, stage_pref, has_frob, cos_k, has_cf)
+
+
 def _select_primary_synaploop_probe(probes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Select the richest SYNAPLOOP mechanistic probe record (preferring Stage A4 probes)."""
+    """Select the richest SYNAPLOOP mechanistic probe record (preferring Stage A4 probes & Retry 1)."""
     syn_probes = [
         p
         for p in probes
@@ -273,27 +385,161 @@ def _select_primary_synaploop_probe(probes: List[Dict[str, Any]]) -> Optional[Di
             bool(p.get("wf_cosine_matrix"))
             or bool(p.get("effective_rank_by_step"))
             or bool(p.get("wf_frob_by_step"))
+            or bool(p.get("taboo_by_bucket"))
             or p.get("clean_exact_acc") is not None
         )
     ]
     if not syn_probes:
         return None
+    return max(syn_probes, key=_probe_richness_score)
 
-    def _score(p: Dict[str, Any]) -> Tuple[int, int, int, int]:
-        is_a4 = 1 if p.get("_origin") == "stage_a4_probe" else 0
-        has_frob = 1 if bool(p.get("wf_frob_by_step")) else 0
-        cos_k = len(p.get("wf_cosine_matrix") or [])
-        has_cf = 1 if p.get("clean_exact_acc") is not None else 0
-        return (is_a4, has_frob, cos_k, has_cf)
 
-    return max(syn_probes, key=_score)
+def _select_synaploop_probes_by_stage(probes: List[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
+    """Return separate richest SYNAPLOOP probe records for Attempt 1 (`a1`), Retry 1 (`a1_retry`), and primary."""
+    syn_probes = [
+        p
+        for p in probes
+        if p.get("arm") == "synaploop"
+        and (
+            bool(p.get("wf_cosine_matrix"))
+            or bool(p.get("effective_rank_by_step"))
+            or bool(p.get("wf_frob_by_step"))
+            or bool(p.get("taboo_by_bucket"))
+            or p.get("clean_exact_acc") is not None
+        )
+    ]
+    a1_list = [p for p in syn_probes if _infer_probe_stage(p) == "a1"]
+    retry_list = [p for p in syn_probes if _infer_probe_stage(p) == "a1_retry"]
+    a4_taboo_list = [p for p in syn_probes if bool(p.get("taboo_by_bucket"))]
+    return {
+        "attempt1": max(a1_list, key=_probe_richness_score) if a1_list else None,
+        "retry1": max(retry_list, key=_probe_richness_score) if retry_list else None,
+        "taboo_probe": max(a4_taboo_list, key=_probe_richness_score) if a4_taboo_list else None,
+        "primary": max(syn_probes, key=_probe_richness_score) if syn_probes else None,
+    }
+
+
+def _evaluate_early_gate_for_stage(
+    manifests: List[Dict[str, Any]],
+    target_stage: str,
+    *,
+    n_resamples: int = 10000,
+    rho_max: float = BIBO_RHO_MAX,
+    fallback_non_retry: bool = False,
+) -> Dict[str, Any]:
+    """Evaluate Stage A1 Early Gate strictly for `target_stage` (`a1` or `a1_retry`) without cross-stage leakage."""
+    def _pick_sudoku_arm(arm: str, *, stage_match: Optional[str], allow_non_retry_fallback: bool) -> List[Dict[str, Any]]:
+        cands = [
+            m
+            for m in manifests
+            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
+        ]
+        if stage_match is not None:
+            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
+            if exact:
+                return exact
+            if not allow_non_retry_fallback:
+                return []
+            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
+        return cands
+
+    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
+        by_seed: Dict[int, Dict[str, Any]] = {}
+        for m in sorted(
+            selected,
+            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
+        ):
+            by_seed[int(m.get("seed", 0))] = m
+        masks: List[np.ndarray] = []
+        means: List[float] = []
+        for seed in sorted(by_seed):
+            ent = _get_k_entry(by_seed[seed], 64)
+            if not ent:
+                continue
+            acc = ent.get("exact_acc", ent.get("accuracy"))
+            if acc is not None:
+                means.append(float(acc))
+            mk = _decode_correct_mask(ent)
+            if mk is not None and mk.size > 0:
+                masks.append(mk)
+        return (np.concatenate(masks) if masks else None), means
+
+    def _compare(
+        sc_a: Optional[np.ndarray],
+        m_a: List[float],
+        sc_b: Optional[np.ndarray],
+        m_b: List[float],
+    ) -> Optional[Dict[str, Any]]:
+        if not m_a or not m_b:
+            return None
+        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
+            ci = paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
+            ci["level"] = "per_example_pooled"
+            ci["seed_mean_a"] = round(float(np.mean(m_a)), 6)
+            ci["seed_mean_b"] = round(float(np.mean(m_b)), 6)
+            return ci
+        ci = paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
+        ci["level"] = "seed_level"
+        return ci
+
+    syn_m = _pick_sudoku_arm("synaploop", stage_match=target_stage, allow_non_retry_fallback=fallback_non_retry)
+    flat_m = _pick_sudoku_arm("flatloop", stage_match="a1", allow_non_retry_fallback=True)
+    film_m = _pick_sudoku_arm("loop_film", stage_match="a1", allow_non_retry_fallback=True)
+
+    syn_sc, syn_means = _extract_k64(syn_m)
+    flat_sc, flat_means = _extract_k64(flat_m)
+    film_sc, film_means = _extract_k64(film_m)
+
+    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
+    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
+
+    zero_nan: Optional[bool] = None
+    wf_frob_max: Optional[float] = None
+    shuffle_drop: Optional[float] = None
+    if syn_m:
+        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
+        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
+        cf = latest_syn.get("counterfactuals") or {}
+        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
+        zero_nan = not has_nan
+        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if _is_finite_number(v)]
+        wf_frob_max = max(frob_cands) if frob_cands else None
+        if _is_finite_number(cf.get("batch_shuffle_drop")):
+            shuffle_drop = float(cf["batch_shuffle_drop"])
+
+    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
+        verdict = "PENDING"
+    else:
+        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
+        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
+        cf_ok = shuffle_drop >= 0.05
+        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
+
+    return {
+        "verdict": verdict,
+        "thresholds": {
+            "min_delta_vs_flatloop_k64": 0.025,
+            "min_delta_vs_loop_film_k64": 0.025,
+            "min_batch_shuffle_drop_k64": 0.05,
+            "max_wf_frob": rho_max,
+        },
+        "vs_flatloop_k64": vs_flat,
+        "vs_loop_film_k64": vs_film,
+        "zero_nan_inf": zero_nan,
+        "wf_frob_max": wf_frob_max,
+        "batch_shuffle_drop_k64": shuffle_drop,
+    }
 
 
 def _aggregate_track1(
     manifests: List[Dict[str, Any]],
     n_resamples: int = 10000,
 ) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
-    """Aggregate Track 1 exact_acc + 95% paired bootstrap CIs by task -> arm -> K."""
+    """Aggregate Track 1 exact_acc + 95% paired bootstrap CIs by task -> arm -> K.
+
+    Cleanly separates `stage='a1'` (Attempt 1) from `stage='a1_retry'` (Retry 1) under distinct
+    arm key `synaploop_a1_retry` so Attempt 1 and Retry 1 are NEVER overwritten or averaged.
+    """
     grouped: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
     raw_buckets: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = defaultdict(list)
 
@@ -302,6 +548,12 @@ def _aggregate_track1(
             continue
         task = str(m.get("task", "unknown"))
         arm = str(m.get("arm", "unknown"))
+        stage = str(m.get("stage", ""))
+        agg_arm = (
+            RETRY_ARM_KEY
+            if (stage == "a1_retry" and arm == "synaploop")
+            else (f"{arm}_a1_retry" if stage == "a1_retry" else arm)
+        )
         by_k = (m.get("metrics") or {}).get("by_k") or {}
         if not isinstance(by_k, dict):
             continue
@@ -312,10 +564,10 @@ def _aggregate_track1(
                 K = int(k_str)
             except (TypeError, ValueError):
                 continue
-            raw_buckets[(task, arm, K)].append(
+            raw_buckets[(task, agg_arm, K)].append(
                 {
                     "seed": int(m.get("seed", 0)),
-                    "stage": str(m.get("stage", "")),
+                    "stage": stage,
                     "timestamp_utc": str(m.get("timestamp_utc", "")),
                     "entry": entry,
                 }
@@ -324,11 +576,13 @@ def _aggregate_track1(
     for (task, arm, K), items in sorted(raw_buckets.items()):
         # Deduplicate per seed preferring non-smoke (a2*) over a1, then newest timestamp
         by_seed: Dict[int, Dict[str, Any]] = {}
+        seed_stages: Dict[int, str] = {}
         for it in sorted(
             items,
             key=lambda d: (0 if d["stage"].startswith("a1") else 1, d["timestamp_utc"]),
         ):
             by_seed[it["seed"]] = it["entry"]
+            seed_stages[it["seed"]] = it["stage"]
 
         seed_accs: List[float] = []
         tok_accs: List[float] = []
@@ -383,6 +637,7 @@ def _aggregate_track1(
             "seed_std": round(float(np.std(seed_accs, ddof=1)), 6) if len(seed_accs) > 1 else 0.0,
             "n_seeds": len(by_seed),
             "seeds": sorted(by_seed.keys()),
+            "stages": sorted({st for st in seed_stages.values() if st}),
             "stratified": strat_agg,
         }
     return grouped
@@ -470,14 +725,21 @@ def _write_markdown_tables(
         "| Criterion | Verdict | Key Metric / Delta |",
         "|---|---|---|",
     ]
-    kc_rows = [
-        ("Early Gate (Stage A1)", kill_criteria["early_gate_a1"]),
-        ("KC-1 (Autonomous & Clock Confounder)", kill_criteria["kc1_autonomous_clock"]),
-        ("KC-2 (Non-Commutative Separation)", kill_criteria["kc2_non_commutative"]),
-        ("KC-3 (Anti-Hebbian Taboo Backtracking)", kill_criteria["kc3_anti_hebbian_taboo"]),
-        ("KC-4 (Mechanistic Phase-Switching)", kill_criteria["kc4_mechanistic_phase"]),
-        ("KC-5 (Ouro-1.4B Causal Transfer)", kill_criteria["kc5_ouro_causal_transfer"]),
+    kc_rows: List[Tuple[str, Dict[str, Any]]] = [
+        ("Early Gate (Stage A1) — Attempt 1", kill_criteria["early_gate_a1"]),
     ]
+    eg_retry = kill_criteria.get("early_gate_a1_retry")
+    if isinstance(eg_retry, dict) and eg_retry.get("verdict") != "PENDING":
+        kc_rows.append(("Early Gate (Stage A1 — Retry 1)", eg_retry))
+    kc_rows.extend(
+        [
+            ("KC-1 (Autonomous & Clock Confounder)", kill_criteria["kc1_autonomous_clock"]),
+            ("KC-2 (Non-Commutative Separation)", kill_criteria["kc2_non_commutative"]),
+            ("KC-3 (Anti-Hebbian Taboo Backtracking)", kill_criteria["kc3_anti_hebbian_taboo"]),
+            ("KC-4 (Mechanistic Phase-Switching)", kill_criteria["kc4_mechanistic_phase"]),
+            ("KC-5 (Ouro-1.4B Causal Transfer)", kill_criteria["kc5_ouro_causal_transfer"]),
+        ]
+    )
     for label, obj in kc_rows:
         verdict = str(obj.get("verdict", "PENDING"))
         detail = "—"
@@ -525,11 +787,12 @@ def _write_markdown_tables(
             header = "| Arm | Seeds | " + " | ".join(f"K={k}" for k in ks) + " |"
             sep = "|---|---:|" + "|".join(["---"] * len(ks)) + "|"
             lines.extend([header, sep])
-            for arm in sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER):
+            for arm in sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER_EXTENDED):
                 n_s = max((v["n_seeds"] for v in arms_map[arm].values()), default=0)
                 row_vals = [_gfm_cell(_pct_ci_str(arms_map[arm].get(k))) for k in ks]
+                arm_lbl = _track1_arm_display_label(arm, arms_map[arm])
                 lines.append(
-                    f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {n_s} | " + " | ".join(row_vals) + " |"
+                    f"| {_gfm_cell(arm_lbl)} | {n_s} | " + " | ".join(row_vals) + " |"
                 )
             lines.append("")
 
@@ -545,10 +808,11 @@ def _write_markdown_tables(
             header = "| Arm | " + " | ".join(lbl for _, lbl in dlx_buckets) + " |"
             sep = "|---|" + "|".join(["---"] * len(dlx_buckets)) + "|"
             lines.extend([header, sep])
-            for arm in sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER):
+            for arm in sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER_EXTENDED):
                 strat = (sudoku_arms[arm].get(64) or {}).get("stratified") or {}
                 vals = [_gfm_cell(_pct_ci_str(strat.get(bk))) for bk, _ in dlx_buckets]
-                lines.append(f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | " + " | ".join(vals) + " |")
+                arm_lbl = _track1_arm_display_label(arm, sudoku_arms[arm])
+                lines.append(f"| {_gfm_cell(arm_lbl)} | " + " | ".join(vals) + " |")
             lines.append("")
 
     # Track 2 table
@@ -592,11 +856,11 @@ def _write_markdown_tables(
                 "|---|---|---:|---:|---:|---:|---:|---:|",
             ]
         )
-        # Deduplicate by (task, arm), preferring stage_a4_probe over track1_manifest
+        # Deduplicate by (task, arm_label), preserving Attempt 1 vs Retry 1 separately and preferring stage_a4_probe
         by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
         for p in sorted(cf_rows, key=lambda r: (0 if r.get("_origin") != "stage_a4_probe" else 1)):
-            by_key[(str(p.get("task", "unknown")), str(p.get("arm", "unknown")))] = p
-        for (task, arm), p in sorted(by_key.items()):
+            by_key[(str(p.get("task", "unknown")), _probe_arm_label(p))] = p
+        for (task, arm_lbl), p in sorted(by_key.items()):
             k_val = p.get("K", p.get("probe_k", "—"))
             clean_s = _pct_str(p.get("clean_exact_acc"))
             shuf_s = f"{_pct_str(p.get('batch_shuffle_exact_acc'))} ({_pct_str(p.get('batch_shuffle_drop'))})"
@@ -609,9 +873,43 @@ def _write_markdown_tables(
             frob_v = p.get("wf_frob_max")
             frob_s = f"{float(frob_v):.3f}" if _is_finite_number(frob_v) else "—"
             lines.append(
-                f"| {_gfm_cell(task)} | {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(k_val)} | "
+                f"| {_gfm_cell(task)} | {_gfm_cell(arm_lbl)} | {_gfm_cell(k_val)} | "
                 f"{_gfm_cell(clean_s)} | {_gfm_cell(shuf_s)} | {_gfm_cell(frz_s)} | "
                 f"{_gfm_cell(cos_s)} | {_gfm_cell(frob_s)} |"
+            )
+
+    # Difficulty-stratified Taboo Activation table (from Stage A4 probes when present)
+    taboo_rows = [p for p in probes if isinstance(p.get("taboo_by_bucket"), dict) and p["taboo_by_bucket"]]
+    if taboo_rows:
+        lines.extend(["", "### Difficulty-Stratified Anti-Hebbian Taboo Activation (`stage_a4_probes.json`)", ""])
+        lines.extend(
+            [
+                "| Task | Arm | 0 Backtracks (Easy) | 1-4 Backtracks (Medium) | >=5 Backtracks (Hard) | Other Buckets |",
+                "|---|---|---:|---:|---:|---|",
+            ]
+        )
+        for p in taboo_rows:
+            tb = p.get("taboo_by_bucket") or {}
+
+            def _fmt_tb(bkey: str) -> str:
+                rec = tb.get(bkey)
+                if not isinstance(rec, dict) or not _is_finite_number(rec.get("mean_taboo_rate")):
+                    return "—"
+                cnt = rec.get("count")
+                cnt_s = f" (N={int(cnt)})" if isinstance(cnt, int) else ""
+                return f"{float(rec['mean_taboo_rate']):.4f}{cnt_s}"
+
+            extras = [
+                f"{bk}={float(v['mean_taboo_rate']):.4f}"
+                for bk, v in sorted(tb.items())
+                if bk not in ("backtrack_0", "backtrack_1_4", "backtrack_ge5")
+                and isinstance(v, dict)
+                and _is_finite_number(v.get("mean_taboo_rate"))
+            ]
+            lines.append(
+                f"| {_gfm_cell(p.get('task', 'unknown'))} | {_gfm_cell(_probe_arm_label(p))} | "
+                f"{_gfm_cell(_fmt_tb('backtrack_0'))} | {_gfm_cell(_fmt_tb('backtrack_1_4'))} | "
+                f"{_gfm_cell(_fmt_tb('backtrack_ge5'))} | {_gfm_cell('; '.join(extras) if extras else '—')} |"
             )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -666,7 +964,8 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
         ax.axvline(16.0, color=NEUTRAL_MID, linestyle=":", linewidth=1.25, zorder=1)
 
         arms_map = track1[tkey]
-        ordered_arms = sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER)
+        ordered_arms = sort_arms(list(arms_map.keys()), TRACK1_ARM_ORDER_EXTENDED)
+        has_retry = RETRY_ARM_KEY in arms_map
         max_hi = 0.0
         for idx, arm in enumerate(ordered_arms):
             k_map = arms_map[arm]
@@ -678,7 +977,7 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
             hi = [100.0 * float(k_map[k]["ci_high"]) for k in ks]
             max_hi = max(max_hi, max(hi) if hi else 0.0)
 
-            st = get_arm_style(arm, idx)
+            st = _resolve_track1_arm_style(arm, k_map, idx, has_retry=has_retry)
             ax.plot(
                 ks,
                 ys,
@@ -729,7 +1028,9 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
         # Contextual callouts for Loop-FiLM K=128 clock collapse, FlatLoop saturation, SYNAPLOOP scaling
         lf_map = arms_map.get("loop_film", {})
         fl_map = arms_map.get("flatloop", {})
-        syn_map = arms_map.get("synaploop", {})
+        hero_arm = RETRY_ARM_KEY if (RETRY_ARM_KEY in arms_map and 128 in arms_map[RETRY_ARM_KEY]) else "synaploop"
+        syn_map = arms_map.get(hero_arm, {})
+        hero_lbl = _track1_arm_display_label(hero_arm, syn_map)
 
         if 128 in lf_map and (16 in lf_map or 64 in lf_map):
             y128 = 100.0 * float(lf_map[128]["mean"])
@@ -754,7 +1055,7 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
                     zorder=9,
                 )
 
-        if 64 in fl_map and 128 in fl_map and "synaploop" not in arms_map:
+        if 64 in fl_map and 128 in fl_map and "synaploop" not in arms_map and RETRY_ARM_KEY not in arms_map:
             y64 = 100.0 * float(fl_map[64]["mean"])
             y128 = 100.0 * float(fl_map[128]["mean"])
             if abs(y128 - y64) <= 1.5:
@@ -780,7 +1081,7 @@ def _plot_fig1_track1(track1: Dict[str, Any], out_base: Path) -> Tuple[Path, Pat
                     y_txt = min(y_hi * 0.80, ysyn + 0.12 * (y_hi - y_lo))
                     x_txt = 42
                 ax.annotate(
-                    f"SYNAPLOOP +{ysyn - yfl:.1f} pp\nvs. FlatLoop @ K=128",
+                    f"{hero_lbl} +{ysyn - yfl:.1f} pp\nvs. FlatLoop @ K=128",
                     xy=(128, ysyn),
                     xytext=(x_txt, y_txt),
                     fontsize=7.5,
@@ -846,9 +1147,10 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
     ax0 = axes[0]
     ax0.set_title("(a) Sudoku-Extreme: DLX Backtrack Stratification ($K = 64$)", pad=10)
     sudoku_arms = track1.get("sudoku", {})
+    has_retry_sudoku = RETRY_ARM_KEY in sudoku_arms
     focus_order = sort_arms(
         [a for a in sudoku_arms if 64 in sudoku_arms[a] and sudoku_arms[a][64].get("stratified")],
-        TRACK1_ARM_ORDER,
+        TRACK1_ARM_ORDER_EXTENDED,
     )
     buckets = [
         ("backtrack_0", "0 Backtracks\n(Easy)"),
@@ -866,7 +1168,7 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
         annotate_vertical = n_arms >= 5
 
         for idx, arm in enumerate(focus_order):
-            st = get_arm_style(arm, idx)
+            st = _resolve_track1_arm_style(arm, sudoku_arms[arm], idx, has_retry=has_retry_sudoku)
             strat = (sudoku_arms[arm].get(64) or {}).get("stratified") or {}
             vals = [100.0 * float(strat[bk]["mean"]) if bk in strat and _is_finite_number(strat[bk].get("mean")) else 0.0 for bk, _ in buckets]
             err_lo = [
@@ -939,7 +1241,8 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
     # Panel (b): Track 1 Ablation Comparison (Horizontal bars -> zero tick overlap)
     ax1 = axes[1]
     sat3_arms = track1.get("sat3", {})
-    sat3_order = sort_arms([a for a in sat3_arms if 64 in sat3_arms[a]], TRACK1_ARM_ORDER)
+    has_retry_sat3 = RETRY_ARM_KEY in sat3_arms
+    sat3_order = sort_arms([a for a in sat3_arms if 64 in sat3_arms[a]], TRACK1_ARM_ORDER_EXTENDED)
 
     if sat3_order:
         ax1.set_title("(b) Random 3-SAT ($\\alpha_c = 4.26$): Track 1 Ablations ($K = 64$)", pad=10)
@@ -952,7 +1255,7 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
             target = (ent64.get("stratified") or {}).get("alpha_critical") or ent64
             if not _is_finite_number(target.get("mean")):
                 continue
-            st = get_arm_style(arm, idx)
+            st = _resolve_track1_arm_style(arm, sat3_arms[arm], idx, has_retry=has_retry_sat3)
             m_val = 100.0 * float(target["mean"])
             lo_val = max(0.0, 100.0 * (float(target["mean"]) - float(target.get("ci_low", target["mean"]))))
             hi_val = max(0.0, 100.0 * (float(target.get("ci_high", target["mean"])) - float(target["mean"])))
@@ -1003,7 +1306,7 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
         style_axes(ax1, grid_axis="x")
         ax1.set_xlabel("Exact-Match Accuracy (%)")
 
-        ordered_s = sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER)
+        ordered_s = sort_arms(list(sudoku_arms.keys()), TRACK1_ARM_ORDER_EXTENDED)
         ks_show = [k for k in (16, 64, 128) if any(k in sudoku_arms[a] for a in ordered_s)]
         if ks_show:
             y = np.arange(len(ks_show), dtype=np.float64)
@@ -1011,7 +1314,7 @@ def _plot_fig2_ablation_and_backtracking(track1: Dict[str, Any], out_base: Path)
             bh = 0.72 / max(1, n_a)
             max_right = 0.0
             for idx, arm in enumerate(ordered_s):
-                st = get_arm_style(arm, idx)
+                st = _resolve_track1_arm_style(arm, sudoku_arms[arm], idx, has_retry=has_retry_sudoku)
                 vals, lo_e, hi_e = [], [], []
                 for k in ks_show:
                     ent = sudoku_arms[arm].get(k)
@@ -1250,16 +1553,29 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
 
 
 def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tuple[Path, Path]:
-    """Fig 4: 2x2 Mechanistic W_f phase matrix, Frobenius norm vs BIBO bound, SVD erank, and counterfactuals."""
+    """Fig 4: 2x2 Mechanistic W_f phase matrix, Frobenius norm vs BIBO bound, SVD erank / bucketed taboo, and counterfactuals.
+
+    Cleanly distinguishes SYNAPLOOP (Attempt 1) vs SYNAPLOOP (Retry 1) when both exist and
+    automatically integrates `stage_a4_probes.json` (including `taboo_by_bucket` across
+    `backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) once present.
+    """
     apply_publication_style()
-    fig, axes = plt.subplots(2, 2, figsize=(12.6, 8.6), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.0), constrained_layout=True)
     ax_cos, ax_frob = axes[0, 0], axes[0, 1]
     ax_rank, ax_cf = axes[1, 0], axes[1, 1]
 
-    probe_rec = _select_primary_synaploop_probe(probes)
+    stage_probes = _select_synaploop_probes_by_stage(probes)
+    probe_rec = stage_probes["primary"]
+    a1_probe = stage_probes["attempt1"]
+    retry_probe = stage_probes["retry1"]
+    taboo_probe = stage_probes["taboo_probe"]
+    has_both_a1 = a1_probe is not None and retry_probe is not None
+
+    primary_lbl = _probe_arm_label(probe_rec) if probe_rec is not None else "SYNAPLOOP"
 
     # Panel (a): W_f^{(k)} phase-switching cosine similarity heatmap S_{k,k'}
-    ax_cos.set_title("(a) $W_f^{(k)}$ Phase-Switching Cosine Matrix $S_{k,k'}$", pad=9)
+    cos_title_suffix = f" — {primary_lbl}" if probe_rec and probe_rec.get("wf_cosine_matrix") else ""
+    ax_cos.set_title(f"(a) $W_f^{{(k)}}$ Cosine Matrix $S_{{k,k'}}${cos_title_suffix}", pad=9)
     if probe_rec and probe_rec.get("wf_cosine_matrix"):
         mat = np.asarray(probe_rec["wf_cosine_matrix"], dtype=np.float64)
         im = ax_cos.imshow(mat, cmap="cividis", vmin=-0.2, vmax=1.0, aspect="equal", origin="upper")
@@ -1273,14 +1589,24 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         if not _is_finite_number(offdiag):
             offdiag = mean_offdiag_cosine_after(mat, start_k=2)
         if _is_finite_number(offdiag):
+            note_lines = [f"{primary_lbl} off-diag ($k \\geq 2$): {float(offdiag):.3f}"]
+            if has_both_a1 and a1_probe is not probe_rec:
+                a1_cos = a1_probe.get("mean_offdiag_cosine_after_k2")
+                if not _is_finite_number(a1_cos) and a1_probe.get("wf_cosine_matrix"):
+                    a1_cos = mean_offdiag_cosine_after(
+                        np.asarray(a1_probe["wf_cosine_matrix"], dtype=np.float64), start_k=2
+                    )
+                if _is_finite_number(a1_cos):
+                    note_lines.append(f"Attempt 1 off-diag ($k \\geq 2$): {float(a1_cos):.3f}")
+            note_lines.append("KC-4 threshold $\\leq 0.950$")
             ax_cos.text(
                 0.03,
                 0.04,
-                f"Mean off-diag ($k \\geq 2$): {float(offdiag):.3f}\nKC-4 threshold $\\leq 0.950$",
+                "\n".join(note_lines),
                 transform=ax_cos.transAxes,
                 ha="left",
                 va="bottom",
-                fontsize=7.7,
+                fontsize=7.5,
                 color=NEUTRAL_DARK,
                 bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.94},
             )
@@ -1294,49 +1620,92 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
 
     # Panel (b): Step-wise Frobenius norm ||W_f^{(k)}||_F vs BIBO bound rho_max = 4.0
     ax_frob.set_title("(b) Step-Wise $\\|W_f^{(k)}\\|_F$ vs. BIBO Bound ($\\rho_{\\max} = 4.0$)", pad=9)
-    frob_series = (probe_rec.get("wf_frob_by_step") or []) if probe_rec else []
+    frob_series_primary = (probe_rec.get("wf_frob_by_step") or []) if probe_rec else []
+    frob_series_a1 = (a1_probe.get("wf_frob_by_step") or []) if a1_probe else []
+    frob_series_retry = (retry_probe.get("wf_frob_by_step") or []) if retry_probe else []
     frob_max = probe_rec.get("wf_frob_max") if probe_rec else None
-    if frob_series:
+    if frob_series_primary or frob_series_a1 or frob_series_retry:
         style_axes(ax_frob)
-        xs = np.arange(len(frob_series))
-        ys = np.asarray(frob_series, dtype=np.float64)
         ax_frob.axhspan(0.0, BIBO_RHO_MAX, color="#E8F4FA", alpha=0.45, zorder=0)
+        ceil_color = OKABE_ITO["black"] if (frob_series_a1 and frob_series_retry) else OKABE_ITO["vermilion"]
         ax_frob.axhline(
             BIBO_RHO_MAX,
-            color=OKABE_ITO["vermilion"],
+            color=ceil_color,
             linestyle="--",
-            linewidth=1.6,
+            linewidth=1.55,
             label=f"BIBO Ceiling $\\rho_{{\\max}} = {BIBO_RHO_MAX:.1f}$",
             zorder=3,
         )
-        markevery = max(1, len(xs) // 16)
-        ax_frob.plot(
-            xs,
-            ys,
-            color=OKABE_ITO["blue"],
-            linewidth=2.0,
-            marker="o",
-            markersize=4.2,
-            markevery=markevery,
-            label="Mean $\\|W_f^{(k)}\\|_F$",
-            zorder=4,
-        )
-        peak = float(frob_max) if _is_finite_number(frob_max) else float(np.max(ys))
+        peaks: List[Tuple[str, float]] = []
+        if frob_series_a1 and frob_series_retry:
+            xs1 = np.arange(len(frob_series_a1))
+            ys1 = np.asarray(frob_series_a1, dtype=np.float64)
+            ax_frob.plot(
+                xs1,
+                ys1,
+                color=OKABE_ITO["blue"],
+                linestyle="-.",
+                linewidth=1.95,
+                marker="^",
+                markersize=4.0,
+                markevery=max(1, len(xs1) // 16),
+                label="SYNAPLOOP (Attempt 1)",
+                zorder=4,
+            )
+            p1 = float(a1_probe.get("wf_frob_max")) if _is_finite_number(a1_probe.get("wf_frob_max")) else float(np.max(ys1))
+            peaks.append(("Att. 1", p1))
+
+            xs2 = np.arange(len(frob_series_retry))
+            ys2 = np.asarray(frob_series_retry, dtype=np.float64)
+            ax_frob.plot(
+                xs2,
+                ys2,
+                color=OKABE_ITO["vermilion"],
+                linestyle="-",
+                linewidth=2.2,
+                marker="o",
+                markersize=4.2,
+                markevery=max(1, len(xs2) // 16),
+                label="SYNAPLOOP (Retry 1)",
+                zorder=5,
+            )
+            p2 = float(retry_probe.get("wf_frob_max")) if _is_finite_number(retry_probe.get("wf_frob_max")) else float(np.max(ys2))
+            peaks.append(("Retry 1", p2))
+            peak_max = max(p1, p2)
+            note_txt = f"Max $\\|W_f\\|_F$: Att. 1={p1:.2f}, Retry 1={p2:.2f} (< {BIBO_RHO_MAX:.1f})"
+        else:
+            series = frob_series_primary or frob_series_retry or frob_series_a1
+            xs = np.arange(len(series))
+            ys = np.asarray(series, dtype=np.float64)
+            ax_frob.plot(
+                xs,
+                ys,
+                color=OKABE_ITO["blue"],
+                linewidth=2.0,
+                marker="o",
+                markersize=4.2,
+                markevery=max(1, len(xs) // 16),
+                label=f"{primary_lbl} $\\|W_f^{{(k)}}\\|_F$",
+                zorder=4,
+            )
+            peak_max = float(frob_max) if _is_finite_number(frob_max) else float(np.max(ys))
+            note_txt = f"Observed $\\max_k \\|W_f^{{(k)}}\\|_F = {peak_max:.2f}$ (< {BIBO_RHO_MAX:.1f})"
+
         ax_frob.set_xlabel("Depth Step $k$")
         ax_frob.set_ylabel("Frobenius Norm $\\|W_f^{(k)}\\|_F$")
-        ax_frob.set_ylim(0.0, max(BIBO_RHO_MAX * 1.18, peak * 1.15))
+        ax_frob.set_ylim(0.0, max(BIBO_RHO_MAX * 1.28, peak_max * 1.25))
         ax_frob.text(
             0.97,
-            0.06,
-            f"Observed $\\max_k \\|W_f^{{(k)}}\\|_F = {peak:.2f}$ (< {BIBO_RHO_MAX:.1f})",
+            0.05,
+            note_txt,
             transform=ax_frob.transAxes,
             ha="right",
             va="bottom",
-            fontsize=7.8,
+            fontsize=7.6,
             color=OKABE_ITO["blue"],
             bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.92},
         )
-        ax_frob.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.9)
+        ax_frob.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.6)
     elif _is_finite_number(frob_max) and float(frob_max) > 0.0:
         # Summary-only fallback when manifest records wf_frob_max without per-step vector
         style_axes(ax_frob, grid_axis="y")
@@ -1347,7 +1716,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             linewidth=1.6,
             label=f"BIBO Ceiling $\\rho_{{\\max}} = {BIBO_RHO_MAX:.1f}$",
         )
-        bar = ax_frob.bar(["Observed\nmax ||W_f||_F"], [float(frob_max)], color=OKABE_ITO["blue"], width=0.38)
+        bar = ax_frob.bar([f"{primary_lbl}\nmax ||W_f||_F"], [float(frob_max)], color=OKABE_ITO["blue"], width=0.38)
         ax_frob.text(
             bar[0].get_x() + bar[0].get_width() / 2.0,
             float(frob_max) + 0.14,
@@ -1369,34 +1738,97 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             accent_color=OKABE_ITO["vermilion"],
         )
 
-    # Panel (c): SVD Effective Rank trajectory (with optional Taboo trigger rate)
-    ax_rank.set_title("(c) SVD Effective Rank Trajectory vs. Depth $k$", pad=9)
+    # Panel (c): SVD Effective Rank trajectory + Bucketed Taboo Activation (if stage_a4_probes.json landed) or Taboo Gate s^{(k)}
     erank = (probe_rec.get("effective_rank_by_step") or []) if probe_rec else []
     taboo = (probe_rec.get("taboo_trigger_rate_by_step") or []) if probe_rec else []
+    bucket_taboo = (taboo_probe.get("taboo_by_bucket") or {}) if taboo_probe else {}
+    has_bucket_curves = any(
+        isinstance(v, dict) and bool(v.get("taboo_rate_by_step"))
+        for v in bucket_taboo.values()
+    )
+    if has_bucket_curves:
+        ax_rank.set_title("(c) SVD Effective Rank & Bucketed Taboo Gate $s^{(k)}$", pad=9)
+    else:
+        ax_rank.set_title(f"(c) SVD Effective Rank & Taboo Gate $s^{{(k)}}$ — {primary_lbl}", pad=9)
+
     if erank:
         style_axes(ax_rank)
         xs = np.arange(len(erank))
         ys_r = np.asarray(erank, dtype=np.float64)
         markevery = max(1, len(xs) // 16)
+        stage_tag = (
+            "Retry 1"
+            if has_both_a1 and probe_rec is retry_probe
+            else primary_lbl.replace("SYNAPLOOP ", "").strip("()")
+        )
         l1 = ax_rank.plot(
             xs,
             ys_r,
             color=OKABE_ITO["bluish_green"],
             linewidth=2.1,
             marker="^",
-            markersize=4.4,
+            markersize=4.3,
             markevery=markevery,
-            label="SVD Effective Rank",
+            label=f"SVD Eff. Rank ({stage_tag})",
             zorder=4,
         )
+        lines_leg = list(l1)
+        r_max_val = float(np.max(ys_r))
+        if has_both_a1 and not has_bucket_curves and a1_probe is not probe_rec and a1_probe.get("effective_rank_by_step"):
+            ys_r_a1 = np.asarray(a1_probe["effective_rank_by_step"], dtype=np.float64)
+            r_max_val = max(r_max_val, float(np.max(ys_r_a1)))
+            l1_a1 = ax_rank.plot(
+                np.arange(len(ys_r_a1)),
+                ys_r_a1,
+                color=OKABE_ITO["blue"],
+                linestyle=":",
+                linewidth=1.65,
+                label="SVD Eff. Rank (Attempt 1)",
+                zorder=3,
+            )
+            lines_leg.extend(l1_a1)
+
         ax_rank.set_xlabel("Depth Step $k$")
         ax_rank.set_ylabel("SVD Effective Rank", color=OKABE_ITO["bluish_green"])
         ax_rank.tick_params(axis="y", labelcolor=OKABE_ITO["bluish_green"])
-        r_hi = max(float(np.max(ys_r)) * 1.25, 2.0)
-        ax_rank.set_ylim(0.0, r_hi)
+        ax_rank.set_ylim(0.0, max(r_max_val * 1.38, 2.5))
 
-        lines_leg = list(l1)
-        if taboo:
+        if has_bucket_curves:
+            ax_t = ax_rank.twinx()
+            ax_t.spines["top"].set_visible(False)
+            ax_t.spines["right"].set_color(OKABE_ITO["vermilion"])
+            ax_t.spines["right"].set_linewidth(0.9)
+            bucket_style_specs = [
+                ("backtrack_0", "Taboo $s^{(k)}$: 0 BT", OKABE_ITO["sky_blue"], ":", "o"),
+                ("backtrack_1_4", "Taboo $s^{(k)}$: 1–4 BT", OKABE_ITO["orange"], "--", "s"),
+                ("backtrack_ge5", "Taboo $s^{(k)}$: $\\geq$5 BT", OKABE_ITO["vermilion"], "-", "D"),
+                ("alpha_low", "Taboo $s^{(k)}$: $\\alpha$ low", OKABE_ITO["sky_blue"], ":", "o"),
+                ("alpha_critical", "Taboo $s^{(k)}$: $\\alpha_c$", OKABE_ITO["vermilion"], "--", "D"),
+            ]
+            t_max = 0.0
+            for bkey, blbl, bcol, bls, bmk in bucket_style_specs:
+                brec = bucket_taboo.get(bkey)
+                if not isinstance(brec, dict) or not brec.get("taboo_rate_by_step"):
+                    continue
+                bvals = np.asarray(brec["taboo_rate_by_step"], dtype=np.float64)
+                t_max = max(t_max, float(np.max(bvals)))
+                ln = ax_t.plot(
+                    np.arange(len(bvals)),
+                    bvals,
+                    color=bcol,
+                    linestyle=bls,
+                    linewidth=1.65,
+                    marker=bmk,
+                    markersize=3.4,
+                    markevery=max(1, len(bvals) // 14),
+                    label=blbl,
+                    zorder=3,
+                )
+                lines_leg.extend(ln)
+            ax_t.set_ylabel("Bucketed Taboo Gate $s^{(k)}$", color=OKABE_ITO["vermilion"])
+            ax_t.tick_params(axis="y", labelcolor=OKABE_ITO["vermilion"])
+            ax_t.set_ylim(0.0, max(1.15, t_max * 1.42))
+        elif taboo:
             ax_t = ax_rank.twinx()
             ax_t.spines["top"].set_visible(False)
             ax_t.spines["right"].set_color(OKABE_ITO["orange"])
@@ -1415,18 +1847,19 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             )
             ax_t.set_ylabel("Mean Taboo Trigger $s^{(k)}$", color=OKABE_ITO["orange"])
             ax_t.tick_params(axis="y", labelcolor=OKABE_ITO["orange"])
-            ax_t.set_ylim(0.0, max(1.05, float(np.max(taboo)) * 1.25))
+            ax_t.set_ylim(0.0, max(1.05, float(np.max(taboo)) * 1.38))
             lines_leg.extend(l2)
 
         ax_rank.legend(
             lines_leg,
             [ln.get_label() for ln in lines_leg],
             loc="upper left",
+            ncol=2 if len(lines_leg) >= 4 else 1,
             frameon=True,
             facecolor="white",
             edgecolor="#DEE2E6",
             framealpha=0.92,
-            fontsize=7.9,
+            fontsize=7.3 if len(lines_leg) >= 4 else 7.8,
         )
     else:
         draw_empty_state(
@@ -1437,21 +1870,88 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             accent_color=OKABE_ITO["bluish_green"],
         )
 
-    # Panel (d): K=64 Counterfactual intervention accuracy bars
+    # Panel (d): K=64 Counterfactual intervention accuracy bars (Attempt 1 vs Retry 1 side-by-side when both exist!)
+    def _has_cf_bars(p: Optional[Dict[str, Any]]) -> bool:
+        return bool(
+            p
+            and _is_finite_number(p.get("clean_exact_acc"))
+            and _is_finite_number(p.get("batch_shuffle_exact_acc"))
+            and _is_finite_number(p.get("freeze_wf_exact_acc"))
+        )
+
     k_label = probe_rec.get("K", probe_rec.get("probe_k", 64)) if probe_rec else 64
     ax_cf.set_title(f"(d) Counterfactual Intervention at $k = K/2$ ($K = {k_label}$)", pad=9)
-    if (
-        probe_rec
-        and _is_finite_number(probe_rec.get("clean_exact_acc"))
-        and _is_finite_number(probe_rec.get("batch_shuffle_exact_acc"))
-        and _is_finite_number(probe_rec.get("freeze_wf_exact_acc"))
-    ):
+    if _has_cf_bars(a1_probe) and _has_cf_bars(retry_probe):
+        style_axes(ax_cf, grid_axis="y")
+        cond_labels = ["Clean", "Batch-Shuffle\n$W_f$ @ $K/2$", "Freeze $W_f$\n@ $K/2$"]
+        x = np.arange(len(cond_labels), dtype=np.float64)
+        w = 0.34
+
+        v_a1 = [
+            100.0 * float(a1_probe["clean_exact_acc"]),
+            100.0 * float(a1_probe["batch_shuffle_exact_acc"]),
+            100.0 * float(a1_probe["freeze_wf_exact_acc"]),
+        ]
+        v_r1 = [
+            100.0 * float(retry_probe["clean_exact_acc"]),
+            100.0 * float(retry_probe["batch_shuffle_exact_acc"]),
+            100.0 * float(retry_probe["freeze_wf_exact_acc"]),
+        ]
+        bars_a1 = ax_cf.bar(
+            x - w / 2.0,
+            v_a1,
+            width=w * 0.92,
+            color=OKABE_ITO["blue"],
+            alpha=0.84,
+            hatch="..",
+            edgecolor="#FFFFFF",
+            linewidth=0.8,
+            label="SYNAPLOOP (Attempt 1)",
+            zorder=3,
+        )
+        bars_r1 = ax_cf.bar(
+            x + w / 2.0,
+            v_r1,
+            width=w * 0.92,
+            color=OKABE_ITO["vermilion"],
+            alpha=0.88,
+            edgecolor="#FFFFFF",
+            linewidth=0.8,
+            label="SYNAPLOOP (Retry 1)",
+            zorder=4,
+        )
+        max_v = max(v_a1 + v_r1 + [15.0])
+        ax_cf.set_ylabel("Exact-Match Accuracy (%)")
+        ax_cf.set_xticks(x)
+        ax_cf.set_xticklabels(cond_labels)
+        ax_cf.set_ylim(0.0, min(124.0, max_v * 1.44 + 6.0))
+
+        for bar_grp, vals in ((bars_a1, v_a1), (bars_r1, v_r1)):
+            clean_ref = vals[0]
+            for idx, (bar, v) in enumerate(zip(bar_grp, vals)):
+                txt = f"{v:.1f}%" if idx == 0 else f"{v:.1f}%\n({v - clean_ref:+.1f} pp)"
+                ax_cf.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    v + max(0.9, 0.025 * max_v),
+                    txt,
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.4,
+                    color=NEUTRAL_DARK,
+                )
+        ax_cf.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="#DEE2E6", fontsize=7.6)
+    elif _has_cf_bars(probe_rec):
         style_axes(ax_cf, grid_axis="y")
         clean_v = 100.0 * float(probe_rec["clean_exact_acc"])
         shuf_v = 100.0 * float(probe_rec["batch_shuffle_exact_acc"])
         frz_v = 100.0 * float(probe_rec["freeze_wf_exact_acc"])
         vals = [clean_v, shuf_v, frz_v]
-        labels = ["Clean\nSYNAPLOOP", "Batch-Shuffle\n$W_f$ @ $K/2$", "Freeze $W_f$\n@ $K/2$"]
+        short_clean_lbl = (
+            "Clean\nSYNAPLOOP (Att. 1)"
+            if _infer_probe_stage(probe_rec) == "a1"
+            else ("Clean\nSYNAPLOOP (Retry 1)" if _infer_probe_stage(probe_rec) == "a1_retry" else "Clean\nSYNAPLOOP")
+        )
+        labels = [short_clean_lbl, "Batch-Shuffle\n$W_f$ @ $K/2$", "Freeze $W_f$\n@ $K/2$"]
         colors = [OKABE_ITO["bluish_green"], OKABE_ITO["vermilion"], OKABE_ITO["orange"]]
         hatches = ["", "///", "..."]
 
@@ -1471,7 +1971,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
 
         max_v = max(vals + [15.0])
         ax_cf.set_ylabel("Exact-Match Accuracy (%)")
-        ax_cf.set_ylim(0.0, min(118.0, max_v * 1.28 + 5.0))
+        ax_cf.set_ylim(0.0, min(118.0, max_v * 1.32 + 5.0))
 
         for idx, (bar, v) in enumerate(zip(bars, vals)):
             if idx == 0:
@@ -1481,11 +1981,11 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 txt = f"{v:.1f}%\n({delta:+.1f} pp)"
             ax_cf.text(
                 bar.get_x() + bar.get_width() / 2.0,
-                v + max(1.2, 0.03 * max_v),
+                v + max(0.8, 0.03 * max_v),
                 txt,
                 ha="center",
                 va="bottom",
-                fontsize=8.3,
+                fontsize=8.1,
                 fontweight="normal",
                 color=NEUTRAL_DARK,
             )
@@ -1583,24 +2083,66 @@ def main(argv: Optional[List[str]] = None) -> int:
     probes = _load_probe_records(results_dir, manifests)
     cu_summary = _load_cu_ledger(results_dir / "cu_budget_ledger.jsonl")
     kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=args.n_resamples)
+    # Pin early_gate_a1 strictly to Attempt 1 (`stage='a1'`, fallback non-retry) and compute early_gate_a1_retry separately
+    kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
+        manifests, "a1", n_resamples=args.n_resamples, fallback_non_retry=True
+    )
+    kill_criteria["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
+        manifests, "a1_retry", n_resamples=args.n_resamples, fallback_non_retry=False
+    )
     track1_agg = _aggregate_track1(manifests, n_resamples=args.n_resamples)
     track2_agg = _aggregate_track2(manifests, n_resamples=args.n_resamples)
 
-    primary_probe = _select_primary_synaploop_probe(probes)
+    stage_probes = _select_synaploop_probes_by_stage(probes)
+    primary_probe = stage_probes["primary"]
+
+    def _summarize_probe(p: Dict[str, Any]) -> Dict[str, Any]:
+        rec: Dict[str, Any] = {
+            "task": p.get("task"),
+            "arm": p.get("arm"),
+            "stage": _infer_probe_stage(p),
+            "label": _probe_arm_label(p),
+            "K": p.get("K", p.get("probe_k")),
+            "clean_exact_acc": p.get("clean_exact_acc"),
+            "batch_shuffle_exact_acc": p.get("batch_shuffle_exact_acc"),
+            "freeze_wf_exact_acc": p.get("freeze_wf_exact_acc"),
+            "batch_shuffle_drop": p.get("batch_shuffle_drop"),
+            "freeze_wf_drop": p.get("freeze_wf_drop"),
+            "mean_offdiag_cosine_after_k2": p.get("mean_offdiag_cosine_after_k2"),
+            "wf_frob_max": p.get("wf_frob_max"),
+        }
+        tb = p.get("taboo_by_bucket")
+        if isinstance(tb, dict) and tb:
+            rec["taboo_by_bucket"] = {
+                bk: {
+                    "count": bv.get("count"),
+                    "mean_taboo_rate": bv.get("mean_taboo_rate"),
+                }
+                for bk, bv in sorted(tb.items())
+                if isinstance(bv, dict)
+            }
+        return rec
+
     probe_summary: Dict[str, Any] = {}
     if primary_probe is not None:
-        probe_summary = {
-            "task": primary_probe.get("task"),
-            "arm": primary_probe.get("arm"),
-            "K": primary_probe.get("K", primary_probe.get("probe_k")),
-            "clean_exact_acc": primary_probe.get("clean_exact_acc"),
-            "batch_shuffle_exact_acc": primary_probe.get("batch_shuffle_exact_acc"),
-            "freeze_wf_exact_acc": primary_probe.get("freeze_wf_exact_acc"),
-            "batch_shuffle_drop": primary_probe.get("batch_shuffle_drop"),
-            "freeze_wf_drop": primary_probe.get("freeze_wf_drop"),
-            "mean_offdiag_cosine_after_k2": primary_probe.get("mean_offdiag_cosine_after_k2"),
-            "wf_frob_max": primary_probe.get("wf_frob_max"),
-        }
+        probe_summary = _summarize_probe(primary_probe)
+        if "taboo_by_bucket" not in probe_summary and stage_probes["taboo_probe"] is not None:
+            tb = stage_probes["taboo_probe"].get("taboo_by_bucket") or {}
+            probe_summary["taboo_by_bucket"] = {
+                bk: {
+                    "count": bv.get("count"),
+                    "mean_taboo_rate": bv.get("mean_taboo_rate"),
+                }
+                for bk, bv in sorted(tb.items())
+                if isinstance(bv, dict)
+            }
+        by_stage_probes: Dict[str, Any] = {}
+        if stage_probes["attempt1"] is not None:
+            by_stage_probes["a1"] = _summarize_probe(stage_probes["attempt1"])
+        if stage_probes["retry1"] is not None:
+            by_stage_probes["a1_retry"] = _summarize_probe(stage_probes["retry1"])
+        if by_stage_probes:
+            probe_summary["by_stage"] = by_stage_probes
 
     summary_payload = _sanitize_json(
         {

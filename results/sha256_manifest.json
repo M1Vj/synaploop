@@ -2,20 +2,20 @@
   "file_count": 17,
   "files": {
     "docs/figures/fig1_track1_depth_extrapolation.png": {
-      "sha256": "77b4107a211355c1b20c6d0160b36717785664259da89e1ccc0fe5b12deb4152",
-      "size_bytes": 343536
+      "sha256": "85b8b735867e54d2c4a6165108734e41d684d3f9a1ffed1e7cb6ec6acd17590b",
+      "size_bytes": 345415
     },
     "docs/figures/fig1_track1_depth_extrapolation.svg": {
-      "sha256": "1ebe2aa7112e695dc5984b074ca0fa391cffc2c7d15cb86e51e69e34edf06c77",
-      "size_bytes": 62752
+      "sha256": "9ac3cd2a33e3545c5bee235932125b5ce398e4be2259446d841b9ddf5ee10ec4",
+      "size_bytes": 62763
     },
     "docs/figures/fig2_ablation_and_backtracking.png": {
-      "sha256": "e58d3f3c6085adecaecf2f13adc7985ed64ed00e4d6f8165b74bf1d9ea202c18",
-      "size_bytes": 302302
+      "sha256": "11fe033f2aa2872d65054781b9d04fe194b142270bc0e491c0f47a68fadcff5a",
+      "size_bytes": 304686
     },
     "docs/figures/fig2_ablation_and_backtracking.svg": {
-      "sha256": "4a6e6df0571be39fd68a548d390b04e35ff2840822502b8bbe0f4b312612d0dc",
-      "size_bytes": 60863
+      "sha256": "a41e83b843cbdc118d0942f09fc14530def9f54f038f8a8f9f6e9a703b96b1a5",
+      "size_bytes": 60874
     },
     "docs/figures/fig3_track2_ouro_causal.png": {
       "sha256": "d5618648fafd55617a03a42243c41aa5c2a326f9b4f40433b4d1dc3f80b5d357",
@@ -26,16 +26,16 @@
       "size_bytes": 20942
     },
     "docs/figures/fig4_mechanistic_wf_phase.png": {
-      "sha256": "ddd8f18397666ceffbae14642dc06ff5402cf76d1a639ae89deb6a69f722f10f",
-      "size_bytes": 466703
+      "sha256": "f300810aff444ea0892c232b073f256554590fd7b6ade3b61a5e416becf021f9",
+      "size_bytes": 508686
     },
     "docs/figures/fig4_mechanistic_wf_phase.svg": {
-      "sha256": "efe69249d10d6ec351dd247b7829f8c54c9e2b95e62bd26a8c5150c0af79b3c5",
-      "size_bytes": 283595
+      "sha256": "fb5cb9d82f5b89ac56bcc8b539d8f5e69dc281196efee6154707eaead1b78954",
+      "size_bytes": 293705
     },
     "results/compute_summary.json": {
-      "sha256": "854c5a558337c3fe6b502add8179391e641ef520fa1c4973e76ee7b560b752fa",
-      "size_bytes": 3739
+      "sha256": "892d9d6c5b6b49a0ecb4b73f1d44afb148e492e9114c104e292642be6e76627c",
+      "size_bytes": 3854
     },
     "results/cu_budget_ledger.jsonl": {
       "sha256": "860a69d40759777b87dc63cf6eccc058d11c347eaa8aebf4542992eb488cd923",
@@ -62,15 +62,15 @@
       "size_bytes": 3875
     },
     "results/summary.json": {
-      "sha256": "54c806c3183a0bc05b2ed1da8678a0f8d2916c9694eaa60fef3a1b420e8a9e6a",
-      "size_bytes": 26719
+      "sha256": "6f433415978ca449a516b8b9a27b00ae0f26da3b7c4b2eb55f622ac2d1ad8af0",
+      "size_bytes": 28576
     },
     "results/tables.md": {
-      "sha256": "719837c5bccb4e8a818f39adb36deabf411305ddf8c90c581fa066f3b56a7739",
-      "size_bytes": 2602
+      "sha256": "2c932a018f92a6e7adfd67a0d62f8b125a5a957b785973096b07058b9ddc594d",
+      "size_bytes": 2631
     }
   },
-  "generated_at_utc": "2026-12-05T10:21:59.360881+00:00",
-  "git_sha": "6ae8f94f85ec8b11ff205402494413f026563caa",
+  "generated_at_utc": "2026-12-05T11:27:13.661751+00:00",
+  "git_sha": "0774b0df5bea8e7c7343d047bc9e600d6719e232",
   "root": "."
 }
