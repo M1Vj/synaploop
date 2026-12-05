@@ -1,19 +1,19 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-05T09:57:44.842121+00:00`
-- Git SHA: `4322d4df166f87f9213800f4a7e6ec3b35b62b58`
-- Manifests Compiled: `2`
-- Cumulative CU Logged: `73.01 CU` across `21` leases
+- Generated UTC: `2026-12-05T10:21:57.816663+00:00`
+- Git SHA: `6ae8f94f85ec8b11ff205402494413f026563caa`
+- Manifests Compiled: `3`
+- Cumulative CU Logged: `74.17 CU` across `22` leases
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
 | Criterion | Verdict | Key Metric / Delta |
 |---|---|---|
-| Early Gate (Stage A1) | **PENDING** | vs FlatLoop: —; vs Loop-FiLM: —; shuffle drop: — |
+| Early Gate (Stage A1) | **FAIL** | vs FlatLoop: 0.88% [0.04, 1.74]; vs Loop-FiLM: 5.06% [4.36, 5.76]; shuffle drop: 0.00% |
 | KC-1 (Autonomous & Clock Confounder) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
-| KC-4 (Mechanistic Phase-Switching) | **PENDING** | offdiag cos(k>=2)=—, shuffle_drop=— |
+| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8337, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **PENDING** | K=8->16 drop=— |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
@@ -24,6 +24,7 @@
 |---|---:|---|---|---|---|---|---|
 | FlatLoop | 1 | 3.24% [2.76, 3.74] | 5.10% [4.50, 5.72] | 6.72% [6.04, 7.42] | 7.76% [7.02, 8.50] | 8.60% [7.84, 9.38] | 8.48% [7.72, 9.24] |
 | Loop-FiLM | 1 | 3.24% [2.76, 3.72] | 4.28% [3.72, 4.84] | 5.10% [4.50, 5.70] | 5.04% [4.44, 5.64] | 4.42% [3.86, 4.98] | 0.00% [0.00, 0.00] |
+| SYNAPLOOP (Full) | 1 | 3.32% [2.84, 3.82] | 5.10% [4.50, 5.72] | 7.52% [6.80, 8.26] | 8.86% [8.08, 9.66] | 9.48% [8.68, 10.30] | 9.68% [8.88, 10.52] |
 
 ### Sudoku-Extreme: DLX Backtrack Stratification at K=64 (95% Bootstrap CI)
 
@@ -31,6 +32,7 @@
 |---|---|---|---|
 | FlatLoop | 24.98% [22.57, 27.39] | 10.41% [8.48, 12.44] | 0.94% [0.59, 1.29] |
 | Loop-FiLM | 16.14% [14.14, 18.23] | 1.92% [1.02, 2.94] | 0.10% [0.00, 0.24] |
+| SYNAPLOOP (Full) | 27.79% [25.38, 30.28] | 10.97% [8.94, 13.01] | 1.08% [0.70, 1.46] |
 
 ## Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (GSM8K & MATH-500)
 
@@ -42,3 +44,4 @@ _No Track 2 run manifests found yet._
 |---|---|---:|---:|---:|---:|---:|---:|
 | sudoku | FlatLoop | 64 | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
 | sudoku | Loop-FiLM | 64 | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
+| sudoku | SYNAPLOOP (Full) | 64 | 9.26% | 9.26% (0.00%) | 9.26% (0.00%) | 0.8337 | 0.594 |

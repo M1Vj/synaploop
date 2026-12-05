@@ -493,6 +493,29 @@ z
      <use xlink:href="#m1d7f13ee95" x="349.048891" y="146.174558" style="stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
     </g>
    </g>
+   <g id="FillBetweenPolyCollection_3">
+    <defs>
+     <path id="m9b35c73277" d="M 53.923569 -131.020873 
+L 53.923569 -116.620641 
+L 112.948633 -141.01287 
+L 171.973698 -174.809331 
+L 230.998762 -193.617797 
+L 290.023826 -202.434265 
+L 349.048891 -205.373087 
+L 349.048891 -229.471434 
+L 349.048891 -229.471434 
+L 290.023826 -226.238729 
+L 230.998762 -216.834496 
+L 171.973698 -196.262737 
+L 112.948633 -158.939688 
+L 53.923569 -131.020873 
+z
+"/>
+    </defs>
+    <g clip-path="url(#pf2573de8a7)">
+     <use xlink:href="#m9b35c73277" x="0" y="345.67" style="fill: #d55e00; fill-opacity: 0.14"/>
+    </g>
+   </g>
    <g id="line2d_31">
     <path d="M 53.923569 223.171713 
 L 112.948633 207.889835 
@@ -516,6 +539,36 @@ z
      <use xlink:href="#ma1e185da6c" x="230.998762" y="196.722309" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
      <use xlink:href="#ma1e185da6c" x="290.023826" y="205.832659" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
      <use xlink:href="#ma1e185da6c" x="349.048891" y="270.780641" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_32">
+    <path d="M 53.923569 221.996184 
+L 112.948633 195.840662 
+L 171.973698 160.280907 
+L 230.998762 140.590795 
+L 290.023826 131.480444 
+L 349.048891 128.541622 
+" clip-path="url(#pf2573de8a7)" style="fill: none; stroke: #d55e00; stroke-width: 2.45; stroke-linecap: square"/>
+    <defs>
+     <path id="mbdbcf2dc6c" d="M 0 3.1 
+C 0.82213 3.1 1.610698 2.773364 2.192031 2.192031 
+C 2.773364 1.610698 3.1 0.82213 3.1 0 
+C 3.1 -0.82213 2.773364 -1.610698 2.192031 -2.192031 
+C 1.610698 -2.773364 0.82213 -3.1 0 -3.1 
+C -0.82213 -3.1 -1.610698 -2.773364 -2.192031 -2.192031 
+C -2.773364 -1.610698 -3.1 -0.82213 -3.1 0 
+C -3.1 0.82213 -2.773364 1.610698 -2.192031 2.192031 
+C -1.610698 2.773364 -0.82213 3.1 0 3.1 
+z
+" style="stroke: #ffffff; stroke-width: 0.6"/>
+    </defs>
+    <g clip-path="url(#pf2573de8a7)">
+     <use xlink:href="#mbdbcf2dc6c" x="53.923569" y="221.996184" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="112.948633" y="195.840662" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="171.973698" y="160.280907" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="230.998762" y="140.590795" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="290.023826" y="131.480444" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
+     <use xlink:href="#mbdbcf2dc6c" x="349.048891" y="128.541622" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
     </g>
    </g>
    <g id="patch_7">
@@ -544,52 +597,9 @@ z
     <text style="font-weight: 700; font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #cc79a7" transform="translate(201.851418 236.443464)">Loop-FiLM clock</text>
     <text style="font-weight: 700; font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #cc79a7" transform="translate(203.233668 245.565542)">collapse (0.0%)</text>
    </g>
-   <g id="patch_9">
-    <path d="M 280.581265 109.030177 
-Q 301.794702 126.52522 322.145596 143.308911 
-" style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 320.767397 140.202053 
-L 322.145596 143.308911 
-L 318.833191 142.547356 
-" style="fill: none; stroke: #000000; stroke-linecap: round"/>
-   </g>
-   <g id="text_21">
-    <g id="patch_10">
-     <path d="M 233.783742 107.256717 
-L 297.26868 107.256717 
-Q 298.78868 107.256717 298.78868 105.736717 
-L 298.78868 87.491373 
-Q 298.78868 85.971373 297.26868 85.971373 
-L 233.783742 85.971373 
-Q 232.263742 85.971373 232.263742 87.491373 
-L 232.263742 105.736717 
-Q 232.263742 107.256717 233.783742 107.256717 
-z
-" style="fill: #ffffff; opacity: 0.92; stroke: #adb5bd; stroke-linejoin: miter"/>
-    </g>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif" transform="translate(233.783742 94.026928)">FlatLoop plateau</text>
-    <!-- (8.6% $\rightarrow$ 8.5%) -->
-    <g transform="translate(236.152211 103.150193)">
-     <text>
-      <tspan x="0" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">(</tspan>
-      <tspan x="2.962601" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">8</tspan>
-      <tspan x="7.793976" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">.</tspan>
-      <tspan x="10.207809" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">6</tspan>
-      <tspan x="15.039185" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">%</tspan>
-      <tspan x="22.25473" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'"> </tspan>
-      <tspan x="26.14801" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">→</tspan>
-      <tspan x="33.990189" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'"> </tspan>
-      <tspan x="36.404022" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">8</tspan>
-      <tspan x="41.235397" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">.</tspan>
-      <tspan x="43.649231" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">5</tspan>
-      <tspan x="48.480606" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">%</tspan>
-      <tspan x="55.696152" y="-0.234375" style="font-size: 7.6px; font-family: 'DejaVu Sans'">)</tspan>
-     </text>
-    </g>
-   </g>
   </g>
   <g id="axes_2">
-   <g id="patch_11">
+   <g id="patch_9">
     <path d="M 375.202828 279.597109 
 L 698.801414 279.597109 
 L 698.801414 50.368938 
@@ -599,35 +609,35 @@ z
    </g>
    <g id="matplotlib.axis_3"/>
    <g id="matplotlib.axis_4"/>
-   <g id="line2d_32">
+   <g id="line2d_33">
     <path d="M 401.090715 123.721952 
 L 672.913527 123.721952 
 " clip-path="url(#p5b064cc17f)" style="fill: none; stroke: #0072b2; stroke-width: 2; stroke-linecap: round"/>
    </g>
-   <g id="patch_12">
+   <g id="patch_10">
     <path d="M 375.202828 279.597109 
 L 375.202828 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_13">
+   <g id="patch_11">
     <path d="M 698.801414 279.597109 
 L 698.801414 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_14">
+   <g id="patch_12">
     <path d="M 375.202828 279.597109 
 L 698.801414 279.597109 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_15">
+   <g id="patch_13">
     <path d="M 375.202828 50.368938 
 L 698.801414 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="text_22">
+   <g id="text_21">
     <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #222222" x="537.002121" y="153.697478" transform="rotate(-0 537.002121 153.697478)">Pending Stage A2 Runs</text>
    </g>
-   <g id="text_23">
+   <g id="text_22">
     <!-- Log$_2$ OOD sweep: $K_{\mathrm{test}} \in \{4, 8, 16, 32, 64, 128\}$ -->
     <g style="fill: #5c646d" transform="translate(441.718121 189.210404)">
      <text>
@@ -708,7 +718,7 @@ L 698.801414 50.368938
      </text>
     </g>
    </g>
-   <g id="text_24">
+   <g id="text_23">
     <!-- (b) Random 3-SAT ($\alpha \in [2.5, 4.5]$) -->
     <g transform="translate(437.588121 40.368938)">
      <text>
@@ -747,7 +757,7 @@ L 698.801414 50.368938
    </g>
   </g>
   <g id="axes_3">
-   <g id="patch_16">
+   <g id="patch_14">
     <path d="M 710.321414 279.597109 
 L 1033.92 279.597109 
 L 1033.92 50.368938 
@@ -757,35 +767,35 @@ z
    </g>
    <g id="matplotlib.axis_5"/>
    <g id="matplotlib.axis_6"/>
-   <g id="line2d_33">
+   <g id="line2d_34">
     <path d="M 736.209301 123.721952 
 L 1008.032113 123.721952 
 " clip-path="url(#p3cc1486375)" style="fill: none; stroke: #0072b2; stroke-width: 2; stroke-linecap: round"/>
    </g>
-   <g id="patch_17">
+   <g id="patch_15">
     <path d="M 710.321414 279.597109 
 L 710.321414 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_18">
+   <g id="patch_16">
     <path d="M 1033.92 279.597109 
 L 1033.92 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_19">
+   <g id="patch_17">
     <path d="M 710.321414 279.597109 
 L 1033.92 279.597109 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="patch_20">
+   <g id="patch_18">
     <path d="M 710.321414 50.368938 
 L 1033.92 50.368938 
 " style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #ced4da; stroke-width: 0.9; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
-   <g id="text_25">
+   <g id="text_24">
     <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #222222" x="872.120707" y="153.697478" transform="rotate(-0 872.120707 153.697478)">Pending Stage A2 Runs</text>
    </g>
-   <g id="text_26">
+   <g id="text_25">
     <!-- Log$_2$ OOD sweep: $K_{\mathrm{test}} \in \{4, 8, 16, 32, 64, 128\}$ -->
     <g style="fill: #5c646d" transform="translate(776.836707 189.210404)">
      <text>
@@ -866,7 +876,7 @@ L 1033.92 50.368938
      </text>
     </g>
    </g>
-   <g id="text_27">
+   <g id="text_26">
     <!-- (c) $S_5$ Group Composition -->
     <g transform="translate(795.170707 40.368938)">
      <text>
@@ -898,33 +908,45 @@ L 1033.92 50.368938
     </g>
    </g>
   </g>
-  <g id="text_28">
+  <g id="text_27">
    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle" x="521.28" y="17.758125" transform="rotate(-0 521.28 17.758125)">SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Paired Bootstrap CIs)</text>
   </g>
   <g id="legend_1">
-   <g id="line2d_34">
-    <path d="M 448.327422 333.003008 
-L 458.952422 333.003008 
-L 469.577422 333.003008 
+   <g id="line2d_35">
+    <path d="M 391.217383 333.003008 
+L 401.842383 333.003008 
+L 412.467383 333.003008 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #000000; stroke-width: 2"/>
     <g>
-     <use xlink:href="#m1d7f13ee95" x="458.952422" y="333.003008" style="stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+     <use xlink:href="#m1d7f13ee95" x="401.842383" y="333.003008" style="stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="text_28">
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="419.267383" y="335.978008" transform="rotate(-0 419.267383 335.978008)">FlatLoop</text>
+   </g>
+   <g id="line2d_36">
+    <path d="M 466.91918 333.003008 
+L 477.54418 333.003008 
+L 488.16918 333.003008 
+" style="fill: none; stroke-dasharray: 6,2,2,2; stroke-dashoffset: 0; stroke: #cc79a7; stroke-width: 2"/>
+    <g>
+     <use xlink:href="#ma1e185da6c" x="477.54418" y="333.003008" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_29">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="476.377422" y="335.978008" transform="rotate(-0 476.377422 335.978008)">FlatLoop</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="494.96918" y="335.978008" transform="rotate(-0 494.96918 335.978008)">Loop-FiLM</text>
    </g>
-   <g id="line2d_35">
-    <path d="M 524.029219 333.003008 
-L 534.654219 333.003008 
-L 545.279219 333.003008 
-" style="fill: none; stroke-dasharray: 6,2,2,2; stroke-dashoffset: 0; stroke: #cc79a7; stroke-width: 2"/>
+   <g id="line2d_37">
+    <path d="M 548.597539 333.003008 
+L 559.222539 333.003008 
+L 569.847539 333.003008 
+" style="fill: none; stroke: #d55e00; stroke-width: 2.45; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#ma1e185da6c" x="534.654219" y="333.003008" style="fill: #cc79a7; stroke: #ffffff; stroke-width: 0.6; stroke-linejoin: miter"/>
+     <use xlink:href="#mbdbcf2dc6c" x="559.222539" y="333.003008" style="fill: #d55e00; stroke: #ffffff; stroke-width: 0.6"/>
     </g>
    </g>
    <g id="text_30">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="552.079219" y="335.978008" transform="rotate(-0 552.079219 335.978008)">Loop-FiLM</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: start" x="576.647539" y="335.978008" transform="rotate(-0 576.647539 335.978008)">SYNAPLOOP (Full)</text>
    </g>
   </g>
  </g>

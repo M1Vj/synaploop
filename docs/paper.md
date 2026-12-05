@@ -13,7 +13,7 @@ Recurrent-depth and looped transformers—including Huginn, Ouro, DeepLoop, Oper
 We introduce **SYNAPLOOP**, which equips any looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^*$ ($W_f^{(0)} = \mathbf{0}$, reset per problem) evolving along the **recurrent depth axis $k$** under a **non-commutative Delta-Rule consolidation law** paired with **high-uncertainty-stagnation $V$-space Anti-Hebbian Taboo repulsion**. We prove three formal guarantees: (1) exact token-indexed duality between sequence-pooled additive Hebbian fast weights and unnormalized linear depth-attention, alongside a strict 2-step non-commutativity and static-weight impossibility separation for the Delta-Rule (**Proposition 1**); (2) exact single-cluster monotone convergence to a strictly negative repulsive equilibrium ($a^* < 0$, zero cold-start singularity, zero sign-flip oscillation) and strict descent on a convex pooled repulsive energy without key-orthogonality assumptions (**Lemma 1**); and (3) sharp global BIBO stability on $\mathbb{R}^{d_f}$—including on $\ker(C) \cap \ker(T)$—plus a strict quartic ($p=4$) recurrent Frobenius-ball invariant $\|W_{f,g}^{(k)}\|_F < \rho_{\max}$ for all $K_{\text{test}} \to \infty$ (**Theorem 1**). For autoregressive looped language models, we derive a strictly causal-prefix cumulative-mean formulation (`SynapLoopCacheState`) incorporating R2 hardening: direct late-step supervision with locked `use_weighted_exit = False` (P0-A5), left-padded batched generation invariance (P1-A5), and chunked prefill with exact `seq_len = 1` decode parity (P1-A6).
 
 <!-- AUTO:RESULTS:START:PAPER_ABSTRACT_RESULTS -->
-All 34 core mathematical, causal, iso-parameter ($\pm 0.08\%$), iso-FLOP ($\pm 2.8\%$), and oracle property tests—plus end-to-end CPU pipeline and manuscript verification suites—pass on CPU. In completed Stage A1 Sudoku-Extreme baseline runs (`seed=42`, NVIDIA A100-SXM4-40GB), `FlatLoop` achieves 6.72% at $K=16$, 8.60% at $K=64$, and 8.48% at $K=128$; `Loop-FiLM` achieves 5.10% at $K=16$, 4.42% at $K=64$, and collapses to 0.00% at $K=128$. Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\alpha_c = 4.26$, and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen `ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements currently report [PENDING_GPU_RESULTS] Stage A1 exact-match gain at $K_{\text{test}} = 64$ over `FlatLoop`, [PENDING_GPU_RESULTS] on Anti-Hebbian Taboo high-backtrack traps (KC-3), and [PENDING_GPU_RESULTS] on `Ouro-1.4B` at $K \in \{12, 16\}$ (KC-5).
+All 34 core mathematical, causal, iso-parameter ($\pm 0.08\%$), iso-FLOP ($\pm 2.8\%$), and oracle property tests—plus end-to-end CPU pipeline and manuscript verification suites—pass on CPU. In completed Stage A1 Sudoku-Extreme baseline runs (`seed=42`, NVIDIA A100-SXM4-40GB), `FlatLoop` achieves 6.72% at $K=16$, 8.60% at $K=64$, and 8.48% at $K=128$; `Loop-FiLM` achieves 5.10% at $K=16$, 4.42% at $K=64$, and collapses to 0.00% at $K=128$. Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\alpha_c = 4.26$, and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen `ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements currently report +0.88% Stage A1 exact-match gain at $K_{\text{test}} = 64$ over `FlatLoop`, [PENDING_GPU_RESULTS] on Anti-Hebbian Taboo high-backtrack traps (KC-3), and [PENDING_GPU_RESULTS] on `Ouro-1.4B` at $K \in \{12, 16\}$ (KC-5).
 <!-- AUTO:RESULTS:END:PAPER_ABSTRACT_RESULTS -->
 
 ---
@@ -497,7 +497,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 ## 6. Results
 
 <!-- AUTO:RESULTS:START:PAPER_RESULTS_STATUS -->
-> **Auto-Synced Manifest Status:** `2` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB` (`3,406.69 s` / `0.95 GPU-hours` total). Stage A1 populated: `flatloop`, `loop_film`; Stage A1 pending: `synaploop`. Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `0`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
+> **Auto-Synced Manifest Status:** `3` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB`, `Tesla T4` (`4,637.28 s` / `1.29 GPU-hours` total). Stage A1 populated: `flatloop`, `loop_film`, `synaploop`; Stage A1 pending: none. Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `0`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
 <!-- AUTO:RESULTS:END:PAPER_RESULTS_STATUS -->
 
 ### 6.1 Stage A1 Early Kill-Gate (Sudoku-Extreme, Single Seed)
@@ -509,7 +509,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 |---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|
 | `FlatLoop` | 3.24% | 5.10% | 6.72% | 7.76% | 8.60% | 8.48% | — | No | — | 25,352,320 | 1,521.81 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
 | `Loop-FiLM` | 3.24% | 4.28% | 5.10% | 5.04% | 4.42% | 0.00% | — | No | — | 25,326,464 | 1,884.88 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
-| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP` (Full)** | 3.32% | 5.10% | 7.52% | 8.86% | 9.48% | 9.68% | 0.5942 | No | +0.00% | 25,333,172 | 1,230.59 s | Tesla T4 (`float16`) |
 
 **Table 3b: Stage A1 Sudoku-Extreme DLX Backtrack Stratification at $K=64$ (`N=5,000` Test Puzzles, `seed=42`).**
 
@@ -517,7 +517,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 |---|---:|---:|---:|---:|---:|---:|
 | `FlatLoop` | 24.98% | 10.41% | 0.94% | 8.60% | 51.79% | 8.48% |
 | `Loop-FiLM` | 16.14% | 1.92% | 0.10% | 4.42% | 50.47% | 0.00% |
-| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP` (Full)** | 27.79% | 10.97% | 1.08% | 9.48% | 52.68% | 9.68% |
 <!-- AUTO:RESULTS:END:PAPER_STAGE_A1 -->
 
 ### 6.2 Track 1: OOD Depth Extrapolation Across Combinatorial Benchmarks
@@ -541,7 +541,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | `SynapLoop-Additive` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop-DeltaOnly` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop-RandomKick` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | — *(N/A)* | — *(N/A)* | — *(N/A)* |
-| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP` (Full)** | 7.52% (n=1) | 9.48% (n=1) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
 <!-- AUTO:RESULTS:END:PAPER_TRACK1_TABLE -->
 
 ### 6.3 Backtrack Stratification & Anti-Hebbian Taboo Ablations
@@ -562,7 +562,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | `SynapLoop-Additive` | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop-DeltaOnly` | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop-RandomKick` | PENDING | PENDING | PENDING | PENDING |
-| **`SYNAPLOOP` (Full)** | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP` (Full)** | 27.79% (n=1) | 10.97% (n=1) | 1.08% (n=1) | PENDING |
 <!-- AUTO:RESULTS:END:PAPER_BACKTRACK_TABLE -->
 
 ### 6.4 Track 2: Strictly Causal Retrofit of Frozen `ByteDance/Ouro-1.4B`
@@ -598,11 +598,11 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_KILL_CRITERIA -->
 | Gate / Criterion | Required Threshold | Observed Metric / 95% Paired Bootstrap CI | Verdict |
 |---|---|---|---|
-| **Early Gate (Stage A1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0\%$ | `FlatLoop` $K=64$: 8.60%; `Loop-FiLM` $K=64$: 4.42%; `SYNAPLOOP`: PENDING | **PENDING** |
+| **Early Gate (Stage A1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to $K=128$; $\ge +2.5\%$ vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\ge 5.0\%$ | `FlatLoop` $K=64$: 8.60%; `Loop-FiLM` $K=64$: 4.42%; vs `FlatLoop`: +0.88% [+0.04%, +1.74%]; vs `Loop-FiLM`: +5.06% [+4.36%, +5.76%]; shuffle drop: 0.00%; $\max \lVert W_f \rVert_F$: 0.5942 | **FAIL** |
 | **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\ge +5.0\%$ (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\ge 2/3$ Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
 | **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by $\ge +3.0\%$ at $K \in \{32, 64\}$ on $\ge 2/3$ Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
 | **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\ge +3.0\%$ on Sudoku ($\ge 5$ DLX BT) & 3-SAT ($\alpha_c=4.26$) | [PENDING_GPU_RESULTS] | **PENDING** |
-| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | [PENDING_GPU_RESULTS] | **PENDING** |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ ($k \ge 2$) $\le 0.95$ AND batch-shuffle drop $\ge 3.0\%$ | mean off-diag $S_{k,k'}$ ($k \ge 2$): 0.8337; shuffle drop: 0.00% | **FAIL** |
 | **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\ge +2.0\%$ at $K \in \{12, 16\}$ with $\le 3.0\%$ drop from $K=8 \to 16$ | [PENDING_GPU_RESULTS] | **PENDING** |
 <!-- AUTO:RESULTS:END:PAPER_KILL_CRITERIA -->
 
@@ -613,10 +613,10 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_COMPUTE_SUMMARY -->
 | Track / Stage | Completed Runs | Hardware (Precision) | Total Wall Time | GPU-Hours | Param Range |
 |---|---:|---|---:|---:|---:|
-| `track1` / `a1` | 2 | NVIDIA A100-SXM4-40GB (`bfloat16`) | 3,406.69 s | 0.95 h | 25,326,464–25,352,320 |
-| **Total Committed** | **2** | — | **3,406.69 s** | **0.95 h** | — |
+| `track1` / `a1` | 3 | NVIDIA A100-SXM4-40GB (`bfloat16`), Tesla T4 (`float16`) | 4,637.28 s | 1.29 h | 25,326,464–25,352,320 |
+| **Total Committed** | **3** | — | **4,637.28 s** | **1.29 h** | — |
 
-*Cross-checked against `results/compute_summary.json` (`2` committed run(s), `3,406.69 s` / `0.95 GPU-hours`).*
+*Cross-checked against `results/compute_summary.json` (`3` committed run(s), `4,637.28 s` / `1.29 GPU-hours`).*
 <!-- AUTO:RESULTS:END:PAPER_COMPUTE_SUMMARY -->
 
 ---
