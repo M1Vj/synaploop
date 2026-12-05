@@ -337,11 +337,15 @@ def _build_additive_causal_mask(
 
 
 def _make_kv_cache(inner_model: nn.Module, max_cache_size: int) -> Any:
-    """Instantiate real UniversalTransformerCache if loaded from HF Ouro, else fallback."""
+    """Instantiate UniversalTransformerCache, falling back cleanly to SimpleUniversalTransformerCache
+    when transformers>=4.55 makes Cache.key_cache a read-only property."""
     mod = sys.modules.get(inner_model.__class__.__module__)
     ut_cache_cls = getattr(mod, "UniversalTransformerCache", None) if mod is not None else None
     if ut_cache_cls is not None:
-        return ut_cache_cls(max_cache_size=max_cache_size)
+        try:
+            return ut_cache_cls(max_cache_size=max_cache_size)
+        except (AttributeError, TypeError):
+            pass
     return SimpleUniversalTransformerCache(max_cache_size=max_cache_size)
 
 
