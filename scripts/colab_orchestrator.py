@@ -20,9 +20,49 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sys
 import time
 from typing import Any, Dict, List, Optional
+
+
+class _ResilientStream:
+    """Wrap stdout/stderr so detached/restarted PTYs never crash a live GPU lease with EIO/BrokenPipe."""
+
+    def __init__(self, wrapped: Any) -> None:
+        self._wrapped = wrapped
+        self._dead = False
+
+    def write(self, s: str) -> int:
+        if self._dead:
+            return len(s)
+        try:
+            return self._wrapped.write(s)
+        except (BrokenPipeError, OSError):
+            self._dead = True
+            return len(s)
+
+    def flush(self) -> None:
+        if self._dead:
+            return
+        try:
+            self._wrapped.flush()
+        except (BrokenPipeError, OSError):
+            self._dead = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
+
+
+def _install_resilient_stdio() -> None:
+    try:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    except (AttributeError, ValueError):
+        pass
+    if not isinstance(sys.stdout, _ResilientStream):
+        sys.stdout = _ResilientStream(sys.stdout)  # type: ignore[assignment]
+    if not isinstance(sys.stderr, _ResilientStream):
+        sys.stderr = _ResilientStream(sys.stderr)  # type: ignore[assignment]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -439,4 +479,5 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    _install_resilient_stdio()
     raise SystemExit(main())
