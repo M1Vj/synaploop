@@ -616,7 +616,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         flush=True,
                     )
 
-                hit_budget = ((step + 1) % 100 == 0) and ((time.monotonic() - t_global) >= args.time_budget_sec)
+                hit_budget = (step + 1) < args.steps and ((time.monotonic() - t_global) >= args.time_budget_sec)
                 if (args.ckpt_every > 0 and (step + 1) % args.ckpt_every == 0 and (step + 1) < args.steps) or hit_budget:
                     torch.save(
                         {
