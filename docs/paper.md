@@ -15,7 +15,7 @@ Recurrent-depth and looped transformers—including Huginn, Ouro, DeepLoop, Oper
 We introduce **SYNAPLOOP**, which equips any looped transformer core with an ephemeral, per-problem 2D fast-weight operator $W_f^{(k)} \in V \otimes K^{\ast}$ ($W_f^{(0)} = \mathbf{0}$, reset per problem) evolving along the **recurrent depth axis k** under a **non-commutative Delta-Rule consolidation law** paired with **high-uncertainty-stagnation V-space Anti-Hebbian Taboo repulsion**. We prove three formal guarantees: (1) exact token-indexed duality between sequence-pooled additive Hebbian fast weights and unnormalized linear depth-attention, alongside a strict 2-step non-commutativity and static-weight impossibility separation for the Delta-Rule (**Proposition 1**); (2) exact single-cluster monotone convergence to a strictly negative repulsive equilibrium ($a^{\ast} < 0$, zero cold-start singularity, zero sign-flip oscillation) and strict descent on a convex pooled repulsive energy without key-orthogonality assumptions (**Lemma 1**); and (3) sharp global BIBO stability on $\mathbb{R}^{d_f}$—including on $\ker(C) \cap \ker(T)$—plus a strict quartic (p = 4) recurrent Frobenius-ball invariant $\lVert W\_{f,g}^{(k)} \rVert\_F < \rho\_{\max}$ for all K<sub>test</sub> → ∞ (**Theorem 1**). For autoregressive looped language models, we derive a strictly causal-prefix cumulative-mean formulation (`SynapLoopCacheState`) incorporating R2 hardening: direct late-step supervision with locked `use_weighted_exit = False` (P0-A5), left-padded batched generation invariance (P1-A5), and chunked prefill with exact `seq_len = 1` decode parity (P1-A6).
 
 <!-- AUTO:RESULTS:START:PAPER_ABSTRACT_RESULTS -->
-All core mathematical, causal, iso-parameter (±0.08%), iso-FLOP (±2.8%), oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 8 test modules pass. In completed Stage A1 Sudoku-Extreme runs (`seed=42`), `FlatLoop` achieves 6.72% at K=16, 8.60% at K=64, and 8.48% at K=128; `Loop-FiLM` achieves 5.10% at K=16, 4.42% at K=64, and collapses to 0.00% at K=128; `SYNAPLOOP` (Attempt 1) achieves 7.52% at K=16, 9.48% at K=64, and 9.68% at K=128. Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\alpha_c = 4.26$, and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen `ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements currently report +0.88% Stage A1 Attempt 1 exact-match gain at $K_{\text{test}} = 64$ over `FlatLoop` (Early Gate: FAIL), [PENDING_GPU_RESULTS] on Anti-Hebbian Taboo high-backtrack traps (KC-3), and [PENDING_GPU_RESULTS] on `Ouro-1.4B` at $K \in \lbrace 12, 16 \rbrace$ (KC-5).
+All core mathematical, causal, iso-parameter (±0.08%), iso-FLOP (±2.8%), oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 8 test modules pass. In completed Stage A1 Sudoku-Extreme runs (`seed=42`), `FlatLoop` achieves 6.72% at K=16, 8.60% at K=64, and 8.48% at K=128; `Loop-FiLM` achieves 5.10% at K=16, 4.42% at K=64, and collapses to 0.00% at K=128; `SYNAPLOOP` (Attempt 1) achieves 7.52% at K=16, 9.48% at K=64, and 9.68% at K=128; `SYNAPLOOP` (Retry 1) achieves 6.86% at K=16, 8.60% at K=64, and 8.10% at K=128. Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\alpha_c = 4.26$, and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen `ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements currently report +0.88% Stage A1 Attempt 1 exact-match gain at $K_{\text{test}} = 64$ over `FlatLoop` (Early Gate: FAIL), +0.00% on Stage A1 Retry 1 over `FlatLoop` (shuffle drop 0.00%, Early Gate Retry 1: FAIL), status Halted (Early Kill-Gate) on Anti-Hebbian Taboo high-backtrack traps (KC-3), and [PENDING_GPU_RESULTS] on `Ouro-1.4B` at $K \in \lbrace 12, 16 \rbrace$ (KC-5).
 <!-- AUTO:RESULTS:END:PAPER_ABSTRACT_RESULTS -->
 
 ---
@@ -501,7 +501,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 ## 6. Results
 
 <!-- AUTO:RESULTS:START:PAPER_RESULTS_STATUS -->
-> **Auto-Synced Manifest Status:** `3` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB`, `Tesla T4` (`4,637.28 s` / `1.29 GPU-hours` total). Stage A1 Attempt 1 populated: `flatloop`, `loop_film`, `synaploop`; Stage A1 Attempt 1 pending: none. Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `0`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
+> **Auto-Synced Manifest Status:** `4` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4` (`5,406.09 s` / `1.50 GPU-hours` total). Stage A1 Attempt 1 populated: `flatloop`, `loop_film`, `synaploop`; Stage A1 Attempt 1 pending: none. Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `0`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
 <!-- AUTO:RESULTS:END:PAPER_RESULTS_STATUS -->
 
 ### 6.1 Stage A1 Early Kill-Gate (Sudoku-Extreme, Single Seed)
@@ -514,6 +514,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | `FlatLoop` | 3.24% | 5.10% | 6.72% | 7.76% | 8.60% | 8.48% | — | No | — | 25,352,320 | 1,521.81 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
 | `Loop-FiLM` | 3.24% | 4.28% | 5.10% | 5.04% | 4.42% | 0.00% | — | No | — | 25,326,464 | 1,884.88 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
 | **`SYNAPLOOP` (Attempt 1)** | 3.32% | 5.10% | 7.52% | 8.86% | 9.48% | 9.68% | 0.5942 | No | +0.00% | 25,333,172 | 1,230.59 s | Tesla T4 (`float16`) |
+| **`SYNAPLOOP` (Retry 1)** | 3.24% | 4.70% | 6.86% | 8.06% | 8.60% | 8.10% | 0.9715 | No | +0.00% | 25,333,172 | 768.81 s | NVIDIA RTX PRO 6000 Blackwell Server Edition (`bfloat16`) |
 
 **Table 3b: Stage A1 Sudoku-Extreme DLX Backtrack Stratification at K=64 (`N=5,000` Test Puzzles, `seed=42`).**
 
@@ -522,6 +523,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | `FlatLoop` | 24.98% | 10.41% | 0.94% | 8.60% | 51.79% | 8.48% |
 | `Loop-FiLM` | 16.14% | 1.92% | 0.10% | 4.42% | 50.47% | 0.00% |
 | **`SYNAPLOOP` (Attempt 1)** | 27.79% | 10.97% | 1.08% | 9.48% | 52.68% | 9.68% |
+| **`SYNAPLOOP` (Retry 1)** | 26.10% | 9.05% | 0.87% | 8.60% | 52.00% | 8.10% |
 <!-- AUTO:RESULTS:END:PAPER_STAGE_A1 -->
 
 **Stage A1 Attempt 1 Mechanistic Discovery & Pre-Registered Bounded Retry.** Tables 3a and 3b establish three verified empirical findings on `sudoku-extreme` (`seed=42`, N = 5,000 test puzzles, K<sub>train</sub> ≤ 16):
@@ -543,15 +545,16 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_TRACK1_TABLE -->
 | Arm | Sudoku K=16 | Sudoku K=64 | Sudoku K=256 | 3-SAT K=16 | 3-SAT K=64 | 3-SAT K=256 | S5 K=16 | S5 K=64 | S5 K=128 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `FlatLoop` | 6.72% (n=1) | 8.60% (n=1) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `OperLoop` [10] | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `IsoMem-FlatLoop` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `Loop-FiLM` | 5.10% (n=1) | 4.42% (n=1) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `InfiLoop` [13] | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `SynapLoop-Additive` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `SynapLoop-DeltaOnly` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| `SynapLoop-RandomKick` | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | — *(N/A)* | — *(N/A)* | — *(N/A)* |
-| **`SYNAPLOOP` (Attempt 1)** | 7.52% (n=1) | 9.48% (n=1) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `FlatLoop` | 6.72% (n=1) | 8.60% (n=1) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `OperLoop` [10] | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `IsoMem-FlatLoop` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `Loop-FiLM` | 5.10% (n=1) | 4.42% (n=1) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `InfiLoop` [13] | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `SynapLoop-Additive` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `SynapLoop-DeltaOnly` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `SynapLoop-RandomKick` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | — *(N/A)* | — *(N/A)* | — *(N/A)* |
+| **`SYNAPLOOP` (Attempt 1)** | 7.52% (n=1) | 9.48% (n=1) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| **`SYNAPLOOP` (Retry 1)** | 6.86% (n=1) | 8.60% (n=1) | — *(Stage A1 only)* | — *(Stage A1 only)* | — *(Stage A1 only)* | — *(Stage A1 only)* | — *(Stage A1 only)* | — *(Stage A1 only)* | — *(Stage A1 only)* |
 <!-- AUTO:RESULTS:END:PAPER_TRACK1_TABLE -->
 
 ### 6.3 Backtrack Stratification & Anti-Hebbian Taboo Ablations
@@ -567,12 +570,13 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_BACKTRACK_TABLE -->
 | Arm | Sudoku `0` BT (N=1,245) | Sudoku `1–4` BT (N=884) | Sudoku `≥5` BT (N=2,871) | 3-SAT $\alpha \in [4.1, 4.4]$ (N=2,726) |
 |---|---:|---:|---:|---:|
-| `FlatLoop` | 24.98% (n=1) | 10.41% (n=1) | 0.94% (n=1) | PENDING |
-| `Loop-FiLM` | 16.14% (n=1) | 1.92% (n=1) | 0.10% (n=1) | PENDING |
-| `SynapLoop-Additive` | PENDING | PENDING | PENDING | PENDING |
-| `SynapLoop-DeltaOnly` | PENDING | PENDING | PENDING | PENDING |
-| `SynapLoop-RandomKick` | PENDING | PENDING | PENDING | PENDING |
-| **`SYNAPLOOP` (Attempt 1)** | 27.79% (n=1) | 10.97% (n=1) | 1.08% (n=1) | PENDING |
+| `FlatLoop` | 24.98% (n=1) | 10.41% (n=1) | 0.94% (n=1) | Halted (Early Kill-Gate) |
+| `Loop-FiLM` | 16.14% (n=1) | 1.92% (n=1) | 0.10% (n=1) | Halted (Early Kill-Gate) |
+| `SynapLoop-Additive` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `SynapLoop-DeltaOnly` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| `SynapLoop-RandomKick` | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) | Halted (Early Kill-Gate) |
+| **`SYNAPLOOP` (Attempt 1)** | 27.79% (n=1) | 10.97% (n=1) | 1.08% (n=1) | Halted (Early Kill-Gate) |
+| **`SYNAPLOOP` (Retry 1)** | 26.10% (n=1) | 9.05% (n=1) | 0.87% (n=1) | — *(Stage A1 only)* |
 <!-- AUTO:RESULTS:END:PAPER_BACKTRACK_TABLE -->
 
 ### 6.4 Track 2: Strictly Causal Retrofit of Frozen `ByteDance/Ouro-1.4B`
@@ -600,7 +604,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_FIG4 -->
 ![Mechanistic Evidence: W_f Cosine Phase Matrix, BIBO Norm, SVD Rank & Bucketed Taboo Gate, and Counterfactual Interventions](figures/fig4_mechanistic_wf_phase.png)
 
-**Figure 4:** 2×2 mechanistic verification across K=64 depth iterations: (a) step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$; (b) step-wise batch/group mean $\lVert W_f^{(k)} \rVert_F$ against the Theorem 1 BIBO ceiling $\rho_{\max} = 4.0$ (worst-case batch/group max annotated); (c) SVD Shannon-entropy effective rank of $W_f^{(k)}$ and stagnation taboo gate $s^{(k)}$; (d) causal counterfactual interventions at $k = K/2$ comparing clean inference, cross-instance batch-shuffle of $W_f^{(k)}$, and freezing $W_f^{(k)}$. Panel (c) displays difficulty-stratified `taboo_by_bucket` curves (`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`.
+**Figure 4:** 2×2 mechanistic verification across K=64 depth iterations: (a) step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$; (b) step-wise batch/group mean $\lVert W_f^{(k)} \rVert_F$ against the Theorem 1 BIBO ceiling $\rho_{\max} = 4.0$ (worst-case batch/group max annotated); (c) SVD Shannon-entropy effective rank of $W_f^{(k)}$ and stagnation taboo gate $s^{(k)}$; (d) causal counterfactual interventions at $k = K/2$ comparing clean inference, cross-instance batch-shuffle of $W_f^{(k)}$, and freezing $W_f^{(k)}$. Overlays Stage A1 Attempt 1 and Bounded Diagnostic Retry 1 side-by-side without averaging. Panel (c) displays difficulty-stratified `taboo_by_bucket` curves (`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`.
 <!-- AUTO:RESULTS:END:PAPER_FIG4 -->
 
 <!-- AUTO:RESULTS:START:PAPER_MECHANISTIC_PROBES -->
@@ -609,6 +613,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | Task | Arm | Source | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze $W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ (k ≥ 2) | $\max \lVert W_f \rVert_F$ |
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | `sudoku` | **`SYNAPLOOP` (Attempt 1)** | Stage A4 probe | 64 | 8.89% | 8.89% (+0.00%) | 8.89% (+0.00%) | 0.8345 | 0.5936 |
+| `sudoku` | **`SYNAPLOOP` (Retry 1)** | manifest (`a1_retry`) | 64 | 8.91% | 8.91% (+0.00%) | 8.83% (+0.08%) | 0.8824 | 0.9715 |
 
 **Table 7b: Stage A4 Difficulty-Stratified Anti-Hebbian Taboo Activation (`results/runs/probes/stage_a4_probes.json`).**
 
@@ -623,10 +628,11 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | Gate / Criterion | Required Threshold | Observed Metric / 95% Paired Bootstrap CI | Verdict |
 |---|---|---|---|
 | **Early Gate (Stage A1 — Attempt 1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to K=128; ≥ +2.5% vs. `FlatLoop` & `Loop-FiLM` at K=64; batch-shuffle drop ≥ 5.0% | `FlatLoop` K=64: 8.60%; `Loop-FiLM` K=64: 4.42%; vs `FlatLoop`: +0.88% [+0.04%, +1.74%]; vs `Loop-FiLM`: +5.06% [+4.36%, +5.76%]; shuffle drop: 0.00%; $\max \lVert W_f \rVert_F$: 0.5942 | **FAIL** |
-| **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by ≥ +5.0% (non-overlapping 95% CIs, 3 seeds) at K=64 on ≥ 2/3 Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
-| **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by ≥ +3.0% at $K \in \lbrace 32, 64 \rbrace$ on ≥ 2/3 Track-1 tasks | [PENDING_GPU_RESULTS] | **PENDING** |
-| **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by ≥ +3.0% on Sudoku (≥ 5 DLX BT) & 3-SAT ($\alpha_c=4.26$) | [PENDING_GPU_RESULTS] | **PENDING** |
-| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ (k ≥ 2) ≤ 0.95 AND batch-shuffle drop ≥ 3.0% | mean off-diag $S_{k,k'}$ (k ≥ 2): 0.8337; shuffle drop: 0.00% | **FAIL** |
+| **Early Gate (Stage A1 — Retry 1)** | Zero `NaN`/`Inf` & $\lVert W_f \rVert_F < 4.0$ to K=128; ≥ +2.5% vs. `FlatLoop` & `Loop-FiLM` at K=64; batch-shuffle drop ≥ 5.0% | `FlatLoop` K=64: 8.60%; `Loop-FiLM` K=64: 4.42%; vs `FlatLoop`: +0.00% [-0.80%, +0.80%]; vs `Loop-FiLM`: +4.18% [+3.52%, +4.84%]; shuffle drop: 0.00%; $\max \lVert W_f \rVert_F$: 0.9715 | **FAIL** |
+| **KC-1 (Autonomous & Clock)** | Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by ≥ +5.0% (non-overlapping 95% CIs, 3 seeds) at K=64 on ≥ 2/3 Track-1 tasks | Not Run (Stage A1 Early Kill-Gate Halted) | **Halted (Early Kill-Gate)** |
+| **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by ≥ +3.0% at $K \in \lbrace 32, 64 \rbrace$ on ≥ 2/3 Track-1 tasks | Not Run (Stage A1 Early Kill-Gate Halted) | **Halted (Early Kill-Gate)** |
+| **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by ≥ +3.0% on Sudoku (≥ 5 DLX BT) & 3-SAT ($\alpha_c=4.26$) | Not Run (Stage A1 Early Kill-Gate Halted) | **Halted (Early Kill-Gate)** |
+| **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ (k ≥ 2) ≤ 0.95 AND batch-shuffle drop ≥ 3.0% | mean off-diag $S_{k,k'}$ (k ≥ 2): 0.8581; shuffle drop: 0.00% | **FAIL** |
 | **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \in \lbrace 12, 16 \rbrace$ with ≤ 3.0% drop from K=8→16 | [PENDING_GPU_RESULTS] | **PENDING** |
 <!-- AUTO:RESULTS:END:PAPER_KILL_CRITERIA -->
 
@@ -638,9 +644,10 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 | Track / Stage | Completed Runs | Hardware (Precision) | Total Wall Time | GPU-Hours | Param Range |
 |---|---:|---|---:|---:|---:|
 | `track1` / `a1` | 3 | NVIDIA A100-SXM4-40GB (`bfloat16`), Tesla T4 (`float16`) | 4,637.28 s | 1.29 h | 25,326,464–25,352,320 |
-| **Total Committed** | **3** | — | **4,637.28 s** | **1.29 h** | — |
+| `track1` / `a1_retry` | 1 | NVIDIA RTX PRO 6000 Blackwell Server Edition (`bfloat16`) | 768.81 s | 0.21 h | 25,333,172 |
+| **Total Committed** | **4** | — | **5,406.09 s** | **1.50 h** | — |
 
-*Cross-checked against `results/compute_summary.json` (`3` committed run(s), `4,637.28 s` / `1.29 GPU-hours`).*
+*Cross-checked against `results/compute_summary.json` (`4` committed run(s), `5,406.09 s` / `1.50 GPU-hours`).*
 <!-- AUTO:RESULTS:END:PAPER_COMPUTE_SUMMARY -->
 
 ---

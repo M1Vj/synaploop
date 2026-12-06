@@ -12,9 +12,9 @@
         "wall_seconds": 1884.88
       },
       "synaploop": {
-        "gpu_hours": 0.3418,
-        "run_count": 1,
-        "wall_seconds": 1230.59
+        "gpu_hours": 0.5554,
+        "run_count": 2,
+        "wall_seconds": 1999.4
       }
     },
     "by_gpu_tier": {
@@ -22,6 +22,11 @@
         "gpu_hours": 0.9463,
         "run_count": 2,
         "wall_seconds": 3406.69
+      },
+      "G4": {
+        "gpu_hours": 0.2136,
+        "run_count": 1,
+        "wall_seconds": 768.81
       },
       "T4": {
         "gpu_hours": 0.3418,
@@ -39,6 +44,15 @@
         "run_count": 2,
         "wall_seconds": 3406.69
       },
+      "NVIDIA RTX PRO 6000 Blackwell Server Edition": {
+        "gpu_hours": 0.2136,
+        "gpu_tier": "G4",
+        "precisions": [
+          "bfloat16"
+        ],
+        "run_count": 1,
+        "wall_seconds": 768.81
+      },
       "Tesla T4": {
         "gpu_hours": 0.3418,
         "gpu_tier": "T4",
@@ -51,9 +65,9 @@
     },
     "by_precision": {
       "bfloat16": {
-        "gpu_hours": 0.9463,
-        "run_count": 2,
-        "wall_seconds": 3406.69
+        "gpu_hours": 1.1599,
+        "run_count": 3,
+        "wall_seconds": 4175.5
       },
       "float16": {
         "gpu_hours": 0.3418,
@@ -66,18 +80,23 @@
         "gpu_hours": 1.2881,
         "run_count": 3,
         "wall_seconds": 4637.28
+      },
+      "a1_retry": {
+        "gpu_hours": 0.2136,
+        "run_count": 1,
+        "wall_seconds": 768.81
       }
     },
     "by_track": {
       "track1": {
-        "gpu_hours": 1.2881,
-        "run_count": 3,
-        "wall_seconds": 4637.28
+        "gpu_hours": 1.5017,
+        "run_count": 4,
+        "wall_seconds": 5406.09
       }
     },
-    "total_gpu_hours": 1.2881,
-    "total_runs": 3,
-    "total_wall_seconds": 4637.28
+    "total_gpu_hours": 1.5017,
+    "total_runs": 4,
+    "total_wall_seconds": 5406.09
   },
   "schema_version": "2.0",
   "sources": {

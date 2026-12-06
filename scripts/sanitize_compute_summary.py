@@ -203,6 +203,8 @@ def normalize_gpu_tier(raw: Any) -> str:
     for tier in ("H100", "A100", "G4", "L4", "T4", "V100"):
         if re.search(rf"(?:^|[^A-Z0-9]){tier}(?:$|[^A-Z0-9])", upper):
             return tier
+    if "RTX PRO 6000" in upper or "BLACKWELL" in upper:
+        return "G4"
     if "CPU" in upper or upper == "NONE":
         return "CPU"
     return "OTHER"

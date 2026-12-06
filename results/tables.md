@@ -1,19 +1,20 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-06T07:07:56.493448+00:00`
-- Git SHA: `d629c30488ba9e65ce10ed5f651adb2d87755f2b`
-- Manifests Compiled: `3`
-- Total GPU-Hours Logged: `1.29 h` (`4,637.28 s` across `3` manifests)
+- Generated UTC: `2026-12-06T22:21:27.995853+00:00`
+- Git SHA: `b0ce27116d55802db2083984da045a8e54a98803`
+- Manifests Compiled: `4`
+- Total GPU-Hours Logged: `1.50 h` (`5,406.09 s` across `4` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
 | Criterion | Verdict | Key Metric / Delta |
 |---|---|---|
 | Early Gate (Stage A1) — Attempt 1 | **FAIL** | vs FlatLoop: 0.88% [0.04, 1.74]; vs Loop-FiLM: 5.06% [4.36, 5.76]; shuffle drop: 0.00% |
+| Early Gate (Stage A1 — Retry 1) | **FAIL** | vs FlatLoop: 0.00% [-0.80, 0.80]; vs Loop-FiLM: 4.18% [3.52, 4.84]; shuffle drop: 0.00% |
 | KC-1 (Autonomous & Clock Confounder) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
-| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8337, shuffle_drop=0.00% |
+| KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8581, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **PENDING** | K=8->16 drop=— |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
@@ -25,6 +26,7 @@
 | FlatLoop | 1 | 3.24% [2.76, 3.74] | 5.10% [4.50, 5.72] | 6.72% [6.04, 7.42] | 7.76% [7.02, 8.50] | 8.60% [7.84, 9.38] | 8.48% [7.72, 9.24] |
 | Loop-FiLM | 1 | 3.24% [2.76, 3.72] | 4.28% [3.72, 4.84] | 5.10% [4.50, 5.70] | 5.04% [4.44, 5.64] | 4.42% [3.86, 4.98] | 0.00% [0.00, 0.00] |
 | SYNAPLOOP (Attempt 1) | 1 | 3.32% [2.84, 3.82] | 5.10% [4.50, 5.72] | 7.52% [6.80, 8.26] | 8.86% [8.08, 9.66] | 9.48% [8.68, 10.30] | 9.68% [8.88, 10.52] |
+| SYNAPLOOP (Retry 1) | 1 | 3.24% [2.76, 3.74] | 4.70% [4.12, 5.28] | 6.86% [6.18, 7.54] | 8.06% [7.32, 8.82] | 8.60% [7.84, 9.36] | 8.10% [7.34, 8.86] |
 
 ### Sudoku-Extreme: DLX Backtrack Stratification at K=64 (95% Bootstrap CI)
 
@@ -33,6 +35,7 @@
 | FlatLoop | 24.98% [22.57, 27.39] | 10.41% [8.48, 12.44] | 0.94% [0.59, 1.29] |
 | Loop-FiLM | 16.14% [14.14, 18.23] | 1.92% [1.02, 2.94] | 0.10% [0.00, 0.24] |
 | SYNAPLOOP (Attempt 1) | 27.79% [25.38, 30.28] | 10.97% [8.94, 13.01] | 1.08% [0.70, 1.46] |
+| SYNAPLOOP (Retry 1) | 26.10% [23.69, 28.51] | 9.05% [7.24, 10.97] | 0.87% [0.56, 1.22] |
 
 ## Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (GSM8K & MATH-500)
 
@@ -45,6 +48,7 @@ _No Track 2 run manifests found yet._
 | sudoku | FlatLoop | 64 | N = 2,560 Eval Subset | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
 | sudoku | Loop-FiLM | 64 | N = 2,560 Eval Subset | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
 | sudoku | SYNAPLOOP (Attempt 1) | 64 | N = 1,024 Probe Subset | 8.89% | 8.89% (0.00%) | 8.89% (0.00%) | 0.8345 | 0.594 |
+| sudoku | SYNAPLOOP (Retry 1) | 64 | N = 2,560 Eval Subset | 8.91% | 8.91% (0.00%) | 8.83% (0.08%) | 0.8824 | 0.971 |
 
 ### Difficulty-Stratified Anti-Hebbian Taboo Activation (`stage_a4_probes.json`)
 
