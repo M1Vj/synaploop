@@ -774,7 +774,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         optimizer.step()
                     scheduler.step()
 
-                    if (step + 1) % 100 == 0 or step == start_step or (step + 1) == args.train_steps:
+                    if (step + 1) % 25 == 0 or step == start_step or (step + 1) == args.train_steps:
                         train_loss_history.append(
                             {"step": step + 1, "loss": round(accum_loss, 5), "lr": round(float(scheduler.get_last_lr()[0]), 7)}
                         )
@@ -784,7 +784,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             flush=True,
                         )
 
-                    hit_budget = ((step + 1) % 25 == 0) and ((time.monotonic() - t_global) >= args.time_budget_sec)
+                    hit_budget = ((step + 1) < args.train_steps) and ((time.monotonic() - t_global) >= args.time_budget_sec)
                     if ((step + 1) % 100 == 0 and (step + 1) < args.train_steps) or hit_budget:
                         state_dict = (
                             wrapped.adapter_state_dict()
