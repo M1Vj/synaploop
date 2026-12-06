@@ -140,11 +140,19 @@ def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
         if K <= 4:
             return 8
         if K <= 8:
+            return 4
+        if K <= 12:
+            return 2
+        return 2
+    if vram_gb < 30.0:  # L4 24GB (safe even for long MATH-500 prompts + 384 decode)
+        if K <= 4:
+            return 12
+        if K <= 8:
             return 6
         if K <= 12:
             return 4
-        return 2
-    if vram_gb < 30.0:  # L4 24GB
+        return 3
+    if vram_gb < 50.0:  # A100-40GB
         if K <= 4:
             return 24
         if K <= 8:
@@ -152,20 +160,14 @@ def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
         if K <= 12:
             return 8
         return 6
-    if vram_gb < 50.0:  # A100-40GB
-        if K <= 4:
-            return 32
-        if K <= 8:
-            return 24
-        if K <= 12:
-            return 16
-        return 12
     # H100-80GB / G4-96GB
     if K <= 4:
-        return 64
+        return 48
+    if K <= 8:
+        return 24
     if K <= 12:
-        return 32
-    return 24
+        return 16
+    return 12
 
 
 def _call_with_supported_kwargs(fn: Any, *pos_args: Any, **candidate_kwargs: Any) -> Any:
@@ -478,6 +480,24 @@ def evaluate_math_dataset(
             "correct_bits": "".join("1" if c else "0" for c in correct_flags),
         }
 
+    def _generate_with_oom_backoff(sub_prompts: List[str]) -> List[str]:
+        try:
+            return _generate_batch(
+                model, tokenizer, sub_prompts, K, max_new_tokens, device, prefill_chunk_len=prefill_chunk_len
+            )
+        except torch.cuda.OutOfMemoryError:
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            if len(sub_prompts) <= 1:
+                raise
+            mid = len(sub_prompts) // 2
+            print(
+                f"    [eval K={K} {dataset_name}] CUDA OOM at bs={len(sub_prompts)}; "
+                f"splitting into {mid}+{len(sub_prompts) - mid} sub-batches...",
+                flush=True,
+            )
+            return _generate_with_oom_backoff(sub_prompts[:mid]) + _generate_with_oom_backoff(sub_prompts[mid:])
+
     for start in range(start_idx, len(rows), eval_bs):
         if (
             t_global is not None
@@ -499,9 +519,7 @@ def evaluate_math_dataset(
             r.get("prompt") or _format_prompt(r.get("question", r.get("problem", "")), dataset_name)
             for r in chunk
         ]
-        preds_text = _generate_batch(
-            model, tokenizer, prompts, K, max_new_tokens, device, prefill_chunk_len=prefill_chunk_len
-        )
+        preds_text = _generate_with_oom_backoff(prompts)
         for row, pred_txt in zip(chunk, preds_text):
             gold = str(row.get("gold_answer") or row.get("gold") or row.get("final_answer") or row.get("answer") or "")
             if dataset_name == "gsm8k":
@@ -872,7 +890,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         pass
 
                 k_prog = in_progress.setdefault(k_key, {})
-                low_vram = hw["vram_gb"] > 0 and hw["vram_gb"] < 20.0
+                low_vram = hw["vram_gb"] > 0 and hw["vram_gb"] < 30.0
 
                 def _on_g_prog(snap: Dict[str, Any], _kp: Dict[str, Any] = k_prog) -> None:
                     _kp["gsm8k"] = snap
