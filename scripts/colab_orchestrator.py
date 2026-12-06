@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class _ResilientStream:
@@ -241,6 +244,84 @@ def _retry_transfer(fn: Any, label: str, attempts: int = 4, base_delay: float = 
             time.sleep(base_delay * idx)
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _snapshot_dir_hashes(root: Path, *, skip_names: Tuple[str, ...] = ("cu_budget_ledger.jsonl",)) -> Dict[str, str]:
+    hashes: Dict[str, str] = {}
+    if not root.is_dir():
+        return hashes
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.name in skip_names or p.name.endswith((".tmp", ".sync_tmp")):
+            continue
+        rel = p.relative_to(root).as_posix()
+        hashes[rel] = _sha256_file(p)
+    return hashes
+
+
+def _partial_progress_score(path: Path) -> Tuple[int, int]:
+    """Monotonic progress metric for Track-2 .partial.json: (completed_Ks, total_in_progress_bits)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return (-1, -1)
+        by_k = data.get("by_k") if isinstance(data.get("by_k"), dict) else {}
+        in_prog = data.get("in_progress") if isinstance(data.get("in_progress"), dict) else {}
+        bits_total = 0
+        for k_map in in_prog.values():
+            if not isinstance(k_map, dict):
+                continue
+            for ds_rec in k_map.values():
+                if isinstance(ds_rec, dict):
+                    bits_total += len(str(ds_rec.get("correct_bits") or ""))
+        return (len(by_k), bits_total)
+    except Exception:
+        return (-1, -1)
+
+
+def _merge_synced_dir(
+    staged_dir: Path,
+    target_dir: Path,
+    uploaded_hashes: Dict[str, str],
+    *,
+    skip_names: Tuple[str, ...] = ("cu_budget_ledger.jsonl",),
+) -> List[str]:
+    """Merge remote sync_down files into target_dir without clobbering concurrent slots' updates."""
+    updated: List[str] = []
+    if not staged_dir.is_dir():
+        return updated
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for src in sorted(staged_dir.rglob("*")):
+        if not src.is_file() or src.name in skip_names or src.name.endswith((".tmp", ".sync_tmp")):
+            continue
+        rel = src.relative_to(staged_dir).as_posix()
+        staged_hash = _sha256_file(src)
+        if uploaded_hashes.get(rel) == staged_hash:
+            # File was untouched by this remote run; never overwrite a concurrent slot's newer local copy.
+            continue
+        dst = target_dir / rel
+        if rel.endswith(".partial.json"):
+            final_manifest = target_dir / (rel[: -len(".partial.json")] + ".json")
+            if final_manifest.is_file():
+                continue
+            if dst.is_file() and _partial_progress_score(src) <= _partial_progress_score(dst):
+                continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + f".{os.getpid()}.sync_tmp")
+        shutil.copy2(src, tmp)
+        tmp.replace(dst)
+        updated.append(rel)
+    return updated
+
+
 def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
     """Sync source code, scripts, tests, and pyproject.toml up to remote_root."""
     for sub in ("src", "scripts", "tests"):
@@ -380,13 +461,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                 vm_t0 = time.monotonic()
                 actual_gpu = str(meta.get("accelerator") or args.gpu)
                 cu_before = meta.get("cu_before")
+                results_uploaded_hashes: Dict[str, str] = {}
+                ckpt_uploaded_hashes: Dict[str, str] = {}
                 try:
                     _sync_code_up(sess, REPO_ROOT, remote_root)
                     if args.sync_results_up and results_dir.is_dir():
-                        _retry_transfer(
-                            lambda: sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="up"),
-                            "sync_up:results",
-                        )
+                        with tempfile.TemporaryDirectory(prefix="synaploop_up_res_") as up_res_dir:
+                            up_res_path = Path(up_res_dir)
+                            for src_f in sorted(results_dir.rglob("*")):
+                                if (
+                                    not src_f.is_file()
+                                    or src_f.name == "cu_budget_ledger.jsonl"
+                                    or src_f.name.endswith((".tmp", ".sync_tmp"))
+                                ):
+                                    continue
+                                rel_f = src_f.relative_to(results_dir)
+                                dst_f = up_res_path / rel_f
+                                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(src_f, dst_f)
+                            results_uploaded_hashes = _snapshot_dir_hashes(up_res_path)
+                            _retry_transfer(
+                                lambda _u=str(up_res_path): sess.sync_dir(_u, f"{remote_root}/results", direction="up"),
+                                "sync_up:results",
+                            )
                     if args.sync_data_up and (REPO_ROOT / "data_cache").is_dir():
                         _retry_transfer(
                             lambda: sess.sync_dir(str(REPO_ROOT / "data_cache"), f"{remote_root}/data_cache", direction="up"),
@@ -400,6 +497,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             if p.is_file() and (not wanted or p.name in wanted)
                         )
                         for cp in ckpt_paths:
+                            ckpt_uploaded_hashes[cp.name] = _sha256_file(cp)
                             _retry_transfer(
                                 lambda _l=str(cp), _r=f"{remote_root}/checkpoints/{cp.name}": sess.upload_file(
                                     _l, _r, force_method="contents"
@@ -426,10 +524,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
                     exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
                 finally:
-                    # ALWAYS pull results (and requested caches/ckpts) down before VM teardown
+                    # ALWAYS pull results (and requested caches/ckpts) down via race-free staged merge before VM teardown
                     try:
                         results_dir.mkdir(parents=True, exist_ok=True)
-                        sess.sync_dir(str(results_dir), f"{remote_root}/results", direction="down")
+                        with tempfile.TemporaryDirectory(prefix="synaploop_down_res_") as down_res_dir:
+                            sess.sync_dir(down_res_dir, f"{remote_root}/results", direction="down")
+                            _merge_synced_dir(Path(down_res_dir), results_dir, results_uploaded_hashes)
                     except Exception as sync_exc:
                         sys.stderr.write(f"[synaploop-orchestrator] Warning: results sync_down failed: {sync_exc}\n")
                     if args.sync_data_down:
@@ -440,8 +540,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                             sys.stderr.write(f"[synaploop-orchestrator] Warning: data_cache sync_down failed: {sync_exc}\n")
                     if args.sync_ckpt_down:
                         try:
-                            (REPO_ROOT / "checkpoints").mkdir(parents=True, exist_ok=True)
-                            sess.sync_dir(str(REPO_ROOT / "checkpoints"), f"{remote_root}/checkpoints", direction="down")
+                            ckpt_dir = REPO_ROOT / "checkpoints"
+                            ckpt_dir.mkdir(parents=True, exist_ok=True)
+                            with tempfile.TemporaryDirectory(prefix="synaploop_down_ckpt_") as down_ckpt_dir:
+                                sess.sync_dir(down_ckpt_dir, f"{remote_root}/checkpoints", direction="down")
+                                _merge_synced_dir(
+                                    Path(down_ckpt_dir),
+                                    ckpt_dir,
+                                    ckpt_uploaded_hashes,
+                                    skip_names=(),
+                                )
                         except Exception as sync_exc:
                             sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints sync_down failed: {sync_exc}\n")
                     try:

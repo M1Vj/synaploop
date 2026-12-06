@@ -574,3 +574,40 @@ def test_repo_privacy_and_hygiene() -> None:
                 violations.append(f"{rel}:{line_no} [{name}]")
 
     assert not violations, "Repo privacy/hygiene violations found:\n" + "\n".join(violations)
+
+
+def test_colab_orchestrator_merge_synced_dir_prevents_concurrent_clobber(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "synaploop_colab_orchestrator",
+        str(REPO_ROOT / "scripts" / "colab_orchestrator.py"),
+    )
+    assert spec is not None and spec.loader is not None
+    orch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(orch)
+
+    local_res = tmp_path / "local_results"
+    staged_res = tmp_path / "staged_results"
+    (local_res / "runs" / "track2").mkdir(parents=True)
+    (staged_res / "runs" / "track2").mkdir(parents=True)
+
+    # Simulate Job A uploading an old vanilla partial + ledger existing locally.
+    old_partial = json.dumps({"by_k": {"4": {}, "8": {}}, "in_progress": {"12": {"math500": {"correct_bits": "101"}}}})
+    new_partial = json.dumps({"by_k": {"4": {}, "8": {}, "12": {}}, "in_progress": {"16": {"gsm8k": {"correct_bits": "000000"}}}})
+    (local_res / "runs" / "track2" / "ouro_vanilla_seed42.partial.json").write_text(old_partial, encoding="utf-8")
+    (local_res / "cu_budget_ledger.jsonl").write_text('{"stage":"a3"}\n', encoding="utf-8")
+    uploaded_hashes = orch._snapshot_dir_hashes(local_res)
+
+    # Concurrent Job B updates vanilla partial locally while Job A is running.
+    (local_res / "runs" / "track2" / "ouro_vanilla_seed42.partial.json").write_text(new_partial, encoding="utf-8")
+    (local_res / "cu_budget_ledger.jsonl").write_text('{"stage":"a3"}\n{"stage":"a1"}\n', encoding="utf-8")
+
+    # Job A downloads its remote results: stale vanilla partial, stale ledger, plus its own new synaploop manifest.
+    (staged_res / "runs" / "track2" / "ouro_vanilla_seed42.partial.json").write_text(old_partial, encoding="utf-8")
+    (staged_res / "cu_budget_ledger.jsonl").write_text('{"stage":"stale"}\n', encoding="utf-8")
+    (staged_res / "runs" / "track2" / "ouro_synaploop_causal_seed42.json").write_text('{"arm":"synaploop_causal"}', encoding="utf-8")
+
+    updated = orch._merge_synced_dir(staged_res, local_res, uploaded_hashes)
+    assert updated == ["runs/track2/ouro_synaploop_causal_seed42.json"]
+    assert (local_res / "runs" / "track2" / "ouro_vanilla_seed42.partial.json").read_text(encoding="utf-8") == new_partial
+    assert (local_res / "cu_budget_ledger.jsonl").read_text(encoding="utf-8") == '{"stage":"a3"}\n{"stage":"a1"}\n'
+    assert (local_res / "runs" / "track2" / "ouro_synaploop_causal_seed42.json").is_file()
