@@ -147,13 +147,13 @@ def _read_cumulative_cu(ledger_path: Path) -> float:
             row = json.loads(line)
         except Exception:
             continue
-        delta = row.get("cu_delta")
-        if delta is not None and isinstance(delta, (int, float)) and delta >= 0:
-            total += float(delta)
+        est = row.get("estimated_cu")
+        if est is not None and isinstance(est, (int, float)) and est >= 0:
+            total += float(est)
         else:
-            est = row.get("estimated_cu")
-            if est is not None and isinstance(est, (int, float)) and est >= 0:
-                total += float(est)
+            delta = row.get("cu_delta")
+            if delta is not None and isinstance(delta, (int, float)) and 0 <= delta <= 50.0:
+                total += float(delta)
     return round(total, 4)
 
 
