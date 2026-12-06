@@ -103,7 +103,7 @@ FIGURE_SPECS: Dict[str, Tuple[str, str, str]] = {
         "fig2_ablation_and_backtracking.png",
         "Sudoku DLX Backtrack Stratification and Depth-Matched Arm Comparison",
         (
-            "**Figure 2:** Panel (a) — Sudoku-Extreme accuracy at $K=64$ stratified by exact DLX backtrack count "
+            "**Figure 2:** Panel (a) — Sudoku-Extreme accuracy at K=64 stratified by exact DLX backtrack count "
             "(`0`, `1–4`, `≥5`). Panel (b) — Sudoku-Extreme arm comparison across $K \\in \\lbrace 16, 64, 128 \\rbrace$ "
             "(switches automatically to Random 3-SAT $\\alpha_c = 4.26$ Anti-Hebbian Taboo ablations if Stage A2b runs)."
         ),
@@ -113,7 +113,7 @@ FIGURE_SPECS: Dict[str, Tuple[str, str, str]] = {
         "Track 2 Frozen ByteDance/Ouro-1.4B GSM8K and MATH-500 Overthinking Cliff Evaluation",
         (
             "**Figure 3:** Track 2 causal retrofit accuracy on frozen `ByteDance/Ouro-1.4B` across recurrent "
-            "UT depths $K \\in \\lbrace 4, 8, 12 \\rbrace$ (`300 GSM8K + 200 MATH-500`) and the targeted $K = 16$ "
+            "UT depths $K \\in \\lbrace 4, 8, 12 \\rbrace$ (`300 GSM8K + 200 MATH-500`) and the targeted K=16 "
             "overthinking-cliff probe (`150 GSM8K + 100 MATH-500`) at matched `4.20M` trainable adapter parameters."
         ),
     ),
@@ -121,7 +121,7 @@ FIGURE_SPECS: Dict[str, Tuple[str, str, str]] = {
         "fig4_mechanistic_wf_phase.png",
         "Mechanistic Evidence: W_f Cosine Phase Matrix, BIBO Norm, SVD Rank & Bucketed Taboo Gate, and Counterfactual Interventions",
         (
-            "**Figure 4:** 2×2 mechanistic verification across $K=64$ depth iterations: "
+            "**Figure 4:** 2×2 mechanistic verification across K=64 depth iterations: "
             "(a) step-by-step Frobenius cosine similarity matrix $S_{k,k'}$ of $W_f^{(k)}$; "
             "(b) step-wise batch/group mean $\\lVert W_f^{(k)} \\rVert_F$ against the Theorem 1 BIBO ceiling "
             "$\\rho_{\\max} = 4.0$ (worst-case batch/group max annotated); "
@@ -709,8 +709,8 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         )
         lines.append("")
     lines.append(
-        "| Arm | $K=4$ | $K=8$ | $K=16$ | $K=32$ | $K=64$ | $K=128$ | "
-        "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ $K=64$ | Params | Wall Time | Hardware |"
+        "| Arm | K=4 | K=8 | K=16 | K=32 | K=64 | K=128 | "
+        "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Wall Time | Hardware |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|")
     for arm_key, label in a1_arms:
@@ -762,13 +762,13 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
     lines.append("")
     if include_titles:
         lines.append(
-            "**Table 3b: Stage A1 Sudoku-Extreme DLX Backtrack Stratification at $K=64$ "
+            "**Table 3b: Stage A1 Sudoku-Extreme DLX Backtrack Stratification at K=64 "
             "(`N=5,000` Test Puzzles, `seed=42`).**"
         )
         lines.append("")
     lines.append(
-        "| Arm | `0` BT ($N=1{,}245$) | `1–4` BT ($N=884$) | `≥5` BT ($N=2{,}871$) | "
-        "Overall $K=64$ | Token Acc $K=64$ | Overall $K=128$ |"
+        "| Arm | `0` BT (N=1,245) | `1–4` BT (N=884) | `≥5` BT (N=2,871) | "
+        "Overall K=64 | Token Acc K=64 | Overall K=128 |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
     for arm_key, label in a1_arms:
@@ -803,10 +803,10 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
         parts: List[str] = []
         if "flatloop" in a1:
             k64 = ((a1["flatloop"].get("metrics") or {}).get("by_k") or {}).get("64") or {}
-            parts.append(f"`FlatLoop` $K=64$: {_fmt_pct(k64.get('exact_acc'))}")
+            parts.append(f"`FlatLoop` K=64: {_fmt_pct(k64.get('exact_acc'))}")
         if "loop_film" in a1:
             k64 = ((a1["loop_film"].get("metrics") or {}).get("by_k") or {}).get("64") or {}
-            parts.append(f"`Loop-FiLM` $K=64$: {_fmt_pct(k64.get('exact_acc'))}")
+            parts.append(f"`Loop-FiLM` K=64: {_fmt_pct(k64.get('exact_acc'))}")
         if eg.get("vs_flatloop_k64") is not None and eg.get("vs_loop_film_k64") is not None:
             parts.append(f"vs `FlatLoop`: {_fmt_pct_ci(eg['vs_flatloop_k64'], signed=True)}")
             parts.append(f"vs `Loop-FiLM`: {_fmt_pct_ci(eg['vs_loop_film_k64'], signed=True)}")
@@ -851,7 +851,7 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
             return "[PENDING_GPU_RESULTS]"
         c_str = f"{float(cos):.4f}" if cos is not None else "PENDING"
         s_str = _fmt_pct(float(sd)) if sd is not None else "PENDING"
-        return f"mean off-diag $S_{{k,k'}}$ ($k \\ge 2$): {c_str}; shuffle drop: {s_str}"
+        return f"mean off-diag $S_{{k,k'}}$ (k ≥ 2): {c_str}; shuffle drop: {s_str}"
 
     def _kc5_obs() -> str:
         obj = _get_kc5(kc)
@@ -868,22 +868,22 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
             return "[PENDING_GPU_RESULTS]"
         parts: List[str] = []
         if k12.get("vs_vanilla") is not None:
-            parts.append(f"$K=12$ vs `Vanilla`: {_fmt_pct_ci(k12['vs_vanilla'], signed=True)}")
+            parts.append(f"K=12 vs `Vanilla`: {_fmt_pct_ci(k12['vs_vanilla'], signed=True)}")
         if k12.get("vs_rld") is not None:
-            parts.append(f"$K=12$ vs `RLD`: {_fmt_pct_ci(k12['vs_rld'], signed=True)}")
+            parts.append(f"K=12 vs `RLD`: {_fmt_pct_ci(k12['vs_rld'], signed=True)}")
         if k16.get("vs_vanilla") is not None:
-            parts.append(f"$K=16$ vs `Vanilla`: {_fmt_pct_ci(k16['vs_vanilla'], signed=True)}")
+            parts.append(f"K=16 vs `Vanilla`: {_fmt_pct_ci(k16['vs_vanilla'], signed=True)}")
         if k16.get("vs_rld") is not None:
-            parts.append(f"$K=16$ vs `RLD`: {_fmt_pct_ci(k16['vs_rld'], signed=True)}")
+            parts.append(f"K=16 vs `RLD`: {_fmt_pct_ci(k16['vs_rld'], signed=True)}")
         if cd is not None:
-            parts.append(f"$K=8\\to 16$ drop: {_fmt_pct(float(cd))}")
+            parts.append(f"K=8→16 drop: {_fmt_pct(float(cd))}")
         if parts:
             return "; ".join(parts)
         return f"Verdict: {obj.get('verdict', 'PENDING')}" if obj.get("verdict") not in (None, "PENDING") else "[PENDING_GPU_RESULTS]"
 
     eg_thresh = (
-        "Zero `NaN`/`Inf` & $\\lVert W_f \\rVert_F < 4.0$ to $K=128$; "
-        "$\\ge +2.5$% vs. `FlatLoop` & `Loop-FiLM` at $K=64$; batch-shuffle drop $\\ge 5.0$%"
+        "Zero `NaN`/`Inf` & $\\lVert W_f \\rVert_F < 4.0$ to K=128; "
+        "≥ +2.5% vs. `FlatLoop` & `Loop-FiLM` at K=64; batch-shuffle drop ≥ 5.0%"
     )
     rows: List[Tuple[str, str, str, str]] = [
         (
@@ -910,31 +910,31 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
         [
             (
                 "**KC-1 (Autonomous & Clock)**",
-                "Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by $\\ge +5.0$% (non-overlapping 95% CIs, 3 seeds) at $K=64$ on $\\ge 2/3$ Track-1 tasks",
+                "Beat `OperLoop`, `IsoMem-FlatLoop`, & `Loop-FiLM` by ≥ +5.0% (non-overlapping 95% CIs, 3 seeds) at K=64 on ≥ 2/3 Track-1 tasks",
                 _kc1_obs(),
                 _stage_a2_verdict("kc1_autonomous_clock"),
             ),
             (
                 "**KC-2 (Non-Commutative)**",
-                "Beat `SynapLoop-Additive` & `InfiLoop` by $\\ge +3.0$% at $K \\in \\lbrace 32, 64 \\rbrace$ on $\\ge 2/3$ Track-1 tasks",
+                "Beat `SynapLoop-Additive` & `InfiLoop` by ≥ +3.0% at $K \\in \\lbrace 32, 64 \\rbrace$ on ≥ 2/3 Track-1 tasks",
                 _kc2_obs(),
                 _stage_a2_verdict("kc2_non_commutative"),
             ),
             (
                 "**KC-3 (Anti-Hebbian Taboo)**",
-                "Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by $\\ge +3.0$% on Sudoku ($\\ge 5$ DLX BT) & 3-SAT ($\\alpha_c=4.26$)",
+                "Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by ≥ +3.0% on Sudoku (≥ 5 DLX BT) & 3-SAT ($\\alpha_c=4.26$)",
                 _kc3_obs(),
                 _stage_a2_verdict("kc3_anti_hebbian_taboo"),
             ),
             (
                 "**KC-4 (Phase-Switching)**",
-                "Off-diagonal $S_{k,k'}$ ($k \\ge 2$) $\\le 0.95$ AND batch-shuffle drop $\\ge 3.0$%",
+                "Off-diagonal $S_{k,k'}$ (k ≥ 2) ≤ 0.95 AND batch-shuffle drop ≥ 3.0%",
                 _kc4_obs(),
                 str((kc.get("kc4_mechanistic_phase") or {}).get("verdict", "PENDING")),
             ),
             (
                 "**KC-5 (`Ouro-1.4B` Causal)**",
-                "Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by $\\ge +2.0$% at $K \\in \\lbrace 12, 16 \\rbrace$ with $\\le 3.0$% drop from $K=8 \\to 16$",
+                "Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \\in \\lbrace 12, 16 \\rbrace$ with ≤ 3.0% drop from K=8→16",
                 _kc5_obs(),
                 str(kc5_obj.get("verdict", "PENDING")),
             ),
@@ -981,9 +981,9 @@ def _build_track1_multi_table(state: Dict[str, Any]) -> str:
     stage_a2_halted = bool(state.get("stage_a2_halted", False))
     missing_cell = HALTED_STAGE_A2_VERDICT if stage_a2_halted else "PENDING"
     lines = [
-        "| Arm | Sudoku $K=16$ | Sudoku $K=64$ | Sudoku $K=256$ | "
-        "3-SAT $K=16$ | 3-SAT $K=64$ | 3-SAT $K=256$ | "
-        "$S_5$ $K=16$ | $S_5$ $K=64$ | $S_5$ $K=128$ |",
+        "| Arm | Sudoku K=16 | Sudoku K=64 | Sudoku K=256 | "
+        "3-SAT K=16 | 3-SAT K=64 | 3-SAT K=256 | "
+        "S5 K=16 | S5 K=64 | S5 K=128 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     cols: Tuple[Tuple[str, int], ...] = (
@@ -1028,8 +1028,8 @@ def _build_backtrack_table(state: Dict[str, Any]) -> str:
     stage_a2_halted = bool(state.get("stage_a2_halted", False))
     missing_cell = HALTED_STAGE_A2_VERDICT if stage_a2_halted else "PENDING"
     lines = [
-        "| Arm | Sudoku `0` BT ($N=1{,}245$) | Sudoku `1–4` BT ($N=884$) | "
-        "Sudoku `≥5` BT ($N=2{,}871$) | 3-SAT $\\alpha \\in [4.1, 4.4]$ ($N=2{,}726$) |",
+        "| Arm | Sudoku `0` BT (N=1,245) | Sudoku `1–4` BT (N=884) | "
+        "Sudoku `≥5` BT (N=2,871) | 3-SAT $\\alpha \\in [4.1, 4.4]$ (N=2,726) |",
         "|---|---:|---:|---:|---:|",
     ]
     specs: Tuple[Tuple[str, str], ...] = (
@@ -1065,9 +1065,9 @@ def _build_backtrack_table(state: Dict[str, Any]) -> str:
 def _build_track2_table(state: Dict[str, Any]) -> str:
     t2 = state["track2"]
     lines = [
-        "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | $K=4$ (GSM8K / MATH-500 / Comb) | "
-        "$K=8$ (GSM8K / MATH-500 / Comb) | $K=12$ (GSM8K / MATH-500 / Comb) | "
-        "$K=16$ Cliff (GSM8K / MATH-500 / Comb) | $\\Delta_{K=8\\to 16}$ Combined |",
+        "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | "
+        "K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | "
+        "K=16 Cliff (GSM8K / MATH-500 / Comb) | $\\Delta_{K=8\\to 16}$ Combined |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for arm_key, label, planned_seeds in TRACK2_ARMS:
@@ -1217,7 +1217,7 @@ def _build_mechanistic_probes_block(state: Dict[str, Any]) -> str:
     lines: List[str] = [
         "**Table 7a: SYNAPLOOP Mechanistic & Counterfactual Intervention Telemetry ($k = K/2$).**",
         "",
-        "| Task | Arm | Source | $K$ | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze $W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ ($k \\ge 2$) | $\\max \\lVert W_f \\rVert_F$ |",
+        "| Task | Arm | Source | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze $W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ (k ≥ 2) | $\\max \\lVert W_f \\rVert_F$ |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|",
     ]
     if not cf_entries:
@@ -1447,25 +1447,25 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
         k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
         k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
         k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`FlatLoop` achieves {k16} at $K=16$, {k64} at $K=64$, and {k128} at $K=128$")
+        obs_bits.append(f"`FlatLoop` achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
     if "loop_film" in a1:
         b = ((a1["loop_film"].get("metrics") or {}).get("by_k") or {})
         k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
         k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
         k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`Loop-FiLM` achieves {k16} at $K=16$, {k64} at $K=64$, and collapses to {k128} at $K=128$")
+        obs_bits.append(f"`Loop-FiLM` achieves {k16} at K=16, {k64} at K=64, and collapses to {k128} at K=128")
     if "synaploop" in a1:
         b = ((a1["synaploop"].get("metrics") or {}).get("by_k") or {})
         k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
         k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
         k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`SYNAPLOOP` (Attempt 1) achieves {k16} at $K=16$, {k64} at $K=64$, and {k128} at $K=128$")
+        obs_bits.append(f"`SYNAPLOOP` (Attempt 1) achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
     if RETRY_ARM_KEY in a1:
         b = ((a1[RETRY_ARM_KEY].get("metrics") or {}).get("by_k") or {})
         k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
         k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
         k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`SYNAPLOOP` (Retry 1) achieves {k16} at $K=16$, {k64} at $K=64$, and {k128} at $K=128$")
+        obs_bits.append(f"`SYNAPLOOP` (Retry 1) achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
 
     baseline_clause = (
         f"In completed Stage A1 Sudoku-Extreme runs (`seed=42`), "
@@ -1500,14 +1500,14 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
     kc5_v = str(kc5.get("verdict", "PENDING"))
     if kc5_v != "PENDING":
         if kc5.get("overthinking_drop_k8_to_k16") is not None:
-            t2_summary = f"verdict {kc5_v} ($K=8\\to 16$ drop {_fmt_pct(kc5['overthinking_drop_k8_to_k16'])})"
+            t2_summary = f"verdict {kc5_v} (K=8→16 drop {_fmt_pct(kc5['overthinking_drop_k8_to_k16'])})"
         else:
             t2_summary = f"verdict {kc5_v}"
     else:
         t2_summary = "[PENDING_GPU_RESULTS]"
 
     return (
-        "All core mathematical, causal, iso-parameter ($\\pm 0.08$%), iso-FLOP ($\\pm 2.8$%), "
+        "All core mathematical, causal, iso-parameter (±0.08%), iso-FLOP (±2.8%), "
         "oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 8 test modules pass. "
         f"{baseline_clause}"
         "Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\\alpha_c = 4.26$, "

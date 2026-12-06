@@ -1,7 +1,7 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-05T22:53:15.220213+00:00`
-- Git SHA: `6e5878bc3c9759956c33005e9510794dcff5de3e`
+- Generated UTC: `2026-12-06T07:07:56.493448+00:00`
+- Git SHA: `d629c30488ba9e65ce10ed5f651adb2d87755f2b`
 - Manifests Compiled: `3`
 - Total GPU-Hours Logged: `1.29 h` (`4,637.28 s` across `3` manifests)
 

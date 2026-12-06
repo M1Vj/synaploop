@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Strict automated verifier for SYNAPLOOP docs/paper.md and README.md.
+"""Strict automated verifier for SYNAPLOOP docs/paper.md, README.md, and PREREGISTRATION.md.
 
 Verifies:
 1. Numeric fidelity against committed JSON manifests under results/runs/**/*.json
    and results/summary.json (fails on any discrepancy > 0.01% or missing manifest).
-2. GFM & LaTeX hygiene across both documents:
+2. GFM, LaTeX, and GitHub Chromium MathJax P0 hygiene across documents:
    (a) 0 broken Markdown tables (every row matches header column count)
    (b) 0 unescaped `|` inside code or math spans in table cells
-   (c) 0 mismatched `$` or corrupted / non-standalone `$$` blocks
-   (d) 0 bare unescaped `%` inside `$...$` or `$$...$$` math spans
-   (e) 0 broken relative Markdown links or missing referenced figures
-   (f) 0 PII, emails, tokens, local `/Users/` paths, or proprietary lease references
+   (c) 0 mismatched `$` and 0 bare unescaped `%` inside `$...$`, `` $`...`$ ``, or fenced ```math blocks
+   (d) 0 `$$` display math blocks/tokens outside non-math code fences/inline code (use fenced ```math blocks)
+   (e) 0 `\\operatorname` occurrences outside non-math code fences/inline code (use `\\mathrm{...}`)
+   (f) Strict <= 600 MathJax `<math-renderer>` span budget per file (`docs/paper.md`, `README.md`, `PREREGISTRATION.md`)
+   (g) 0 broken relative Markdown links or missing referenced figures
+   (h) 0 PII, emails, tokens, local `/Users/` paths, or proprietary lease references
 3. In `--strict` mode: also fails if any `[PENDING_GPU_RESULTS]` or `PENDING`
    result cell/verdict remains, or if any expected publication figure is missing.
 """
@@ -64,6 +66,8 @@ UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\|")
 UNESCAPED_PCT_RE = re.compile(r"(?<!\\)(?:\\\\)*%")
 UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)(?:\\\\)*\$")
 INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)([^`\n]+?)(?<!`)\1(?!`)")
+OPERATORNAME_RE = re.compile(r"\\operatorname\b")
+MAX_MATHJAX_SPANS = 600
 
 # Privacy, secrets, local path, account-name, and proprietary telemetry patterns
 PRIVACY_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -177,27 +181,163 @@ def _is_separator_row(cells: List[str]) -> bool:
     return all(bool(re.match(r"^:?-{2,}:?$", c.strip())) for c in cells)
 
 
+def _is_escaped(text: str, idx: int) -> bool:
+    """Return True if text[idx] is preceded by an odd number of backslashes."""
+    bs = 0
+    j = idx - 1
+    while j >= 0 and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return (bs % 2) == 1
+
+
+def _match_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
+    """If line opens a CommonMark code/math fence, return (fence_char, fence_len, info)."""
+    stripped = line.lstrip()
+    m = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+    if not m:
+        return None
+    tok, info = m.group(1), m.group(2)
+    if tok[0] == "`" and "`" in info:
+        return None
+    return tok[0], len(tok), info.strip()
+
+
+def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    stripped = line.lstrip()
+    m = re.match(r"^(`{3,}|~{3,})[ \t]*$", stripped)
+    return bool(m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len)
+
+
+def _find_closing_backticks(line: str, start: int, bt_len: int) -> int:
+    """Return start index of the next exact run of `bt_len` backticks, or -1."""
+    n = len(line)
+    j = start
+    while j < n:
+        if line[j] == "`":
+            k = j
+            while k < n and line[k] == "`":
+                k += 1
+            if (k - j) == bt_len:
+                return j
+            j = k
+        else:
+            j += 1
+    return -1
+
+
+def _scan_math_line(line: str) -> Dict[str, Any]:
+    """Single-pass scan of a non-fenced Markdown line separating inline code from math."""
+    n = len(line)
+    i = 0
+    inline_spans: List[Tuple[str, str]] = []
+    backtick_ranges: List[Tuple[int, int, str]] = []
+    has_dd = False
+    non_code_chars: List[str] = []
+
+    while i < n:
+        ch = line[i]
+        # 1. Plain non-math inline code span: `...` (single or multi-backtick)
+        if ch == "`":
+            k = i
+            while k < n and line[k] == "`":
+                k += 1
+            bt_len = k - i
+            close_idx = _find_closing_backticks(line, k, bt_len)
+            if close_idx != -1:
+                i = close_idx + bt_len
+                non_code_chars.append(" ")
+                continue
+            non_code_chars.append(line[i:k])
+            i = k
+            continue
+
+        # 2. Unescaped '$'
+        if ch == "$" and not _is_escaped(line, i):
+            # 2a. '$$' (or '$$$...') token
+            if i + 1 < n and line[i + 1] == "$":
+                k = i
+                while k < n and line[k] == "$":
+                    k += 1
+                has_dd = True
+                non_code_chars.append(line[i:k])
+                i = k
+                continue
+
+            # 2b. GitHub backtick-delimited inline math: $`...`$
+            if i + 1 < n and line[i + 1] == "`":
+                k = i + 1
+                while k < n and line[k] == "`":
+                    k += 1
+                bt_len = k - (i + 1)
+                search_pos = k
+                matched_close = -1
+                while search_pos < n:
+                    c_idx = _find_closing_backticks(line, search_pos, bt_len)
+                    if c_idx == -1:
+                        break
+                    after = c_idx + bt_len
+                    if after < n and line[after] == "$":
+                        matched_close = c_idx
+                        break
+                    search_pos = after
+                if matched_close != -1:
+                    content = line[k:matched_close]
+                    end_idx = matched_close + bt_len + 1
+                    inline_spans.append(("backtick", content))
+                    backtick_ranges.append((i, end_idx, content))
+                    non_code_chars.append(content)
+                    i = end_idx
+                    continue
+
+            # 2c. Standard inline math: $...$ (single unescaped '$' to single unescaped '$')
+            j = i + 1
+            close_dollar = -1
+            hit_dd = False
+            while j < n:
+                if line[j] == "$" and not _is_escaped(line, j):
+                    if j + 1 < n and line[j + 1] == "$":
+                        hit_dd = True
+                        break
+                    close_dollar = j
+                    break
+                j += 1
+            if close_dollar != -1 and not hit_dd:
+                content = line[i + 1 : close_dollar]
+                inline_spans.append(("inline", content))
+                non_code_chars.append(line[i : close_dollar + 1])
+                i = close_dollar + 1
+                continue
+
+        non_code_chars.append(ch)
+        i += 1
+
+    non_code_text = "".join(non_code_chars)
+    return {
+        "has_dd": has_dd,
+        "standalone_dd": non_code_text.strip() == "$$",
+        "inline_spans": inline_spans,
+        "backtick_ranges": backtick_ranges,
+        "non_code_text": non_code_text,
+    }
+
+
 def _iter_non_fenced_lines(text: str) -> List[Tuple[int, str]]:
-    """Return (1-based line_no, line) excluding fenced code blocks."""
+    """Return (1-based line_no, line) excluding fenced code/math blocks."""
     out: List[Tuple[int, str]] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
     for lineno, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip()
-        m = re.match(r"^(`{3,}|~{3,})", stripped)
-        if m:
-            tok = m.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = tok[0]
-                fence_len = len(tok)
-                continue
-            elif tok[0] == fence_char and len(tok) >= fence_len and stripped[len(tok) :].strip() == "":
-                in_fence = False
-                continue
         if not in_fence:
+            opened = _match_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
             out.append((lineno, line))
+        elif _is_fence_close(line, fence_char, fence_len):
+            in_fence = False
     return out
 
 
@@ -318,15 +458,64 @@ def check_gfm_tables(text: str, filename: str) -> List[str]:
 
 
 def check_latex_math(text: str, filename: str) -> List[str]:
-    """Audit (c) balanced `$` / standalone `$$` blocks and (d) 0 bare `%` inside math."""
+    """Audit balanced `$`, standalone `$$` structure, and 0 bare `%` inside math (including fenced ```math and $`...`$)."""
     errors: List[str] = []
+
+    # First check fenced ```math ... ``` blocks for empty body or bare unescaped '%'
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_math_fence = False
+    math_fence_start = 0
+    math_fence_lines = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not in_fence:
+            opened = _match_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
+                in_fence = True
+                lang = info.split()[0].lower() if info else ""
+                in_math_fence = (lang == "math")
+                math_fence_start = lineno
+                math_fence_lines = 0
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                if in_math_fence and math_fence_lines == 0:
+                    errors.append(f"{filename}:{math_fence_start}: empty fenced ```math block")
+                in_fence = False
+                in_math_fence = False
+                continue
+            if in_math_fence:
+                if line.strip():
+                    math_fence_lines += 1
+                if UNESCAPED_PCT_RE.search(line):
+                    errors.append(f"{filename}:{lineno}: bare unescaped '%' inside fenced ```math block")
+            continue
+
     non_fenced = _iter_non_fenced_lines(text)
     in_display = False
     display_start_line = 0
     display_content_lines = 0
 
     for lineno, line in non_fenced:
-        no_code = _strip_inline_code(line)
+        # Handle GitHub backtick-delimited inline math $`...`$ before stripping inline code
+        scanned = _scan_math_line(line)
+        masked_line = line
+        if scanned["backtick_ranges"]:
+            chars = list(line)
+            for start_i, end_i, content in scanned["backtick_ranges"]:
+                if not content.strip():
+                    errors.append(f"{filename}:{lineno}: empty backtick inline math span")
+                elif UNESCAPED_PCT_RE.search(content):
+                    errors.append(
+                        f"{filename}:{lineno}: bare unescaped '%' inside inline math: $`{content}`$"
+                    )
+                for pos in range(start_i, end_i):
+                    chars[pos] = " "
+            masked_line = "".join(chars)
+
+        no_code = _strip_inline_code(masked_line)
         stripped = no_code.strip()
 
         if "$$$" in no_code:
@@ -399,6 +588,108 @@ def check_latex_math(text: str, filename: str) -> List[str]:
         errors.append(f"{filename}:{display_start_line}: unclosed display math '$$' block")
 
     return errors
+
+
+def check_github_mathjax_gates(
+    text: str,
+    filename: str,
+    *,
+    max_math_spans: int = MAX_MATHJAX_SPANS,
+) -> Tuple[List[str], int]:
+    """Enforce GitHub Chromium MathJax P0 gates on a Markdown document.
+
+    Gates:
+      (a) ZERO `$$` display math blocks/tokens outside non-math code fences/inline code
+          (author must use fenced ```math ... ``` blocks).
+      (b) ZERO `\\operatorname` occurrences outside non-math code fences/inline code
+          (author must use `\\mathrm{...}`).
+      (c) Strict `<= max_math_spans` (default 600) MathJax `<math-renderer>` span budget,
+          counting both fenced ```math blocks and inline `$...$` / `` $`...`$ `` spans.
+
+    Returns (errors, total_math_spans).
+    """
+    errors: List[str] = []
+    math_spans = 0
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_math_fence = False
+    math_fence_start = 0
+    in_dd_block = False
+
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not in_fence:
+            opened = _match_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
+                in_fence = True
+                lang = info.split()[0].lower() if info else ""
+                in_math_fence = (lang == "math")
+                if in_math_fence:
+                    math_fence_start = lineno
+                    math_spans += 1
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+                in_math_fence = False
+                continue
+            if in_math_fence:
+                if "$$" in line:
+                    errors.append(
+                        f"{filename}:{lineno}: forbidden '$$' inside fenced math block; "
+                        "keep pure LaTeX inside fenced ```math ... ``` blocks"
+                    )
+                if OPERATORNAME_RE.search(line):
+                    errors.append(
+                        f"{filename}:{lineno}: forbidden '\\operatorname' inside fenced math block; "
+                        "use '\\mathrm{...}' instead"
+                    )
+            continue
+
+        scanned = _scan_math_line(line)
+        if scanned["has_dd"]:
+            if scanned["standalone_dd"]:
+                if not in_dd_block:
+                    in_dd_block = True
+                    errors.append(
+                        f"{filename}:{lineno}: forbidden '$$' display math block "
+                        "(GitHub Chromium MathJax P0 gate); use a fenced ```math ... ``` block instead"
+                    )
+                else:
+                    in_dd_block = False
+            else:
+                errors.append(
+                    f"{filename}:{lineno}: forbidden '$$' display math token "
+                    "(GitHub Chromium MathJax P0 gate); use a fenced ```math ... ``` block instead"
+                )
+            if OPERATORNAME_RE.search(scanned["non_code_text"]):
+                errors.append(
+                    f"{filename}:{lineno}: forbidden '\\operatorname' command "
+                    "(GitHub Chromium MathJax P0 gate); use '\\mathrm{...}' instead"
+                )
+            continue
+
+        if OPERATORNAME_RE.search(scanned["non_code_text"]):
+            errors.append(
+                f"{filename}:{lineno}: forbidden '\\operatorname' command "
+                "(GitHub Chromium MathJax P0 gate); use '\\mathrm{...}' instead"
+            )
+
+        if not in_dd_block:
+            math_spans += len(scanned["inline_spans"])
+
+    if in_fence and in_math_fence:
+        errors.append(f"{filename}:{math_fence_start}: unclosed fenced ```math block")
+
+    if math_spans > max_math_spans:
+        errors.append(
+            f"{filename}: MathJax <math-renderer> span budget exceeded "
+            f"(math_spans={math_spans}/{max_math_spans}); replace trivial inline math "
+            f"(e.g. $K=64$ -> K=64) to stay <= {max_math_spans}"
+        )
+
+    return errors, math_spans
 
 
 def _strip_inline_code_and_math(line: str) -> str:
@@ -1317,7 +1608,7 @@ def _verify_kill_criteria_block(
         if kc_key in ("early_gate_a1", "early_gate_a1_retry"):
             a1 = truth["stage_a1"]
             for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
-                m_pct = re.search(rf"`{re.escape(label)}`\s*\$K=64\$:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
+                m_pct = re.search(rf"`{re.escape(label)}`\s*\$?K=64\$?:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
                 if m_pct:
                     if arm_key not in a1:
                         errors.append(f"{ctx_prefix}[{kc_key}/{label}]: cited {m_pct.group(1)}% with NO manifest")
@@ -1330,7 +1621,7 @@ def _verify_kill_criteria_block(
                 k_ent = by_k.get(f"K={k_str}") or {}
                 for lbl, cmp_key in (("Vanilla", "vs_vanilla"), ("RLD", "vs_rld")):
                     m_cmp = re.search(
-                        rf"\$K={k_str}\$\s+vs\s+`{lbl}`:\s*([+-]?\d+(?:\.\d+)?)%",
+                        rf"\$?K={k_str}\$?\s+vs\s+`{lbl}`:\s*([+-]?\d+(?:\.\d+)?)%",
                         obs_cell,
                     )
                     if m_cmp:
@@ -1347,7 +1638,10 @@ def _verify_kill_criteria_block(
                                 f"{ctx_prefix}[kc5/K={k_str}/{lbl}]",
                                 errors,
                             )
-            m_drop = re.search(r"\$K=8\\to\s*16\$\s+drop:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
+            m_drop = re.search(
+                r"(?:\$K=8\\to\s*16\$|K=8\s*(?:→|->)\s*16)\s+drop:\s*([+-]?\d+(?:\.\d+)?)%",
+                obs_cell,
+            )
             if m_drop:
                 exp_drop = kc_obj.get("overthinking_drop_k8_to_k16")
                 if exp_drop is None:
@@ -1535,8 +1829,8 @@ def _verify_prose_block_numbers(
         (RETRY_ARM_KEY, r"`SYNAPLOOP`\s*\(Retry 1\)"),
     ):
         pat = re.compile(
-            rf"{pat_prefix}\s+achieves\s+([0-9.]+)%\s+at\s+\$K=16\$,\s+"
-            rf"([0-9.]+)%\s+at\s+\$K=64\$,\s+and\s+(?:collapses to\s+)?([0-9.]+)%\s+at\s+\$K=128\$"
+            rf"{pat_prefix}\s+achieves\s+([0-9.]+)%\s+at\s+\$?K=16\$?,\s+"
+            rf"([0-9.]+)%\s+at\s+\$?K=64\$?,\s+and\s+(?:collapses to\s+)?([0-9.]+)%\s+at\s+\$?K=128\$?"
         )
         m = pat.search(block_text)
         if m:
@@ -1560,9 +1854,11 @@ def verify_repository(
     readme_path: Path,
     results_dir: Path,
     figures_dir: Path,
+    preregistration_path: Optional[Path] = None,
     strict: bool = False,
     tolerance_pct: float = 0.01,
     n_resamples: int = 2000,
+    max_math_spans: int = MAX_MATHJAX_SPANS,
 ) -> Dict[str, Any]:
     errors: List[str] = []
     stats: Dict[str, int] = {
@@ -1585,15 +1881,34 @@ def verify_repository(
     errors.extend(e_pm)
     errors.extend(e_rm)
 
-    # 3. GFM, LaTeX, Link/Figure, and Privacy/Hygiene checks on BOTH files
+    # 3. GFM, LaTeX, GitHub Chromium MathJax P0, Link/Figure, and Privacy/Hygiene checks
+    math_spans_by_file: Dict[str, int] = {}
     for path, text, is_paper in (
         (paper_path, paper_text, True),
         (readme_path, readme_text, False),
     ):
         errors.extend(check_gfm_tables(text, path.name))
         errors.extend(check_latex_math(text, path.name))
+        mj_errs, span_count = check_github_mathjax_gates(text, path.name, max_math_spans=max_math_spans)
+        errors.extend(mj_errs)
+        math_spans_by_file[path.name] = span_count
         errors.extend(check_links_and_figures(text, path, figures_dir, is_paper=is_paper, strict=strict))
         errors.extend(check_privacy_and_hygiene(text, path.name))
+
+    resolved_prereg = preregistration_path
+    if resolved_prereg is None:
+        candidate_prereg = readme_path.parent / "PREREGISTRATION.md"
+        if candidate_prereg.is_file():
+            resolved_prereg = candidate_prereg
+    if resolved_prereg is not None and resolved_prereg.is_file():
+        prereg_text = resolved_prereg.read_text(encoding="utf-8")
+        errors.extend(check_gfm_tables(prereg_text, resolved_prereg.name))
+        errors.extend(check_latex_math(prereg_text, resolved_prereg.name))
+        mj_errs, span_count = check_github_mathjax_gates(
+            prereg_text, resolved_prereg.name, max_math_spans=max_math_spans
+        )
+        errors.extend(mj_errs)
+        math_spans_by_file[resolved_prereg.name] = span_count
 
     # 4. Cross-check every auto-synced block against JSON manifests
     if "PAPER_STAGE_A1" in paper_blocks:
@@ -1685,20 +2000,33 @@ def verify_repository(
         "pending_cells": stats["pending_cells"],
         "pending_markers_total": stats["pending_markers_total"],
         "stage_a2_halted": bool(truth.get("stage_a2_halted", False)),
+        "math_spans": math_spans_by_file,
+        "max_math_spans": max_math_spans,
         "error_count": len(errors),
         "errors": errors,
     }
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Verify numeric fidelity, GFM/LaTeX syntax, links, and privacy in paper & README.")
+    p = argparse.ArgumentParser(description="Verify numeric fidelity, GFM/LaTeX/MathJax syntax, links, and privacy in paper, README, and preregistration.")
     p.add_argument("--paper", default="docs/paper.md")
     p.add_argument("--readme", default="README.md")
+    p.add_argument(
+        "--preregistration",
+        default=None,
+        help="Optional path to PREREGISTRATION.md (defaults to sibling of --readme when present).",
+    )
     p.add_argument("--results-dir", default="results")
     p.add_argument("--figures-dir", default="docs/figures")
     p.add_argument("--strict", action="store_true", help="Fail if any PENDING / [PENDING_GPU_RESULTS] or missing figure remains.")
     p.add_argument("--tolerance-pct", type=float, default=0.01, help="Max allowed percentage-point discrepancy (default 0.01).")
     p.add_argument("--n-resamples", type=int, default=2000)
+    p.add_argument(
+        "--max-math-spans",
+        type=int,
+        default=MAX_MATHJAX_SPANS,
+        help=f"Maximum allowed MathJax <math-renderer> spans per Markdown file (default {MAX_MATHJAX_SPANS}).",
+    )
     p.add_argument("--json", action="store_true", dest="json_out", help="Emit JSON summary to stdout.")
     return p.parse_args(argv)
 
@@ -1710,14 +2038,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p = Path(p_str)
         return p if p.is_absolute() else (REPO_ROOT / p)
 
+    prereg_path = _resolve(args.preregistration) if args.preregistration is not None else None
     report = verify_repository(
         paper_path=_resolve(args.paper),
         readme_path=_resolve(args.readme),
         results_dir=_resolve(args.results_dir),
         figures_dir=_resolve(args.figures_dir),
+        preregistration_path=prereg_path,
         strict=args.strict,
         tolerance_pct=args.tolerance_pct,
         n_resamples=args.n_resamples,
+        max_math_spans=args.max_math_spans,
     )
 
     if args.json_out:
@@ -1735,6 +2066,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"errors={report['error_count']}",
             flush=True,
         )
+        for doc_name, span_count in report["math_spans"].items():
+            print(
+                f"  {doc_name}: math_spans={span_count}/{report['max_math_spans']}",
+                flush=True,
+            )
         for err in report["errors"]:
             print(f"  ERROR: {err}", file=sys.stderr)
 
