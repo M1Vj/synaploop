@@ -136,22 +136,22 @@ def _detect_hardware() -> Dict[str, Any]:
 
 def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
     """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA (~0.1875 MB/tok/loop)."""
-    if vram_gb < 20.0:  # T4 16GB (avoid allocator thrashing on 15.6 GiB usable)
-        if K <= 4:
-            return 8
-        if K <= 8:
-            return 4
-        if K <= 12:
-            return 2
-        return 2
-    if vram_gb < 30.0:  # L4 24GB (safe even for long MATH-500 prompts + 384 decode)
+    if vram_gb < 20.0:  # T4 16GB (backed by recursive OOM chunk-halving)
         if K <= 4:
             return 12
         if K <= 8:
-            return 6
+            return 8
         if K <= 12:
-            return 4
-        return 3
+            return 6
+        return 4
+    if vram_gb < 30.0:  # L4 24GB (backed by recursive OOM chunk-halving)
+        if K <= 4:
+            return 16
+        if K <= 8:
+            return 10
+        if K <= 12:
+            return 6
+        return 4
     if vram_gb < 50.0:  # A100-40GB
         if K <= 4:
             return 24
