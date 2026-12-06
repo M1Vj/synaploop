@@ -711,6 +711,7 @@ class OuroSynapLoopWrapper(nn.Module):
         kv_caches = out["kv_caches"]
         synap_caches = out["synap_caches"]
         next_tok = out["logits"][:, -1, :].argmax(dim=-1, keepdim=True)
+        del out
         generated = torch.cat([generated, next_tok], dim=1)
 
         finished = torch.zeros(B, dtype=torch.bool, device=device)
@@ -735,6 +736,7 @@ class OuroSynapLoopWrapper(nn.Module):
             kv_caches = out["kv_caches"]
             synap_caches = out["synap_caches"]
             next_tok = out["logits"][:, -1, :].argmax(dim=-1, keepdim=True)
+            del out
             if eos_token_id is not None:
                 next_tok = torch.where(
                     finished.unsqueeze(-1),

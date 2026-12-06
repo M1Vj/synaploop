@@ -15,15 +15,19 @@ Features:
 from __future__ import annotations
 
 import argparse
+import gc
 import inspect
 import json
 import math
+import os
 from pathlib import Path
 import random
 import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
 import torch
@@ -486,17 +490,19 @@ def evaluate_math_dataset(
                 model, tokenizer, sub_prompts, K, max_new_tokens, device, prefill_chunk_len=prefill_chunk_len
             )
         except torch.cuda.OutOfMemoryError:
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
             if len(sub_prompts) <= 1:
                 raise
-            mid = len(sub_prompts) // 2
-            print(
-                f"    [eval K={K} {dataset_name}] CUDA OOM at bs={len(sub_prompts)}; "
-                f"splitting into {mid}+{len(sub_prompts) - mid} sub-batches...",
-                flush=True,
-            )
-            return _generate_with_oom_backoff(sub_prompts[:mid]) + _generate_with_oom_backoff(sub_prompts[mid:])
+        # Exit the `except` block first so Python releases traceback frames holding GPU KV-caches.
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        mid = len(sub_prompts) // 2
+        print(
+            f"    [eval K={K} {dataset_name}] CUDA OOM at bs={len(sub_prompts)}; "
+            f"splitting into {mid}+{len(sub_prompts) - mid} sub-batches...",
+            flush=True,
+        )
+        return _generate_with_oom_backoff(sub_prompts[:mid]) + _generate_with_oom_backoff(sub_prompts[mid:])
 
     for start in range(start_idx, len(rows), eval_bs):
         if (
