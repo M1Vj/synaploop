@@ -932,13 +932,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                     _kp["math500"] = snap
                     _save_partial()
 
+                math_eval_bs = eval_bs
+                if hw["vram_gb"] > 0 and K_eval >= 12:
+                    if hw["vram_gb"] < 20.0:
+                        math_eval_bs = min(eval_bs, 4)
+                    elif hw["vram_gb"] < 30.0:
+                        math_eval_bs = min(eval_bs, 8)
                 m_res = evaluate_math_dataset(
                     wrapped,
                     tokenizer,
                     m_rows,
                     "math500",
                     K_eval,
-                    eval_bs,
+                    math_eval_bs,
                     args.max_new_tokens,
                     device,
                     prefill_chunk_len=args.prefill_chunk_len,
