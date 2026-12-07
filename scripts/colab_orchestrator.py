@@ -380,6 +380,93 @@ def _http_rescue_dir(
         return _merge_synced_dir(rescue_root, target_dir, uploaded_hashes, skip_names=skip_names)
 
 
+def _run_detached_with_polling(
+    sess: Any,
+    *,
+    remote_root: str,
+    remote_script_rel: str,
+    remote_args: List[str],
+    extra_env: Dict[str, str],
+    timeout_sec: float,
+    poll_interval_sec: float = 20.0,
+) -> Tuple[bool, int]:
+    """Run target script detached so Colab WebSocket drops never kill the GPU job or block sync_down."""
+    script_abs = f"{remote_root.rstrip('/')}/{remote_script_rel.lstrip('/')}"
+    cmd = ["python3", "-u", script_abs, *remote_args]
+    env = {
+        "PYTHONPATH": f"{remote_root.rstrip('/')}/src",
+        "PYTHONUNBUFFERED": "1",
+        **extra_env,
+    }
+    job = sess.launch_detached(command=cmd, work_dir=remote_root, env=env)
+    sys.stdout.write(f"[synaploop-orchestrator] Detached remote job launched: id={job.job_id} pid={job.pid}\n")
+    sys.stdout.flush()
+
+    deadline = time.monotonic() + float(timeout_sec)
+    last_log_bytes = 0
+    last_tail = ""
+    consec_poll_errs = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.stderr.write(
+                f"[synaploop-orchestrator] Detached job {job.job_id} hit orchestrator timeout ({timeout_sec:.0f}s); "
+                "proceeding to result sync.\n"
+            )
+            sys.stderr.flush()
+            return (False, 124)
+        time.sleep(min(poll_interval_sec, max(1.0, remaining)))
+        try:
+            st = sess.poll_detached(job, work_dir=remote_root, log_tail_bytes=16384, timeout=45.0)
+            consec_poll_errs = 0
+        except Exception as exc:
+            consec_poll_errs += 1
+            sys.stderr.write(
+                f"[synaploop-orchestrator] Transient detached poll error ({consec_poll_errs}/8): "
+                f"{type(exc).__name__}: {str(exc)[:140]}\n"
+            )
+            sys.stderr.flush()
+            if consec_poll_errs >= 8:
+                return (False, 1)
+            continue
+
+        tail = str(getattr(st, "log_tail", "") or "")
+        log_bytes = int(getattr(st, "log_bytes", 0) or 0)
+        if log_bytes > last_log_bytes and tail:
+            if last_tail and last_tail in tail:
+                idx = tail.rfind(last_tail) + len(last_tail)
+                delta = tail[idx:]
+            elif last_tail and len(tail) > 0:
+                # Find longest suffix of last_tail matching prefix of tail
+                overlap = 0
+                max_ov = min(len(last_tail), len(tail))
+                for k in range(max_ov, 0, -1):
+                    if last_tail.endswith(tail[:k]):
+                        overlap = k
+                        break
+                delta = tail[overlap:]
+            else:
+                delta = tail
+            if delta:
+                sys.stdout.write(delta)
+                if not delta.endswith("\n"):
+                    sys.stdout.write("\n")
+                sys.stdout.flush()
+            last_log_bytes = log_bytes
+            last_tail = tail[-4096:]
+
+        state = str(getattr(st, "state", "running"))
+        if state == "finished":
+            rc = int(st.exit_code) if st.exit_code is not None else 0
+            return (rc == 0, rc)
+        if state in ("dead_unknown", "zombie"):
+            sys.stderr.write(
+                f"[synaploop-orchestrator] Detached job {job.job_id} ended in state={state} without outcome.json.\n"
+            )
+            sys.stderr.flush()
+            return (False, 1)
+
+
 def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
     """Sync source code, scripts, tests, and pyproject.toml up to remote_root."""
     for sub in ("src", "scripts", "tests"):
@@ -563,24 +650,35 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 f"upload_ckpt:{cp.name}",
                             )
 
-                    code = _build_remote_runner_code(
-                        remote_root=remote_root,
-                        remote_script_rel=remote_script_rel,
-                        remote_args=remote_args_list,
-                        extra_env={
-                            "SYNAPLOOP_STAGE": args.stage,
-                            "SYNAPLOOP_GIT_SHA": git_sha,
-                        },
-                    )
-                    res = sess.stream_exec(
-                        code,
-                        timeout=args.timeout,
-                        on_stdout=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
-                        on_stderr=lambda s: (sys.stderr.write(s), sys.stderr.flush()),
-                    )
-                    exec_ok = bool(res.ok)
-                    emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
-                    exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
+                    extra_env = {
+                        "SYNAPLOOP_STAGE": args.stage,
+                        "SYNAPLOOP_GIT_SHA": git_sha,
+                    }
+                    if hasattr(sess, "launch_detached") and hasattr(sess, "poll_detached"):
+                        exec_ok, exit_code = _run_detached_with_polling(
+                            sess,
+                            remote_root=remote_root,
+                            remote_script_rel=remote_script_rel,
+                            remote_args=remote_args_list,
+                            extra_env=extra_env,
+                            timeout_sec=args.timeout,
+                        )
+                    else:
+                        code = _build_remote_runner_code(
+                            remote_root=remote_root,
+                            remote_script_rel=remote_script_rel,
+                            remote_args=remote_args_list,
+                            extra_env=extra_env,
+                        )
+                        res = sess.stream_exec(
+                            code,
+                            timeout=args.timeout,
+                            on_stdout=lambda s: (sys.stdout.write(s), sys.stdout.flush()),
+                            on_stderr=lambda s: (sys.stderr.write(s), sys.stderr.flush()),
+                        )
+                        exec_ok = bool(res.ok)
+                        emitted = res.emitted_json if isinstance(res.emitted_json, dict) else {}
+                        exit_code = int(emitted.get("returncode", 0 if res.ok else (res.exit_code or 1)))
                 finally:
                     # ALWAYS pull results (and requested caches/ckpts) down via race-free staged merge before VM teardown
                     try:
