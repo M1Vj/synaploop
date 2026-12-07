@@ -140,38 +140,38 @@ def _detect_hardware() -> Dict[str, Any]:
 
 def _vram_safe_eval_batch_size(vram_gb: float, K: int) -> int:
     """Enforce strict KV-cache batch caps for Ouro-1.4B 16/16 MHA (~0.1875 MB/tok/loop)."""
-    if vram_gb < 20.0:  # T4 16GB (backed by recursive OOM chunk-halving)
+    if vram_gb < 20.0:  # T4 16GB (7.39GB observed at K=12 bs=4; backed by recursive OOM halving)
         if K <= 4:
-            return 8
-        if K <= 8:
-            return 6
-        if K <= 12:
-            return 4
-        return 4
-    if vram_gb < 30.0:  # L4 24GB (8.5GB observed at K=16 bs=4; backed by OOM split)
-        if K <= 4:
-            return 16
-        if K <= 8:
             return 12
+        if K <= 8:
+            return 8
         if K <= 12:
             return 8
-        return 8
-    if vram_gb < 50.0:  # A100-40GB (12.8GB observed at K=8 bs=12; backed by OOM split)
+        return 6
+    if vram_gb < 30.0:  # L4 24GB (16.64GB observed at K=16 bs=8; backed by OOM split)
         if K <= 4:
             return 24
         if K <= 8:
             return 16
         if K <= 12:
             return 12
+        return 8
+    if vram_gb < 50.0:  # A100-40GB (12.8GB observed at K=8 bs=12; backed by OOM split)
+        if K <= 4:
+            return 32
+        if K <= 8:
+            return 24
+        if K <= 12:
+            return 16
         return 12
     # H100-80GB / G4-96GB
     if K <= 4:
-        return 48
+        return 64
     if K <= 8:
-        return 32
+        return 48
     if K <= 12:
-        return 24
-    return 20
+        return 32
+    return 24
 
 
 def _call_with_supported_kwargs(fn: Any, *pos_args: Any, **candidate_kwargs: Any) -> Any:
