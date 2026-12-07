@@ -389,6 +389,8 @@ def _run_detached_with_polling(
     extra_env: Dict[str, str],
     timeout_sec: float,
     poll_interval_sec: float = 20.0,
+    periodic_sync_fn: Any = None,
+    periodic_sync_every: int = 6,
 ) -> Tuple[bool, int]:
     """Run target script detached and poll non-hidden log/outcome via pure HTTP GET /files/.
 
@@ -452,6 +454,7 @@ raise SystemExit(rc)
     printed_bytes = 0
     consec_net_errs = 0
     log_404_polls = 0
+    poll_count = 0
     with tempfile.TemporaryDirectory(prefix="synaploop_poll_") as poll_dir:
         local_log = Path(poll_dir) / "run.log"
         local_outcome = Path(poll_dir) / "outcome.json"
@@ -492,6 +495,7 @@ raise SystemExit(rc)
                 return (False, 124)
 
             time.sleep(min(poll_interval_sec, max(1.0, remaining)))
+            poll_count += 1
 
             # 1. Stream incremental run.log via pure HTTP GET /files/
             try:
@@ -508,6 +512,10 @@ raise SystemExit(rc)
                     return (False, 1)
             except Exception as exc:
                 msg = str(exc)
+                if type(exc).__name__ == "ColabSessionLostError" or "no longer assigned on server" in msg:
+                    sys.stderr.write(f"[synaploop-orchestrator] Remote VM preempted/lost: {msg[:140]}\n")
+                    sys.stderr.flush()
+                    return (False, 1)
                 if "404" in msg or "not found" in msg.lower():
                     log_404_polls += 1
                     if log_404_polls >= 6:
@@ -522,6 +530,13 @@ raise SystemExit(rc)
                     if consec_net_errs >= 10:
                         return (False, 1)
                     continue
+
+            # 1b. Periodically pull small result/partial JSONs over HTTP so sudden preemption never loses work
+            if periodic_sync_fn is not None and periodic_sync_every > 0 and (poll_count % periodic_sync_every == 0):
+                try:
+                    periodic_sync_fn()
+                except Exception:
+                    pass
 
             # 2. Check for atomic outcome.json via pure HTTP GET /files/
             try:
@@ -745,6 +760,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "SYNAPLOOP_GIT_SHA": git_sha,
                     }
                     if hasattr(sess, "launch_detached") and hasattr(sess, "download_file"):
+                        periodic_rels = _candidate_remote_result_rels(
+                            args.stage, remote_args_list, {}
+                        )
                         exec_ok, exit_code = _run_detached_with_polling(
                             sess,
                             remote_root=remote_root,
@@ -752,6 +770,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                             remote_args=remote_args_list,
                             extra_env=extra_env,
                             timeout_sec=args.timeout,
+                            periodic_sync_fn=lambda: _http_rescue_dir(
+                                sess,
+                                f"{remote_root}/results",
+                                periodic_rels,
+                                results_dir,
+                                results_uploaded_hashes,
+                            ),
                         )
                     else:
                         code = _build_remote_runner_code(
