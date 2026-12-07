@@ -22,7 +22,7 @@ Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepL
 Full mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1), prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
 
 <!-- AUTO:RESULTS:START:README_STATUS_BANNER -->
-> **Live Experiment Status (Auto-Synced from `results/runs/`):** `4` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `5,406.09 s` wall time). Stage A1 Attempt 1 Sudoku-Extreme completed: **3/3** (`flatloop`, `loop_film`, `synaploop`; pending: none). Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
+> **Live Experiment Status (Auto-Synced from `results/runs/`):** `5` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `5,852.89 s` wall time). Stage A1 Attempt 1 Sudoku-Extreme completed: **3/3** (`flatloop`, `loop_film`, `synaploop`; pending: none). Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
 <!-- AUTO:RESULTS:END:README_STATUS_BANNER -->
 
 ---
@@ -180,7 +180,7 @@ All scientific claims are governed by six falsification gates locked prior to GP
 <!-- AUTO:RESULTS:START:README_TRACK2_SUMMARY -->
 | Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | K=16 Cliff (GSM8K / MATH-500 / Comb) | $\Delta_{K=8\to 16}$ Combined |
 |---|---:|---:|---:|---:|---:|---:|
-| `Ouro-1.4B (Vanilla)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `Ouro-1.4B (Vanilla)` | 1/1 | 81.33% / 31.50% / 61.40% | 78.00% / 26.00% / 57.20% | 27.33% / 20.00% / 24.40% | 3.33% / 1.00% / 2.40% | -54.80% |
 | `Loop-FiLM` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `RLD` [14] | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop (token_local)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |

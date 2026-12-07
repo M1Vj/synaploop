@@ -501,7 +501,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 ## 6. Results
 
 <!-- AUTO:RESULTS:START:PAPER_RESULTS_STATUS -->
-> **Auto-Synced Manifest Status:** `4` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4` (`5,406.09 s` / `1.50 GPU-hours` total). Stage A1 Attempt 1 populated: `flatloop`, `loop_film`, `synaploop`; Stage A1 Attempt 1 pending: none. Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `0`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
+> **Auto-Synced Manifest Status:** `5` committed run manifest(s) verified under `results/runs/` on `NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4` (`5,852.89 s` / `1.63 GPU-hours` total). Stage A1 Attempt 1 populated: `flatloop`, `loop_film`, `synaploop`; Stage A1 Attempt 1 pending: none. Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Track 2 (`Ouro-1.4B`) populated `(arm, K)` cells: `4`. All remaining arms stay explicitly marked `PENDING` / `[PENDING_GPU_RESULTS]` until their manifests are committed.
 <!-- AUTO:RESULTS:END:PAPER_RESULTS_STATUS -->
 
 ### 6.1 Stage A1 Early Kill-Gate (Sudoku-Extreme, Single Seed)
@@ -592,7 +592,7 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 <!-- AUTO:RESULTS:START:PAPER_TRACK2_TABLE -->
 | Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | K=16 Cliff (GSM8K / MATH-500 / Comb) | $\Delta_{K=8\to 16}$ Combined |
 |---|---:|---:|---:|---:|---:|---:|
-| `Ouro-1.4B (Vanilla)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `Ouro-1.4B (Vanilla)` | 1/1 | 81.33% / 31.50% / 61.40% | 78.00% / 26.00% / 57.20% | 27.33% / 20.00% / 24.40% | 3.33% / 1.00% / 2.40% | -54.80% |
 | `Loop-FiLM` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `RLD` [14] | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop (token_local)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
@@ -645,9 +645,10 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 |---|---:|---|---:|---:|---:|
 | `track1` / `a1` | 3 | NVIDIA A100-SXM4-40GB (`bfloat16`), Tesla T4 (`float16`) | 4,637.28 s | 1.29 h | 25,326,464–25,352,320 |
 | `track1` / `a1_retry` | 1 | NVIDIA RTX PRO 6000 Blackwell Server Edition (`bfloat16`) | 768.81 s | 0.21 h | 25,333,172 |
-| **Total Committed** | **4** | — | **5,406.09 s** | **1.50 h** | — |
+| `track2` / `a3` | 1 | Tesla T4 (`float16`) | 446.80 s | 0.12 h | 0 |
+| **Total Committed** | **5** | — | **5,852.89 s** | **1.63 h** | — |
 
-*Cross-checked against `results/compute_summary.json` (`4` committed run(s), `5,406.09 s` / `1.50 GPU-hours`).*
+*Cross-checked against `results/compute_summary.json` (`5` committed run(s), `5,852.89 s` / `1.63 GPU-hours`).*
 <!-- AUTO:RESULTS:END:PAPER_COMPUTE_SUMMARY -->
 
 ---

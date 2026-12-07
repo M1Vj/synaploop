@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-06T22:21:27.995853+00:00`
-- Git SHA: `b0ce27116d55802db2083984da045a8e54a98803`
-- Manifests Compiled: `4`
-- Total GPU-Hours Logged: `1.50 h` (`5,406.09 s` across `4` manifests)
+- Generated UTC: `2026-12-07T07:28:48.753579+00:00`
+- Git SHA: `614466bf2d63c7143409977fde344047dd3091a3`
+- Manifests Compiled: `5`
+- Total GPU-Hours Logged: `1.63 h` (`5,852.89 s` across `5` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -39,7 +39,15 @@
 
 ## Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (GSM8K & MATH-500)
 
-_No Track 2 run manifests found yet._
+| Arm | Seeds | K=4 (GSM8K / MATH-500) | K=8 (GSM8K / MATH-500) | K=12 (GSM8K / MATH-500) | K=16 (GSM8K / MATH-500) |
+|---|---:|---|---|---|---|
+| Ouro-1.4B (Vanilla) | 1 | 81.3% / 31.5% | 78.0% / 26.0% | 27.3% / 20.0% | 3.3% / 1.0% |
+
+### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)
+
+| Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |
+|---|---|---|---|
+| Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -59.00% [-63.60, -54.20] | 54.80% |
 
 ## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)
 
