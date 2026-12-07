@@ -322,6 +322,64 @@ def _merge_synced_dir(
     return updated
 
 
+def _candidate_remote_result_rels(
+    stage: str,
+    remote_args: List[str],
+    uploaded_hashes: Dict[str, str],
+) -> List[str]:
+    """Derive deterministic result relative paths for kernel-free HTTP GET /files/ rescue."""
+    rels: List[str] = list(uploaded_hashes.keys())
+    arms: List[str] = []
+    seeds: List[str] = []
+    for idx, tok in enumerate(remote_args):
+        if tok == "--arms" and idx + 1 < len(remote_args):
+            arms = [a.strip() for a in remote_args[idx + 1].split(",") if a.strip()]
+        elif tok == "--seeds" and idx + 1 < len(remote_args):
+            seeds = [s.strip() for s in remote_args[idx + 1].split(",") if s.strip()]
+    if stage == "a3":
+        for arm in arms or ["vanilla", "loop_film", "rld", "synaploop_token_local", "synaploop_causal"]:
+            for seed in seeds or ["42"]:
+                rels.append(f"runs/track2/ouro_{arm}_seed{seed}.json")
+                rels.append(f"runs/track2/ouro_{arm}_seed{seed}.partial.json")
+    elif stage == "a4":
+        rels.append("runs/probes/stage_a4_probes.json")
+    return sorted(set(rels))
+
+
+def _http_rescue_dir(
+    sess: Any,
+    remote_dir: str,
+    candidate_rels: List[str],
+    target_dir: Path,
+    uploaded_hashes: Dict[str, str],
+    *,
+    skip_names: Tuple[str, ...] = ("cu_budget_ledger.jsonl",),
+) -> List[str]:
+    """Kernel-free HTTP GET /files/ rescue fallback when sync_dir fails on a busy kernel."""
+    if not candidate_rels:
+        return []
+    with tempfile.TemporaryDirectory(prefix="synaploop_http_rescue_") as rescue_dir:
+        rescue_root = Path(rescue_dir)
+        pulled = 0
+        for rel in candidate_rels:
+            dst_staged = rescue_root / rel
+            dst_staged.parent.mkdir(parents=True, exist_ok=True)
+            remote_path = f"{remote_dir}/{rel}"
+            try:
+                sess.download_file(
+                    remote_path,
+                    str(dst_staged),
+                    verify_sha256=False,
+                    force_method="files",
+                )
+                pulled += 1
+            except Exception:
+                continue
+        if pulled == 0:
+            return []
+        return _merge_synced_dir(rescue_root, target_dir, uploaded_hashes, skip_names=skip_names)
+
+
 def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
     """Sync source code, scripts, tests, and pyproject.toml up to remote_root."""
     for sub in ("src", "scripts", "tests"):
@@ -532,6 +590,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                             _merge_synced_dir(Path(down_res_dir), results_dir, results_uploaded_hashes)
                     except Exception as sync_exc:
                         sys.stderr.write(f"[synaploop-orchestrator] Warning: results sync_down failed: {sync_exc}\n")
+                        try:
+                            rescued = _http_rescue_dir(
+                                sess,
+                                f"{remote_root}/results",
+                                _candidate_remote_result_rels(args.stage, remote_args_list, results_uploaded_hashes),
+                                results_dir,
+                                results_uploaded_hashes,
+                            )
+                            if rescued:
+                                sys.stderr.write(f"[synaploop-orchestrator] HTTP-rescued results: {rescued}\n")
+                        except Exception as rescue_exc:
+                            sys.stderr.write(f"[synaploop-orchestrator] Warning: results HTTP rescue failed: {rescue_exc}\n")
                     if args.sync_data_down:
                         try:
                             (REPO_ROOT / "data_cache").mkdir(parents=True, exist_ok=True)
@@ -552,6 +622,25 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 )
                         except Exception as sync_exc:
                             sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints sync_down failed: {sync_exc}\n")
+                            try:
+                                ckpt_candidates = sorted(
+                                    set(
+                                        list(ckpt_uploaded_hashes.keys())
+                                        + [x.strip() for x in args.ckpt_files.split(",") if x.strip()]
+                                    )
+                                )
+                                rescued_ckpts = _http_rescue_dir(
+                                    sess,
+                                    f"{remote_root}/checkpoints",
+                                    ckpt_candidates,
+                                    ckpt_dir,
+                                    ckpt_uploaded_hashes,
+                                    skip_names=(),
+                                )
+                                if rescued_ckpts:
+                                    sys.stderr.write(f"[synaploop-orchestrator] HTTP-rescued checkpoints: {rescued_ckpts}\n")
+                            except Exception as rescue_exc:
+                                sys.stderr.write(f"[synaploop-orchestrator] Warning: checkpoints HTTP rescue failed: {rescue_exc}\n")
                     try:
                         snap1 = client.get_ccu_info(include_assignments=False)
                         cu_after = snap1.current_balance
