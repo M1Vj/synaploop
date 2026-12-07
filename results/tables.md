@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-07T07:28:48.753579+00:00`
-- Git SHA: `614466bf2d63c7143409977fde344047dd3091a3`
-- Manifests Compiled: `5`
-- Total GPU-Hours Logged: `1.63 h` (`5,852.89 s` across `5` manifests)
+- Generated UTC: `2026-12-07T21:13:55.666560+00:00`
+- Git SHA: `d6fa8ae680d8262ae42f278e47006865abce79e1`
+- Manifests Compiled: `6`
+- Total GPU-Hours Logged: `1.86 h` (`6,713.60 s` across `6` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -42,12 +42,14 @@
 | Arm | Seeds | K=4 (GSM8K / MATH-500) | K=8 (GSM8K / MATH-500) | K=12 (GSM8K / MATH-500) | K=16 (GSM8K / MATH-500) |
 |---|---:|---|---|---|---|
 | Ouro-1.4B (Vanilla) | 1 | 81.3% / 31.5% | 78.0% / 26.0% | 27.3% / 20.0% | 3.3% / 1.0% |
+| Loop-FiLM | 1 | 79.0% / 52.0% | 73.7% / 41.0% | 54.3% / 33.0% | 10.0% / 11.0% |
 
 ### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)
 
 | Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |
 |---|---|---|---|
 | Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -59.00% [-63.60, -54.20] | 54.80% |
+| Loop-FiLM | -22.40% [-26.80, -18.00] | -57.80% [-63.20, -52.20] | 50.20% |
 
 ## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)
 
