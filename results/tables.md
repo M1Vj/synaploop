@@ -1,7 +1,7 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-07T21:13:55.666560+00:00`
-- Git SHA: `d6fa8ae680d8262ae42f278e47006865abce79e1`
+- Generated UTC: `2026-12-07T23:03:49.515922+00:00`
+- Git SHA: `0cffaf868dd55f296b6a2fe94d2edb9cbcbe11ea`
 - Manifests Compiled: `6`
 - Total GPU-Hours Logged: `1.86 h` (`6,713.60 s` across `6` manifests)
 
@@ -57,11 +57,12 @@
 |---|---|---:|---|---:|---:|---:|---:|---:|
 | sudoku | FlatLoop | 64 | N = 2,560 Eval Subset | 8.87% | 8.87% (0.00%) | 8.87% (0.00%) | — | 0.000 |
 | sudoku | Loop-FiLM | 64 | N = 2,560 Eval Subset | 4.34% | 4.34% (0.00%) | 4.34% (0.00%) | — | 0.000 |
-| sudoku | SYNAPLOOP (Attempt 1) | 64 | N = 1,024 Probe Subset | 8.89% | 8.89% (0.00%) | 8.89% (0.00%) | 0.8345 | 0.594 |
-| sudoku | SYNAPLOOP (Retry 1) | 64 | N = 2,560 Eval Subset | 8.91% | 8.91% (0.00%) | 8.83% (0.08%) | 0.8824 | 0.971 |
+| sudoku | SYNAPLOOP (Attempt 1) | 64 | N = 1,024 Probe Subset | 8.89% | 8.79% (0.10%) | 8.89% (0.00%) | 0.8348 | 0.594 |
+| sudoku | SYNAPLOOP (Retry 1) | 64 | N = 1,024 Probe Subset | 8.20% | 8.20% (0.00%) | 8.20% (0.00%) | 0.8824 | 0.964 |
 
 ### Difficulty-Stratified Anti-Hebbian Taboo Activation (`stage_a4_probes.json`)
 
 | Task | Arm | 0 Backtracks (Easy) | 1-4 Backtracks (Medium) | >=5 Backtracks (Hard) | Other Buckets |
 |---|---|---:|---:|---:|---|
-| sudoku | SYNAPLOOP (Attempt 1) | 0.2442 (N=256) | 0.2581 (N=256) | 0.3018 (N=256) | — |
+| sudoku | SYNAPLOOP (Attempt 1) | 0.2440 (N=256) | 0.2580 (N=256) | 0.3021 (N=256) | — |
+| sudoku | SYNAPLOOP (Retry 1) | 0.1340 (N=256) | 0.1401 (N=256) | 0.1648 (N=256) | — |

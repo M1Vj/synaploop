@@ -612,14 +612,15 @@ Six pre-registered kill criteria govern all claims (exact thresholds from [PRERE
 
 | Task | Arm | Source | K | Clean Acc | Batch-Shuffle Acc (Drop) | Freeze $W_f$ Acc (Drop) | Off-Diag $S_{k,k'}$ (k ≥ 2) | $\max \lVert W_f \rVert_F$ |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | Stage A4 probe | 64 | 8.89% | 8.89% (+0.00%) | 8.89% (+0.00%) | 0.8345 | 0.5936 |
-| `sudoku` | **`SYNAPLOOP` (Retry 1)** | manifest (`a1_retry`) | 64 | 8.91% | 8.91% (+0.00%) | 8.83% (+0.08%) | 0.8824 | 0.9715 |
+| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | Stage A4 probe | 64 | 8.89% | 8.79% (+0.10%) | 8.89% (+0.00%) | 0.8348 | 0.5936 |
+| `sudoku` | **`SYNAPLOOP` (Retry 1)** | Stage A4 probe | 64 | 8.20% | 8.20% (+0.00%) | 8.20% (+0.00%) | 0.8824 | 0.9645 |
 
 **Table 7b: Stage A4 Difficulty-Stratified Anti-Hebbian Taboo Activation (`results/runs/probes/stage_a4_probes.json`).**
 
 | Task | Arm | `0` BT Mean $s^{(k)}$ | `1–4` BT Mean $s^{(k)}$ | `≥5` BT Mean $s^{(k)}$ | Additional Buckets |
 |---|---|---:|---:|---:|---|
-| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | 0.2442 (N=256) | 0.2581 (N=256) | 0.3018 (N=256) | — |
+| `sudoku` | **`SYNAPLOOP` (Attempt 1)** | 0.2440 (N=256) | 0.2580 (N=256) | 0.3021 (N=256) | — |
+| `sudoku` | **`SYNAPLOOP` (Retry 1)** | 0.1340 (N=256) | 0.1401 (N=256) | 0.1648 (N=256) | — |
 <!-- AUTO:RESULTS:END:PAPER_MECHANISTIC_PROBES -->
 
 **Table 7: Pre-Registered Kill-Criteria Automated Verdict Table.**

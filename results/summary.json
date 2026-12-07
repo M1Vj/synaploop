@@ -38,8 +38,8 @@
     "total_runs": 6,
     "total_wall_seconds": 6713.6
   },
-  "generated_at_utc": "2026-12-07T21:13:55.640563+00:00",
-  "git_sha": "d6fa8ae680d8262ae42f278e47006865abce79e1",
+  "generated_at_utc": "2026-12-07T23:03:49.498617+00:00",
+  "git_sha": "0cffaf868dd55f296b6a2fe94d2edb9cbcbe11ea",
   "kc5_track2": {
     "adjudication": {
       "cliff_drop_ok": null,
@@ -879,7 +879,7 @@
       "wf_frob_max": 0.971474,
       "zero_nan_inf": true
     },
-    "evaluated_at_utc": "2026-12-07T21:13:49.740388+00:00",
+    "evaluated_at_utc": "2026-12-07T23:03:43.542203+00:00",
     "kc1_autonomous_clock": {
       "evaluated_tasks": 0,
       "passed_tasks": 0,
@@ -1055,25 +1055,51 @@
       {
         "K": 64,
         "arm": "synaploop",
-        "batch_shuffle_drop": 0.0,
+        "batch_shuffle_drop": 0.000977,
         "checkpoint_name": "a1_sudoku_synaploop_seed42.pt",
         "freeze_wf_drop": 0.0,
-        "mean_offdiag_cosine_after_k2": 0.83445,
+        "mean_offdiag_cosine_after_k2": 0.834773,
         "num_examples": 1024,
         "seed": 42,
         "stage": "a1",
         "taboo_by_bucket": {
           "backtrack_0": {
             "count": 256,
-            "mean_taboo_rate": 0.244173
+            "mean_taboo_rate": 0.244034
           },
           "backtrack_1_4": {
             "count": 256,
-            "mean_taboo_rate": 0.25813
+            "mean_taboo_rate": 0.25797
           },
           "backtrack_ge5": {
             "count": 256,
-            "mean_taboo_rate": 0.301834
+            "mean_taboo_rate": 0.302086
+          }
+        },
+        "task": "sudoku"
+      },
+      {
+        "K": 64,
+        "arm": "synaploop",
+        "batch_shuffle_drop": 0.0,
+        "checkpoint_name": "a1_retry_sudoku_synaploop_seed42.pt",
+        "freeze_wf_drop": 0.0,
+        "mean_offdiag_cosine_after_k2": 0.88241,
+        "num_examples": 1024,
+        "seed": 42,
+        "stage": "a1_retry",
+        "taboo_by_bucket": {
+          "backtrack_0": {
+            "count": 256,
+            "mean_taboo_rate": 0.13396
+          },
+          "backtrack_1_4": {
+            "count": 256,
+            "mean_taboo_rate": 0.140111
+          },
+          "backtrack_ge5": {
+            "count": 256,
+            "mean_taboo_rate": 0.164827
           }
         },
         "task": "sudoku"
@@ -1085,81 +1111,95 @@
     "K": 64,
     "arm": "synaploop",
     "batch_shuffle_drop": 0.0,
-    "batch_shuffle_exact_acc": 0.088867,
+    "batch_shuffle_exact_acc": 0.082031,
     "by_stage": {
       "a1": {
         "K": 64,
         "arm": "synaploop",
-        "batch_shuffle_drop": 0.0,
-        "batch_shuffle_exact_acc": 0.088867,
+        "batch_shuffle_drop": 0.000977,
+        "batch_shuffle_exact_acc": 0.087891,
         "clean_exact_acc": 0.088867,
         "freeze_wf_drop": 0.0,
         "freeze_wf_exact_acc": 0.088867,
         "label": "SYNAPLOOP (Attempt 1)",
-        "mean_offdiag_cosine_after_k2": 0.83445,
+        "mean_offdiag_cosine_after_k2": 0.834773,
         "num_examples": 1024,
         "sample_scope": "probe_subset",
         "stage": "a1",
         "taboo_by_bucket": {
           "backtrack_0": {
             "count": 256,
-            "mean_taboo_rate": 0.244173
+            "mean_taboo_rate": 0.244034
           },
           "backtrack_1_4": {
             "count": 256,
-            "mean_taboo_rate": 0.25813
+            "mean_taboo_rate": 0.25797
           },
           "backtrack_ge5": {
             "count": 256,
-            "mean_taboo_rate": 0.301834
+            "mean_taboo_rate": 0.302086
           }
         },
         "task": "sudoku",
-        "wf_frob_max": 0.593628
+        "wf_frob_max": 0.593646
       },
       "a1_retry": {
         "K": 64,
         "arm": "synaploop",
         "batch_shuffle_drop": 0.0,
-        "batch_shuffle_exact_acc": 0.089063,
-        "clean_exact_acc": 0.089063,
-        "freeze_wf_drop": 0.000781,
-        "freeze_wf_exact_acc": 0.088281,
+        "batch_shuffle_exact_acc": 0.082031,
+        "clean_exact_acc": 0.082031,
+        "freeze_wf_drop": 0.0,
+        "freeze_wf_exact_acc": 0.082031,
         "label": "SYNAPLOOP (Retry 1)",
-        "mean_offdiag_cosine_after_k2": 0.882444,
-        "num_examples": 2560,
-        "sample_scope": "manifest_subset",
+        "mean_offdiag_cosine_after_k2": 0.88241,
+        "num_examples": 1024,
+        "sample_scope": "probe_subset",
         "stage": "a1_retry",
+        "taboo_by_bucket": {
+          "backtrack_0": {
+            "count": 256,
+            "mean_taboo_rate": 0.13396
+          },
+          "backtrack_1_4": {
+            "count": 256,
+            "mean_taboo_rate": 0.140111
+          },
+          "backtrack_ge5": {
+            "count": 256,
+            "mean_taboo_rate": 0.164827
+          }
+        },
         "task": "sudoku",
-        "wf_frob_max": 0.971474
+        "wf_frob_max": 0.964451
       }
     },
-    "clean_exact_acc": 0.088867,
+    "clean_exact_acc": 0.082031,
     "freeze_wf_drop": 0.0,
-    "freeze_wf_exact_acc": 0.088867,
-    "label": "SYNAPLOOP (Attempt 1)",
-    "mean_offdiag_cosine_after_k2": 0.83445,
+    "freeze_wf_exact_acc": 0.082031,
+    "label": "SYNAPLOOP (Retry 1)",
+    "mean_offdiag_cosine_after_k2": 0.88241,
     "num_examples": 1024,
     "sample_scope": "probe_subset",
-    "stage": "a1",
+    "stage": "a1_retry",
     "taboo_by_bucket": {
       "backtrack_0": {
         "count": 256,
-        "mean_taboo_rate": 0.244173
+        "mean_taboo_rate": 0.13396
       },
       "backtrack_1_4": {
         "count": 256,
-        "mean_taboo_rate": 0.25813
+        "mean_taboo_rate": 0.140111
       },
       "backtrack_ge5": {
         "count": 256,
-        "mean_taboo_rate": 0.301834
+        "mean_taboo_rate": 0.164827
       }
     },
     "task": "sudoku",
-    "wf_frob_max": 0.593628
+    "wf_frob_max": 0.964451
   },
-  "probe_count": 5,
+  "probe_count": 6,
   "track1": {
     "sudoku": {
       "flatloop": {
