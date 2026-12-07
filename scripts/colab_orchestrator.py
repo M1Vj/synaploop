@@ -390,81 +390,171 @@ def _run_detached_with_polling(
     timeout_sec: float,
     poll_interval_sec: float = 20.0,
 ) -> Tuple[bool, int]:
-    """Run target script detached so Colab WebSocket drops never kill the GPU job or block sync_down."""
-    script_abs = f"{remote_root.rstrip('/')}/{remote_script_rel.lstrip('/')}"
+    """Run target script detached and poll non-hidden log/outcome via pure HTTP GET /files/.
+
+    Avoids both long-lived WebSocket drops (stream_exec) and colab_api.poll_detached()
+    job-id reuse bugs while keeping the Jupyter kernel 100% idle for sync_down.
+    """
+    root_clean = remote_root.rstrip("/")
+    script_abs = f"{root_clean}/{remote_script_rel.lstrip('/')}"
     cmd = ["python3", "-u", script_abs, *remote_args]
-    env = {
-        "PYTHONPATH": f"{remote_root.rstrip('/')}/src",
-        "PYTHONUNBUFFERED": "1",
-        **extra_env,
-    }
-    job = sess.launch_detached(command=cmd, work_dir=remote_root, env=env)
-    sys.stdout.write(f"[synaploop-orchestrator] Detached remote job launched: id={job.job_id} pid={job.pid}\n")
+    run_id = f"run_{int(time.time())}_{os.getpid()}"
+    job_dir_remote = f"{root_clean}/synaploop_jobs/{run_id}"
+    log_remote = f"{job_dir_remote}/run.log"
+    outcome_remote = f"{job_dir_remote}/outcome.json"
+
+    wrapper_code = f"""
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+job_dir = Path({job_dir_remote!r})
+job_dir.mkdir(parents=True, exist_ok=True)
+log_path = Path({log_remote!r})
+outcome_path = Path({outcome_remote!r})
+if outcome_path.exists():
+    outcome_path.unlink()
+
+env = os.environ.copy()
+src_path = os.path.join({root_clean!r}, "src")
+env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+env["PYTHONUNBUFFERED"] = "1"
+for _k, _v in {extra_env!r}.items():
+    env[_k] = _v
+
+started = time.time()
+with log_path.open("wb") as lf:
+    proc = subprocess.run(
+        {cmd!r},
+        cwd={root_clean!r},
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=lf,
+        stderr=subprocess.STDOUT,
+    )
+    rc = int(proc.returncode)
+
+tmp = outcome_path.with_suffix(".tmp")
+tmp.write_text(
+    json.dumps({{"exit_code": rc, "started_at": started, "finished_at": time.time()}}),
+    encoding="utf-8",
+)
+tmp.replace(outcome_path)
+raise SystemExit(rc)
+""".lstrip()
+
+    job = sess.launch_detached(python_code=wrapper_code, work_dir=root_clean)
+    sys.stdout.write(
+        f"[synaploop-orchestrator] Detached remote job launched: id={job.job_id} pid={job.pid} run_id={run_id}\n"
+    )
     sys.stdout.flush()
 
     deadline = time.monotonic() + float(timeout_sec)
-    last_log_bytes = 0
-    last_tail = ""
-    consec_poll_errs = 0
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            sys.stderr.write(
-                f"[synaploop-orchestrator] Detached job {job.job_id} hit orchestrator timeout ({timeout_sec:.0f}s); "
-                "proceeding to result sync.\n"
-            )
-            sys.stderr.flush()
-            return (False, 124)
-        time.sleep(min(poll_interval_sec, max(1.0, remaining)))
-        try:
-            st = sess.poll_detached(job, work_dir=remote_root, log_tail_bytes=16384, timeout=45.0)
-            consec_poll_errs = 0
-        except Exception as exc:
-            consec_poll_errs += 1
-            sys.stderr.write(
-                f"[synaploop-orchestrator] Transient detached poll error ({consec_poll_errs}/8): "
-                f"{type(exc).__name__}: {str(exc)[:140]}\n"
-            )
-            sys.stderr.flush()
-            if consec_poll_errs >= 8:
-                return (False, 1)
-            continue
+    printed_bytes = 0
+    consec_net_errs = 0
+    log_404_polls = 0
+    with tempfile.TemporaryDirectory(prefix="synaploop_poll_") as poll_dir:
+        local_log = Path(poll_dir) / "run.log"
+        local_outcome = Path(poll_dir) / "outcome.json"
 
-        tail = str(getattr(st, "log_tail", "") or "")
-        log_bytes = int(getattr(st, "log_bytes", 0) or 0)
-        if log_bytes > last_log_bytes and tail:
-            if last_tail and last_tail in tail:
-                idx = tail.rfind(last_tail) + len(last_tail)
-                delta = tail[idx:]
-            elif last_tail and len(tail) > 0:
-                # Find longest suffix of last_tail matching prefix of tail
-                overlap = 0
-                max_ov = min(len(last_tail), len(tail))
-                for k in range(max_ov, 0, -1):
-                    if last_tail.endswith(tail[:k]):
-                        overlap = k
-                        break
-                delta = tail[overlap:]
-            else:
-                delta = tail
-            if delta:
+        def _flush_log() -> bool:
+            nonlocal printed_bytes
+            if local_log.exists():
+                local_log.unlink()
+            sess.download_file(
+                log_remote,
+                str(local_log),
+                verify_sha256=False,
+                resume=False,
+                force_method="files",
+            )
+            raw = local_log.read_bytes()
+            if len(raw) > printed_bytes:
+                delta = raw[printed_bytes:].decode("utf-8", errors="replace")
                 sys.stdout.write(delta)
                 if not delta.endswith("\n"):
                     sys.stdout.write("\n")
                 sys.stdout.flush()
-            last_log_bytes = log_bytes
-            last_tail = tail[-4096:]
+                printed_bytes = len(raw)
+            return True
 
-        state = str(getattr(st, "state", "running"))
-        if state == "finished":
-            rc = int(st.exit_code) if st.exit_code is not None else 0
-            return (rc == 0, rc)
-        if state in ("dead_unknown", "zombie"):
-            sys.stderr.write(
-                f"[synaploop-orchestrator] Detached job {job.job_id} ended in state={state} without outcome.json.\n"
-            )
-            sys.stderr.flush()
-            return (False, 1)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                try:
+                    _flush_log()
+                except Exception:
+                    pass
+                sys.stderr.write(
+                    f"[synaploop-orchestrator] Detached job {job.job_id} hit orchestrator timeout ({timeout_sec:.0f}s); "
+                    "proceeding to result sync.\n"
+                )
+                sys.stderr.flush()
+                return (False, 124)
+
+            time.sleep(min(poll_interval_sec, max(1.0, remaining)))
+
+            # 1. Stream incremental run.log via pure HTTP GET /files/
+            try:
+                _flush_log()
+                consec_net_errs = 0
+                log_404_polls = 0
+            except FileNotFoundError:
+                log_404_polls += 1
+                if log_404_polls >= 6:
+                    sys.stderr.write(
+                        f"[synaploop-orchestrator] Remote run.log still missing after {log_404_polls} polls.\n"
+                    )
+                    sys.stderr.flush()
+                    return (False, 1)
+            except Exception as exc:
+                msg = str(exc)
+                if "404" in msg or "not found" in msg.lower():
+                    log_404_polls += 1
+                    if log_404_polls >= 6:
+                        return (False, 1)
+                else:
+                    consec_net_errs += 1
+                    sys.stderr.write(
+                        f"[synaploop-orchestrator] Transient HTTP log poll error ({consec_net_errs}/10): "
+                        f"{type(exc).__name__}: {msg[:120]}\n"
+                    )
+                    sys.stderr.flush()
+                    if consec_net_errs >= 10:
+                        return (False, 1)
+                    continue
+
+            # 2. Check for atomic outcome.json via pure HTTP GET /files/
+            try:
+                if local_outcome.exists():
+                    local_outcome.unlink()
+                sess.download_file(
+                    outcome_remote,
+                    str(local_outcome),
+                    verify_sha256=False,
+                    resume=False,
+                    force_method="files",
+                )
+                outcome_data = json.loads(local_outcome.read_text(encoding="utf-8"))
+                try:
+                    _flush_log()
+                except Exception:
+                    pass
+                rc = int(outcome_data.get("exit_code", 0))
+                return (rc == 0, rc)
+            except FileNotFoundError:
+                continue
+            except Exception as exc:
+                msg = str(exc)
+                if "404" in msg or "not found" in msg.lower():
+                    continue
+                consec_net_errs += 1
+                sys.stderr.write(
+                    f"[synaploop-orchestrator] Transient HTTP outcome poll error ({consec_net_errs}/10): "
+                    f"{type(exc).__name__}: {msg[:120]}\n"
+                )
+                sys.stderr.flush()
+                if consec_net_errs >= 10:
+                    return (False, 1)
 
 
 def _sync_code_up(sess: Any, repo_root: Path, remote_root: str) -> None:
@@ -654,7 +744,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "SYNAPLOOP_STAGE": args.stage,
                         "SYNAPLOOP_GIT_SHA": git_sha,
                     }
-                    if hasattr(sess, "launch_detached") and hasattr(sess, "poll_detached"):
+                    if hasattr(sess, "launch_detached") and hasattr(sess, "download_file"):
                         exec_ok, exit_code = _run_detached_with_polling(
                             sess,
                             remote_root=remote_root,
