@@ -16,6 +16,11 @@
         "run_count": 2,
         "wall_seconds": 1999.4
       },
+      "synaploop_causal": {
+        "gpu_hours": 0.482,
+        "run_count": 1,
+        "wall_seconds": 1735.37
+      },
       "vanilla": {
         "gpu_hours": 0.1241,
         "run_count": 1,
@@ -29,9 +34,9 @@
         "wall_seconds": 3406.69
       },
       "G4": {
-        "gpu_hours": 0.4526,
-        "run_count": 2,
-        "wall_seconds": 1629.52
+        "gpu_hours": 0.9347,
+        "run_count": 3,
+        "wall_seconds": 3364.89
       },
       "T4": {
         "gpu_hours": 0.4659,
@@ -50,13 +55,13 @@
         "wall_seconds": 3406.69
       },
       "NVIDIA RTX PRO 6000 Blackwell Server Edition": {
-        "gpu_hours": 0.4526,
+        "gpu_hours": 0.9347,
         "gpu_tier": "G4",
         "precisions": [
           "bfloat16"
         ],
-        "run_count": 2,
-        "wall_seconds": 1629.52
+        "run_count": 3,
+        "wall_seconds": 3364.89
       },
       "Tesla T4": {
         "gpu_hours": 0.4659,
@@ -70,9 +75,9 @@
     },
     "by_precision": {
       "bfloat16": {
-        "gpu_hours": 1.3989,
-        "run_count": 4,
-        "wall_seconds": 5036.21
+        "gpu_hours": 1.881,
+        "run_count": 5,
+        "wall_seconds": 6771.58
       },
       "float16": {
         "gpu_hours": 0.4659,
@@ -92,9 +97,9 @@
         "wall_seconds": 768.81
       },
       "a3": {
-        "gpu_hours": 0.3632,
-        "run_count": 2,
-        "wall_seconds": 1307.51
+        "gpu_hours": 0.8452,
+        "run_count": 3,
+        "wall_seconds": 3042.88
       }
     },
     "by_track": {
@@ -104,14 +109,14 @@
         "wall_seconds": 5406.09
       },
       "track2": {
-        "gpu_hours": 0.3632,
-        "run_count": 2,
-        "wall_seconds": 1307.51
+        "gpu_hours": 0.8452,
+        "run_count": 3,
+        "wall_seconds": 3042.88
       }
     },
-    "total_gpu_hours": 1.8649,
-    "total_runs": 6,
-    "total_wall_seconds": 6713.6
+    "total_gpu_hours": 2.3469,
+    "total_runs": 7,
+    "total_wall_seconds": 8448.97
   },
   "schema_version": "2.0",
   "sources": {

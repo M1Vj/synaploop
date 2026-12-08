@@ -22,7 +22,7 @@ Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepL
 Full mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1), prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
 
 <!-- AUTO:RESULTS:START:README_STATUS_BANNER -->
-> **Live Experiment Status (Auto-Synced from `results/runs/`):** `6` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `6,713.60 s` wall time). Stage A1 Attempt 1 Sudoku-Extreme completed: **3/3** (`flatloop`, `loop_film`, `synaploop`; pending: none). Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
+> **Live Experiment Status (Auto-Synced from `results/runs/`):** `7` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `8,448.97 s` wall time). Stage A1 Attempt 1 Sudoku-Extreme completed: **3/3** (`flatloop`, `loop_film`, `synaploop`; pending: none). Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
 <!-- AUTO:RESULTS:END:README_STATUS_BANNER -->
 
 ---
@@ -172,7 +172,7 @@ All scientific claims are governed by six falsification gates locked prior to GP
 | **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by ≥ +3.0% at $K \in \lbrace 32, 64 \rbrace$ on ≥ 2/3 Track-1 tasks | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by ≥ +3.0% on Sudoku (≥ 5 DLX BT) & 3-SAT ($\alpha_c=4.26$) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ (k ≥ 2) ≤ 0.95 AND batch-shuffle drop ≥ 3.0% | **FAIL** | mean off-diag $S_{k,k'}$ (k ≥ 2): 0.8581; shuffle drop: 0.00% |
-| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \in \lbrace 12, 16 \rbrace$ with ≤ 3.0% drop from K=8→16 | **PENDING** | [PENDING_GPU_RESULTS] |
+| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \in \lbrace 12, 16 \rbrace$ with ≤ 3.0% drop from K=8→16 | **PENDING** | K=12 vs `Vanilla`: +19.60% [+14.40%, +24.60%]; K=16 vs `Vanilla`: +12.00% [+7.60%, +16.80%]; K=8→16 drop: 44.80% |
 <!-- AUTO:RESULTS:END:README_KILL_CRITERIA -->
 
 ### Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (`4.20M` Adapters)
@@ -184,7 +184,7 @@ All scientific claims are governed by six falsification gates locked prior to GP
 | `Loop-FiLM` | 1/1 | 79.00% / 52.00% / 68.20% | 73.67% / 41.00% / 60.60% | 54.33% / 33.00% / 45.80% | 10.00% / 11.00% / 10.40% | -50.20% |
 | `RLD` [14] | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
 | `SynapLoop (token_local)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
-| **`SYNAPLOOP (causal_prefix)`** | 0/3 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| **`SYNAPLOOP (causal_prefix)`** | 1/3 | 75.33% / 46.50% / 63.80% | 69.33% / 44.00% / 59.20% | 52.00% / 32.00% / 44.00% | 16.67% / 11.00% / 14.40% | -44.80% |
 <!-- AUTO:RESULTS:END:README_TRACK2_SUMMARY -->
 
 ---
