@@ -11,6 +11,11 @@
         "run_count": 2,
         "wall_seconds": 2745.59
       },
+      "rld": {
+        "gpu_hours": 0.4065,
+        "run_count": 1,
+        "wall_seconds": 1463.42
+      },
       "synaploop": {
         "gpu_hours": 0.5554,
         "run_count": 2,
@@ -39,9 +44,9 @@
         "wall_seconds": 3364.89
       },
       "T4": {
-        "gpu_hours": 0.4659,
-        "run_count": 2,
-        "wall_seconds": 1677.39
+        "gpu_hours": 0.8724,
+        "run_count": 3,
+        "wall_seconds": 3140.81
       }
     },
     "by_hardware": {
@@ -64,13 +69,13 @@
         "wall_seconds": 3364.89
       },
       "Tesla T4": {
-        "gpu_hours": 0.4659,
+        "gpu_hours": 0.8724,
         "gpu_tier": "T4",
         "precisions": [
           "float16"
         ],
-        "run_count": 2,
-        "wall_seconds": 1677.39
+        "run_count": 3,
+        "wall_seconds": 3140.81
       }
     },
     "by_precision": {
@@ -80,9 +85,9 @@
         "wall_seconds": 6771.58
       },
       "float16": {
-        "gpu_hours": 0.4659,
-        "run_count": 2,
-        "wall_seconds": 1677.39
+        "gpu_hours": 0.8724,
+        "run_count": 3,
+        "wall_seconds": 3140.81
       }
     },
     "by_stage": {
@@ -97,9 +102,9 @@
         "wall_seconds": 768.81
       },
       "a3": {
-        "gpu_hours": 0.8452,
-        "run_count": 3,
-        "wall_seconds": 3042.88
+        "gpu_hours": 1.2518,
+        "run_count": 4,
+        "wall_seconds": 4506.3
       }
     },
     "by_track": {
@@ -109,14 +114,14 @@
         "wall_seconds": 5406.09
       },
       "track2": {
-        "gpu_hours": 0.8452,
-        "run_count": 3,
-        "wall_seconds": 3042.88
+        "gpu_hours": 1.2518,
+        "run_count": 4,
+        "wall_seconds": 4506.3
       }
     },
-    "total_gpu_hours": 2.3469,
-    "total_runs": 7,
-    "total_wall_seconds": 8448.97
+    "total_gpu_hours": 2.7534,
+    "total_runs": 8,
+    "total_wall_seconds": 9912.39
   },
   "schema_version": "2.0",
   "sources": {

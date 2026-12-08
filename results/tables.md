@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-08T01:23:39.006429+00:00`
-- Git SHA: `280c416786b1956f0d197d13f6f4b261d27d8dbb`
-- Manifests Compiled: `7`
-- Total GPU-Hours Logged: `2.35 h` (`8,448.97 s` across `7` manifests)
+- Generated UTC: `2026-12-08T06:45:13.246179+00:00`
+- Git SHA: `bac66328e4e4cb0e126346e9d5f123dc423d46fb`
+- Manifests Compiled: `8`
+- Total GPU-Hours Logged: `2.75 h` (`9,912.39 s` across `8` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -15,7 +15,7 @@
 | KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
 | KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8581, shuffle_drop=0.00% |
-| KC-5 (Ouro-1.4B Causal Transfer) | **PENDING** | K=8->16 drop=44.80% |
+| KC-5 (Ouro-1.4B Causal Transfer) | **FAIL** | K=8->16 drop=44.80% |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
 
@@ -42,6 +42,7 @@
 | Arm | Seeds | K=4 (GSM8K / MATH-500) | K=8 (GSM8K / MATH-500) | K=12 (GSM8K / MATH-500) | K=16 (GSM8K / MATH-500) |
 |---|---:|---|---|---|---|
 | Ouro-1.4B (Vanilla) | 1 | 81.3% / 31.5% | 78.0% / 26.0% | 27.3% / 20.0% | 3.3% / 1.0% |
+| RLD (4.2M) | 1 | 75.0% / 47.0% | 72.7% / 47.0% | 50.7% / 34.5% | 4.7% / 18.0% |
 | Loop-FiLM | 1 | 79.0% / 52.0% | 73.7% / 41.0% | 54.3% / 33.0% | 10.0% / 11.0% |
 | SYNAPLOOP Causal (4.2M) | 1 | 75.3% / 46.5% | 69.3% / 44.0% | 52.0% / 32.0% | 16.7% / 11.0% |
 
@@ -50,6 +51,7 @@
 | Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |
 |---|---|---|---|
 | Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -59.00% [-63.60, -54.20] | 54.80% |
+| RLD (4.2M) | -19.60% [-24.20, -15.00] | -53.80% [-59.40, -48.20] | 52.40% |
 | Loop-FiLM | -22.40% [-26.80, -18.00] | -57.80% [-63.20, -52.20] | 50.20% |
 | SYNAPLOOP Causal (4.2M) | -19.80% [-24.61, -15.00] | -49.40% [-55.40, -43.20] | 44.80% |
 
@@ -58,7 +60,7 @@
 | Baseline | K=4 | K=8 | K=12 | K=16 |
 |---|---|---|---|---|
 | Ouro-1.4B (Vanilla) | 2.40% [-2.00, 6.80] (p=0.3384) | 2.00% [-2.80, 6.80] (p=0.4470) | 19.60% [14.40, 24.60] (p=<0.0001) | 12.00% [7.60, 16.80] (p=<0.0001) |
-| RLD (4.2M) | — | — | — | — |
+| RLD (4.2M) | 0.00% [-4.00, 4.00] (p=1.0000) | -3.20% [-7.00, 0.60] (p=0.1174) | -0.20% [-5.20, 4.80] (p=1.0000) | 4.40% [-1.20, 10.00] (p=0.1524) |
 | Loop-FiLM | -4.40% [-8.20, -0.60] (p=0.0298) | -1.40% [-5.20, 2.40] (p=0.5384) | -1.80% [-7.00, 3.20] (p=0.5360) | 4.00% [-1.20, 9.60] (p=0.1934) |
 | SynapLoop (token_local) | — | — | — | — |
 
