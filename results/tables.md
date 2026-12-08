@@ -1,9 +1,9 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-08T06:45:13.246179+00:00`
-- Git SHA: `bac66328e4e4cb0e126346e9d5f123dc423d46fb`
-- Manifests Compiled: `8`
-- Total GPU-Hours Logged: `2.75 h` (`9,912.39 s` across `8` manifests)
+- Generated UTC: `2026-12-08T15:57:55.331117+00:00`
+- Git SHA: `e02da9c03c121531843a218a0729782fe8db1979`
+- Manifests Compiled: `9`
+- Total GPU-Hours Logged: `2.94 h` (`10,593.62 s` across `9` manifests)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -44,6 +44,7 @@
 | Ouro-1.4B (Vanilla) | 1 | 81.3% / 31.5% | 78.0% / 26.0% | 27.3% / 20.0% | 3.3% / 1.0% |
 | RLD (4.2M) | 1 | 75.0% / 47.0% | 72.7% / 47.0% | 50.7% / 34.5% | 4.7% / 18.0% |
 | Loop-FiLM | 1 | 79.0% / 52.0% | 73.7% / 41.0% | 54.3% / 33.0% | 10.0% / 11.0% |
+| SynapLoop (token_local) | 1 | 73.0% / 47.5% | 68.7% / 44.0% | 27.0% / 24.0% | 0.0% / 1.0% |
 | SYNAPLOOP Causal (4.2M) | 1 | 75.3% / 46.5% | 69.3% / 44.0% | 52.0% / 32.0% | 16.7% / 11.0% |
 
 ### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)
@@ -53,6 +54,7 @@
 | Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -59.00% [-63.60, -54.20] | 54.80% |
 | RLD (4.2M) | -19.60% [-24.20, -15.00] | -53.80% [-59.40, -48.20] | 52.40% |
 | Loop-FiLM | -22.40% [-26.80, -18.00] | -57.80% [-63.20, -52.20] | 50.20% |
+| SynapLoop (token_local) | -37.00% [-42.00, -32.00] | -62.40% [-66.80, -58.20] | 58.40% |
 | SYNAPLOOP Causal (4.2M) | -19.80% [-24.61, -15.00] | -49.40% [-55.40, -43.20] | 44.80% |
 
 ### Track 2 Paired Comparisons: SYNAPLOOP Causal vs. Baselines (Paired Bootstrap 95% CI & Exact McNemar p)
@@ -62,7 +64,7 @@
 | Ouro-1.4B (Vanilla) | 2.40% [-2.00, 6.80] (p=0.3384) | 2.00% [-2.80, 6.80] (p=0.4470) | 19.60% [14.40, 24.60] (p=<0.0001) | 12.00% [7.60, 16.80] (p=<0.0001) |
 | RLD (4.2M) | 0.00% [-4.00, 4.00] (p=1.0000) | -3.20% [-7.00, 0.60] (p=0.1174) | -0.20% [-5.20, 4.80] (p=1.0000) | 4.40% [-1.20, 10.00] (p=0.1524) |
 | Loop-FiLM | -4.40% [-8.20, -0.60] (p=0.0298) | -1.40% [-5.20, 2.40] (p=0.5384) | -1.80% [-7.00, 3.20] (p=0.5360) | 4.00% [-1.20, 9.60] (p=0.1934) |
-| SynapLoop (token_local) | — | — | — | — |
+| SynapLoop (token_local) | 1.00% [-3.40, 5.20] (p=0.7140) | 0.40% [-4.00, 5.00] (p=0.9307) | 18.20% [13.20, 23.00] (p=<0.0001) | 14.00% [9.60, 18.40] (p=<0.0001) |
 
 ## Mechanistic & Counterfactual Telemetry (k = K/2 Intervention)
 

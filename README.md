@@ -22,7 +22,7 @@ Existing recurrent-depth and looped transformers—from Huginn and Ouro to DeepL
 Full mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1), prior-art synthesis, and pre-registered experimental protocols live in [docs/paper.md](docs/paper.md) and [PREREGISTRATION.md](PREREGISTRATION.md).
 
 <!-- AUTO:RESULTS:START:README_STATUS_BANNER -->
-> **Live Experiment Status (Auto-Synced from `results/runs/`):** `8` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `9,912.39 s` wall time). Stage A1 Attempt 1 Sudoku-Extreme completed: **3/3** (`flatloop`, `loop_film`, `synaploop`; pending: none). Stage A1 Retry 1 (`stage="a1_retry"`): committed. Stage A2 Track-1 expansion halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Unfinished Stage A1/A2/A3/A4 arms remain explicitly marked `PENDING`—zero numbers are extrapolated or hand-entered.
+> **Live Experiment Status (Auto-Synced from `results/runs/`):** `9` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `10,593.62 s` wall time). Stage A1 Sudoku-Extreme (**3/3**), Track 2 (`Ouro-1.4B`), and kill-criteria verdicts are fully synchronized from committed JSON manifests; Track-1 Stage A2 expansion is halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Stage A1 Retry 1 (`stage="a1_retry"`): committed.
 <!-- AUTO:RESULTS:END:README_STATUS_BANNER -->
 
 ---
@@ -157,7 +157,7 @@ Every empirical table below is updated deterministically from `results/runs/**/*
 > **Stage A1 Attempt 1 Mechanistic Discovery & Single Pre-Registered Bounded Retry:**
 > - **OOD Exogenous Clock Collapse:** `Loop-FiLM` degrades from `5.10%` (K = 16) to `4.42%` (K = 64) and collapses to **`0.00%`** at K = 128, confirming that explicit loop-index clocks fail under 8× depth extrapolation.
 > - **Monotonic Scaling & BIBO Stability:** `SYNAPLOOP` (Attempt 1) scales monotonically through K = 128 (**`9.48% -> 9.68%`**, reaching `1.43%` vs. `FlatLoop`'s `1.08%` on hard `≥5`-backtrack puzzles at K = 128), beating `FlatLoop` at K = 64 by `+0.88%` (`95% CI [+0.04%, +1.74%]`, p = 0.0452) and `Loop-FiLM` by `+5.06%` (p < 10<sup>-4</sup>), with zero `NaN`/`Inf` and $\max \lVert W\_f \rVert\_F = 0.5942 < 4.0$.
-> - **Transparent Early Gate FAIL & Root Cause:** Although $W_f^{(k)}$ evolved non-trivially (off-diagonal cosine `0.8337 <= 0.95`), `batch_shuffle` at k = K/2 produced a **`0.00%`** drop (Early Gate **FAIL**). Diagnostic inspection isolated the root cause: zero-mean gate bias initialization (α ≈ 0.49) + small output gate (g<sub>out</sub> = 0.105) under `weight_decay = 0.01` (which Attempt 1 applied to 1D `g_out` prior to the Retry-1 1D no-decay parameter-group fix) starved the fast-weight readout norm to ≈ 0.015 against the slow residual stream norm ≈ 25. Per [PREREGISTRATION.md](PREREGISTRATION.md), this triggered our single pre-registered bounded diagnostic retry (`stage="a1_retry"`), which syncs automatically alongside Attempt 1 via `AUTO:RESULTS` without overwriting or averaging Attempt 1.
+> - **Transparent Early Gate FAIL, Completed Bounded Retry & Stage A4 Dissociation:** Although $W_f^{(k)}$ evolved non-trivially (off-diagonal cosine `0.8337 <= 0.95`), `batch_shuffle` at k = K/2 produced a **`0.00%`** drop (Early Gate **FAIL**). Diagnostic inspection isolated readout attenuation (`α ≈ 0.49`, `g_out = 0.105` under `weight_decay = 0.01`). Our single bounded retry (`stage="a1_retry"`) raised $\max \lVert W\_f \rVert\_F$ to `0.9715` (`8.60%` at K = 64, `+0.00%` vs. `FlatLoop`) yet still showed `0.00%` shuffle drop, formally halting Stage A2 per [PREREGISTRATION.md](PREREGISTRATION.md). Notably, Stage A4 probes on both Attempt 1 and Retry 1 confirmed virtually identical unsupervised DLX-difficulty taboo scaling (`+23.8%` and `+23.0%` relative from `0` to `≥5` backtracks), cleanly separating stagnation-sensor fidelity from small-model readout bypass.
 
 ### Pre-Registered Kill-Criteria Scoreboard
 
@@ -183,9 +183,14 @@ All scientific claims are governed by six falsification gates locked prior to GP
 | `Ouro-1.4B (Vanilla)` | 1/1 | 81.33% / 31.50% / 61.40% | 78.00% / 26.00% / 57.20% | 27.33% / 20.00% / 24.40% | 3.33% / 1.00% / 2.40% | -54.80% |
 | `Loop-FiLM` | 1/1 | 79.00% / 52.00% / 68.20% | 73.67% / 41.00% / 60.60% | 54.33% / 33.00% / 45.80% | 10.00% / 11.00% / 10.40% | -50.20% |
 | `RLD` [14] | 1/3 | 75.00% / 47.00% / 63.80% | 72.67% / 47.00% / 62.40% | 50.67% / 34.50% / 44.20% | 4.67% / 18.00% / 10.00% | -52.40% |
-| `SynapLoop (token_local)` | 0/1 | PENDING | PENDING | PENDING | PENDING | PENDING |
+| `SynapLoop (token_local)` | 1/1 | 73.00% / 47.50% / 62.80% | 68.67% / 44.00% / 58.80% | 27.00% / 24.00% / 25.80% | 0.00% / 1.00% / 0.40% | -58.40% |
 | **`SYNAPLOOP (causal_prefix)`** | 1/3 | 75.33% / 46.50% / 63.80% | 69.33% / 44.00% / 59.20% | 52.00% / 32.00% / 44.00% | 16.67% / 11.00% / 14.40% | -44.80% |
 <!-- AUTO:RESULTS:END:README_TRACK2_SUMMARY -->
+
+> **Track 2 (`ByteDance/Ouro-1.4B`, `seed=42`, All 5 Arms Complete) Key Takeaways:**
+> - **Significant OOD Cliff Stabilization vs. Frozen Vanilla:** `SYNAPLOOP (causal_prefix)` recovers **`+19.60%`** at K = 12 (`[+14.40%, +24.60%]`, `p < 0.0001`) and **`+12.00%`** at K = 16 (`14.40%` vs. `2.40%`, **6.0×**, `p < 0.0001`), achieving the highest combined K = 16 accuracy and smallest K = 8 → K = 16 drop (`44.80%`) among all five arms (`Loop-FiLM` `10.40%`, `RLD` `10.00%`, `Vanilla` `2.40%`, `token_local` `0.40%`). On K = 16 GSM8K specifically, `SYNAPLOOP (causal_prefix)` reaches `16.67%` (3.57× `RLD`'s `4.67%`), while `RLD` leads K = 16 MATH-500 (`18.00%` vs. `11.00%`).
+> - **Decisive Iso-Parameter Causal-Prefix Ablation (`4,198,596` Identical Params):** Removing cross-token causal-prefix pooling (`SynapLoop (token_local)`) leaves in-distribution accuracy unchanged (`K=4`: `p = 0.7140`; `K=8`: `p = 0.9307`) but collapses OOD performance by **`-18.20%`** at K = 12 (`25.80%` vs. `44.00%`, `p < 0.0001`) and **`-14.00%`** at K = 16 (`0.40%` vs. `14.40%`, **36×** drop, `p < 0.0001`), proving cross-token causal-prefix coupling—not adapter parameter count—drives the OOD recovery.
+> - **Honest Pre-Registered KC-5 FAIL:** Because K = 8 → K = 16 drop (`44.80%`) exceeds the strict `≤ 3.0%` cliff-flatness target and the `K=16` point-estimate lead over `RLD` (`+4.40%`, `[-1.20%, +10.00%]`, `p = 0.1524`) is not statistically separated at N = 250 (`seed=42`), KC-5 is reported verbatim as **FAIL**.
 
 ---
 

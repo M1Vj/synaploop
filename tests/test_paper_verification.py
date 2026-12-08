@@ -52,6 +52,9 @@ def _copy_docs_to_tmp(tmp_path: Path) -> tuple[Path, Path, Path]:
         "tests/test_iso_param_flop.py",
         "tests/test_datasets_oracles.py",
         "tests/test_end_to_end_pipeline.py",
+        "tests/test_packaging_and_hygiene.py",
+        "tests/test_reporting_and_verification.py",
+        "tests/test_reporting_figures.py",
         "tests/test_paper_verification.py",
         "scripts/stage_a0_prep.py",
         "scripts/run_track1.py",
@@ -759,7 +762,7 @@ def test_verify_track2_full_numeric_parity_and_kc5_handling(tmp_path: Path) -> N
     kc5_payload = base_kc.pop("kc5_ouro_causal_transfer")
     # Case 1: summary.json provides `kc5_track2` instead of `kc5_ouro_causal_transfer`
     summary_with_kc5_track2 = {
-        "manifest_count": 8,
+        "manifest_count": int(base_kc["manifest_count"]),
         "track1": {},
         "track2": {},
         "kill_criteria": {**base_kc, "kc5_track2": kc5_payload},
@@ -784,7 +787,7 @@ def test_verify_track2_full_numeric_parity_and_kc5_handling(tmp_path: Path) -> N
 
     # Case 2: summary.json omits BOTH `kc5_ouro_causal_transfer` and `kc5_track2`
     summary_without_kc5 = {
-        "manifest_count": 8,
+        "manifest_count": int(base_kc["manifest_count"]),
         "track1": {},
         "track2": {},
         "kill_criteria": base_kc,
