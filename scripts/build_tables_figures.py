@@ -2379,11 +2379,11 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         ax_frob.set_ylim(0.0, max(BIBO_RHO_MAX * 1.28, peak_max * 1.25))
         ax_frob.text(
             0.97,
-            0.05,
+            0.38,
             note_txt,
             transform=ax_frob.transAxes,
             ha="right",
-            va="bottom",
+            va="center",
             fontsize=7.6,
             color=OKABE_ITO["blue"],
             bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["blue"], "alpha": 0.92},
@@ -2619,8 +2619,8 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             label="SYNAPLOOP (Retry 1)",
             zorder=4,
         )
-        max_v = max(v_a1 + v_r1 + [15.0])
-        y_top = max(26.0, min(142.0, max_v * 1.58 + 6.5))
+        max_v = max(v_a1 + v_r1 + [10.0])
+        y_top = max(15.5, min(142.0, max_v * 1.65 + 2.5))
         ax_cf.set_ylabel("Exact-Match Accuracy (%)")
         ax_cf.set_xticks(x)
         ax_cf.set_xticklabels(cond_labels)

@@ -26,12 +26,12 @@
       "size_bytes": 59924
     },
     "docs/figures/fig4_mechanistic_wf_phase.png": {
-      "sha256": "632a9cc8f52cf06b0903cd3145d4aa9edc8638c38e76ade27d38d531d09a680d",
-      "size_bytes": 550785
+      "sha256": "c930bd3fb8c07f1741874e0a8f594e86d237e0dfd69f85f512ad81dd36694baf",
+      "size_bytes": 559801
     },
     "docs/figures/fig4_mechanistic_wf_phase.svg": {
-      "sha256": "ae3ab6577a131c7c6487064925d27b9940379f258c13e55593af11cadb16e00b",
-      "size_bytes": 222218
+      "sha256": "7a62e611b62f991d355cbcc76a3629aa1d009be16d159ce1ae3552eb02481899",
+      "size_bytes": 222903
     },
     "results/compute_summary.json": {
       "sha256": "3cad6550e0111766eb859768718b8a9fb7d2720f3bc8262fba0f17db2a431c1a",
@@ -70,15 +70,15 @@
       "size_bytes": 5676
     },
     "results/summary.json": {
-      "sha256": "e63cfcf7306f150c841f57b481af2b84492be633c5cef365e8f7793c9fa53867",
+      "sha256": "4c4e2b8386ad93dd04c7f932801ca64ebfa2c2f77f3d2479364b47dd919c9a25",
       "size_bytes": 106570
     },
     "results/tables.md": {
-      "sha256": "b6156bd9eb157bfc8624b4f03c91f1c7ad821c27c25457c9994d2e8767fbaa66",
+      "sha256": "e3434a84df00967072c2b34cea68fbdfaece34ddedfaeeb5689efffa93e9cfc8",
       "size_bytes": 5011
     }
   },
-  "generated_at_utc": "2026-12-08T01:21:33.384229+00:00",
-  "git_sha": "82c7ea190e230dc9ea42d965b1d336b3e1b80996",
+  "generated_at_utc": "2026-12-08T01:23:40.755798+00:00",
+  "git_sha": "280c416786b1956f0d197d13f6f4b261d27d8dbb",
   "root": "."
 }
