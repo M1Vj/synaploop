@@ -1252,6 +1252,11 @@ def _write_markdown_tables(
     eg_retry = kill_criteria.get("early_gate_a1_retry")
     if isinstance(eg_retry, dict) and eg_retry.get("verdict") != "PENDING":
         kc_rows.append(("Early Gate (Stage A1 — Retry 1)", eg_retry))
+    stage_a2_halted = (
+        str(kill_criteria["early_gate_a1"].get("verdict", "")) == "FAIL"
+        and isinstance(eg_retry, dict)
+        and str(eg_retry.get("verdict", "")) == "FAIL"
+    )
     kc_rows.extend(
         [
             ("KC-1 (Autonomous & Clock Confounder)", kill_criteria["kc1_autonomous_clock"]),
@@ -1263,6 +1268,11 @@ def _write_markdown_tables(
     )
     for label, obj in kc_rows:
         verdict = str(obj.get("verdict", "PENDING"))
+        if stage_a2_halted and verdict == "PENDING" and label.startswith(("KC-1", "KC-2", "KC-3")):
+            lines.append(
+                f"| {_gfm_cell(label)} | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |"
+            )
+            continue
         detail = "—"
         if "vs_flatloop_k64" in obj:
             vf = obj.get("vs_flatloop_k64")

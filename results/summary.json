@@ -38,8 +38,8 @@
     "total_runs": 9,
     "total_wall_seconds": 10593.62
   },
-  "generated_at_utc": "2026-12-08T15:57:55.305512+00:00",
-  "git_sha": "e02da9c03c121531843a218a0729782fe8db1979",
+  "generated_at_utc": "2026-12-08T17:17:14.800099+00:00",
+  "git_sha": "1cdf727359f57d7036d04b6b8d7f973813646186",
   "kc5_track2": {
     "adjudication": {
       "cliff_drop_ok": false,
@@ -3434,7 +3434,7 @@
       "wf_frob_max": 0.971474,
       "zero_nan_inf": true
     },
-    "evaluated_at_utc": "2026-12-08T15:57:45.265974+00:00",
+    "evaluated_at_utc": "2026-12-08T17:17:03.404208+00:00",
     "kc1_autonomous_clock": {
       "evaluated_tasks": 0,
       "passed_tasks": 0,

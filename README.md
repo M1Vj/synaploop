@@ -349,7 +349,7 @@ If you use SYNAPLOOP in your research, please cite this repository (see [CITATIO
 
 ```bibtex
 @software{mabansag2026synaploop,
-  author       = {Mabansag, Vj},
+  author       = {Mabansag, Vj Formaran},
   title        = {{SYNAPLOOP}: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking},
   year         = {2026},
   month        = dec,

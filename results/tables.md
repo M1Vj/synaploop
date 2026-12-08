@@ -1,7 +1,7 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-08T15:57:55.331117+00:00`
-- Git SHA: `e02da9c03c121531843a218a0729782fe8db1979`
+- Generated UTC: `2026-12-08T17:17:14.826850+00:00`
+- Git SHA: `1cdf727359f57d7036d04b6b8d7f973813646186`
 - Manifests Compiled: `9`
 - Total GPU-Hours Logged: `2.94 h` (`10,593.62 s` across `9` manifests)
 
@@ -11,9 +11,9 @@
 |---|---|---|
 | Early Gate (Stage A1) — Attempt 1 | **FAIL** | vs FlatLoop: 0.88% [0.04, 1.74]; vs Loop-FiLM: 5.06% [4.36, 5.76]; shuffle drop: 0.00% |
 | Early Gate (Stage A1 — Retry 1) | **FAIL** | vs FlatLoop: 0.00% [-0.80, 0.80]; vs Loop-FiLM: 4.18% [3.52, 4.84]; shuffle drop: 0.00% |
-| KC-1 (Autonomous & Clock Confounder) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
-| KC-2 (Non-Commutative Separation) | **PENDING** | Passed 0/0 evaluated tasks (req 2/3) |
-| KC-3 (Anti-Hebbian Taboo Backtracking) | **PENDING** | sudoku:backtrack_ge5:PENDING, sat3:alpha_critical:PENDING |
+| KC-1 (Autonomous & Clock Confounder) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
+| KC-2 (Non-Commutative Separation) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
+| KC-3 (Anti-Hebbian Taboo Backtracking) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8581, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **FAIL** | K=8->16 drop=44.80% |
 
