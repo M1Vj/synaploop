@@ -1508,7 +1508,7 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
 
     return (
         "All core mathematical, causal, iso-parameter (±0.08%), iso-FLOP (±2.8%), "
-        "oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 8 test modules pass. "
+        "oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 9 test modules pass. "
         f"{baseline_clause}"
         "Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\\alpha_c = 4.26$, "
         "and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen "
