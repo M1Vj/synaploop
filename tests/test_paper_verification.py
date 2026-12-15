@@ -1047,3 +1047,263 @@ def test_hardened_gfm_math_links_and_privacy_linter(tmp_path: Path) -> None:
     for kind, content in priv_samples:
         errs = verify_mod.check_privacy_and_hygiene(content, f"{kind}.md")
         assert errs, f"Expected privacy/telemetry check to catch {kind}"
+
+
+def test_full_generator_pipeline_on_copied_real_manifests_passes_strict_and_catches_regressions(
+    tmp_path: Path,
+) -> None:
+    """Running the 3-step generator pipeline (sanitize -> build_tables_figures -> sync_paper_results)
+    on a tmp_path copy of all real committed manifests passes --check and verify_paper_numbers --strict,
+    and verify_paper_numbers rejects unmatched K=8->16 deltas and last-burst-as-total compute claims."""
+    san_mod = _load_script("synaploop_san_e2e", "sanitize_compute_summary.py")
+    build_mod = _load_script("synaploop_btf_e2e", "build_tables_figures.py")
+    sync_mod = _load_script("synaploop_sync_e2e", "sync_paper_results.py")
+    verify_mod = _load_script("synaploop_verify_e2e", "verify_paper_numbers.py")
+
+    paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+    shutil.copy2(REPO_ROOT / "PREREGISTRATION.md", tmp_path / "PREREGISTRATION.md")
+
+    results_dir = tmp_path / "results"
+    for sub in ("track1", "track2", "probes"):
+        src_dir = REPO_ROOT / "results" / "runs" / sub
+        dst_dir = results_dir / "runs" / sub
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for f in sorted(src_dir.glob("*.json")):
+            shutil.copy2(f, dst_dir / f.name)
+
+    # 1. Regenerate compute_summary.json (schema 3.0)
+    comp_out = results_dir / "compute_summary.json"
+    assert san_mod.main(["--runs-dir", str(results_dir / "runs"), "--output", str(comp_out)]) == 0
+    assert san_mod.main(["--check", "--output", str(comp_out)]) == 0
+
+    # 2. Regenerate summary.json, tables.md, sha256_manifest.json, and all 4 figures
+    assert (
+        build_mod.main(
+            ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+        )
+        == 0
+    )
+
+    # 3. Sync paper.md and README.md
+    assert (
+        sync_mod.main(
+            [
+                "--results-dir", str(results_dir),
+                "--figures-dir", str(figures_dir),
+                "--paper", str(paper_dst),
+                "--readme", str(readme_dst),
+                "--n-resamples", "200",
+            ]
+        )
+        == 0
+    )
+    assert (
+        sync_mod.main(
+            [
+                "--results-dir", str(results_dir),
+                "--figures-dir", str(figures_dir),
+                "--paper", str(paper_dst),
+                "--readme", str(readme_dst),
+                "--n-resamples", "200",
+                "--check",
+            ]
+        )
+        == 0
+    )
+
+    # 4. Strict verification MUST PASS cleanly with 0 errors
+    strict_rep = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=True,
+        n_resamples=200,
+    )
+    assert strict_rep["passed"] is True, f"Full copied-real-manifest strict verify failed: {strict_rep['errors']}"
+    assert strict_rep["error_count"] == 0
+
+    paper_clean = paper_dst.read_text(encoding="utf-8")
+    readme_clean = readme_dst.read_text(encoding="utf-8")
+    for doc_txt in (paper_clean, readme_clean):
+        assert "-55.20%" in doc_txt
+        assert "-62.80%" in doc_txt
+        assert "Restricted Prefix" in doc_txt
+        assert "Levels 1–3" in doc_txt
+        assert "98,373.26 s" in doc_txt
+        assert "≥ 27.33" in doc_txt
+    assert "Auditable Lower Bound (Run Manifests)" in paper_clean
+    assert "Final-Burst Wall" in paper_clean
+    assert "Eval-Dataset Wall" in paper_clean
+    assert "281.59 s" in paper_clean
+
+    # 5a. Regression: replacing matched-prefix -55.20% with unmatched -44.80% in PAPER_TRACK2_TABLE must fail
+    assert "| -55.20% |" in paper_clean
+    paper_dst.write_text(paper_clean.replace("| -55.20% |", "| -44.80% |", 1), encoding="utf-8")
+    rep_unmatched = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_unmatched["passed"] is False
+    assert any("Delta_8_16" in e for e in rep_unmatched["errors"]), rep_unmatched["errors"]
+
+    # 5b. Regression: replacing Auditable Lower Bound row label with 'Total Committed' must fail
+    paper_dst.write_text(
+        paper_clean.replace("**Auditable Lower Bound (Run Manifests)**", "**Total Committed**", 1),
+        encoding="utf-8",
+    )
+    rep_total_lbl = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_total_lbl["passed"] is False
+    assert any("Total Committed" in e for e in rep_total_lbl["errors"]), rep_total_lbl["errors"]
+
+    # 5c. Regression: replacing auditable lower bound 98,373.26 s with last-burst 10,593.62 s must fail
+    assert "**≥ 98,373.26 s**" in paper_clean
+    paper_dst.write_text(
+        paper_clean.replace("**≥ 98,373.26 s**", "**≥ 10,593.62 s**", 1),
+        encoding="utf-8",
+    )
+    rep_lb_num = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_lb_num["passed"] is False
+    assert any("lower-bound wall" in e.lower() for e in rep_lb_num["errors"]), rep_lb_num["errors"]
+
+    # 5d. Regression: calling status banner GPU-hours 'total' compute must fail
+    assert "≥ 27.33 GPU-hours`" in paper_clean
+    paper_dst.write_text(
+        paper_clean.replace("≥ 27.33 GPU-hours`", "2.94 GPU-hours` total", 1),
+        encoding="utf-8",
+    )
+    rep_status_total = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_status_total["passed"] is False
+    assert any("PAPER_RESULTS_STATUS" in e and "total" in e.lower() for e in rep_status_total["errors"]), rep_status_total["errors"]
+
+
+def test_verify_enforces_withheld_track2_delta_when_prefix_unverifiable(tmp_path: Path) -> None:
+    """When K=16 covers a smaller subset than K=8 without verifiable per-item correct_bits,
+    sync_paper_results.py emits WITHHELD and verify_paper_numbers.py rejects any numeric delta."""
+    sync_mod = _load_script("synaploop_sync_wh", "sync_paper_results.py")
+    verify_mod = _load_script("synaploop_verify_wh", "verify_paper_numbers.py")
+
+    paper_dst, readme_dst, figures_dir = _copy_docs_to_tmp(tmp_path)
+    results_dir = tmp_path / "results"
+    dst_t1 = results_dir / "runs" / "track1"
+    dst_t1.mkdir(parents=True, exist_ok=True)
+    for f in sorted((REPO_ROOT / "results" / "runs" / "track1").glob("*.json")):
+        shutil.copy2(f, dst_t1 / f.name)
+
+    # Track 2 manifests with K=16 restricted subset (10+10) vs K=8 full (20+20) and NO correct_bits
+    for arm, acc8, acc16 in (
+        ("vanilla", 0.60, 0.10),
+        ("loop_film", 0.60, 0.15),
+        ("rld", 0.60, 0.15),
+        ("synaploop_token_local", 0.55, 0.05),
+        ("synaploop_causal", 0.60, 0.20),
+    ):
+        write_run_manifest(
+            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": arm,
+                "task": "ouro_math",
+                "seed": 42,
+                "param_count": 0 if arm == "vanilla" else 4_198_596,
+                "flops_per_loop": 1_000_000,
+                "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+                "wall_seconds": 600.0,
+                "estimated_cu": 0.0,
+                "metrics": {
+                    "by_k": {
+                        "4": {
+                            "K": 4,
+                            "is_cliff_probe": False,
+                            "combined_acc": acc8,
+                            "gsm8k": {"accuracy": acc8, "num_examples": 20},
+                            "math500": {"accuracy": acc8, "num_examples": 20},
+                        },
+                        "8": {
+                            "K": 8,
+                            "is_cliff_probe": False,
+                            "combined_acc": acc8,
+                            "gsm8k": {"accuracy": acc8, "num_examples": 20},
+                            "math500": {"accuracy": acc8, "num_examples": 20},
+                        },
+                        "12": {
+                            "K": 12,
+                            "is_cliff_probe": False,
+                            "combined_acc": acc8 - 0.10,
+                            "gsm8k": {"accuracy": acc8 - 0.10, "num_examples": 20},
+                            "math500": {"accuracy": acc8 - 0.10, "num_examples": 20},
+                        },
+                        "16": {
+                            "K": 16,
+                            "is_cliff_probe": True,
+                            "combined_acc": acc16,
+                            "gsm8k": {"accuracy": acc16, "num_examples": 10},
+                            "math500": {"accuracy": acc16, "num_examples": 10},
+                        },
+                    }
+                },
+                "counterfactuals": {},
+            },
+        )
+
+    sync_mod.sync_documents(
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        n_resamples=200,
+    )
+    rep_ok = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_ok["passed"] is True, f"Withheld Track 2 sync failed verification: {rep_ok['errors']}"
+
+    paper_txt = paper_dst.read_text(encoding="utf-8")
+    readme_txt = readme_dst.read_text(encoding="utf-8")
+    assert "| WITHHELD |" in paper_txt
+    assert "| WITHHELD |" in readme_txt
+    assert "K=8→16 drop: WITHHELD (unverifiable prefix alignment)" in paper_txt
+
+    # Replacing WITHHELD with an unmatched numeric delta must fail verification
+    paper_dst.write_text(paper_txt.replace("| WITHHELD |", "| -50.00% |", 1), encoding="utf-8")
+    rep_bad = verify_mod.verify_repository(
+        paper_path=paper_dst,
+        readme_path=readme_dst,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=False,
+        n_resamples=200,
+    )
+    assert rep_bad["passed"] is False
+    assert any("WITHHELD" in e for e in rep_bad["errors"]), rep_bad["errors"]

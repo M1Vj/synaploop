@@ -578,3 +578,138 @@ def test_sync_paper_results_emits_zero_dd_zero_operatorname_and_passes_mathjax_g
     )
     assert no_prereg["passed"] is True, no_prereg["errors"]
     assert set(no_prereg["math_spans"].keys()) == {"paper.md", "README.md"}
+
+
+def test_sanitize_compute_summary_auditable_lower_bound_and_no_double_counting(tmp_path: Path) -> None:
+    """Schema 3.0 reports auditable lower bounds without double-counting final-burst and eval-dataset timers,
+    tracks Stage A4 probes separately, rejects misleading total_* keys, and matches real repo manifests."""
+    mod = _load_script("synaploop_sanitize_lb", "sanitize_compute_summary.py")
+
+    runs_t1 = tmp_path / "runs" / "track1"
+    runs_t2 = tmp_path / "runs" / "track2"
+    runs_probes = tmp_path / "runs" / "probes"
+    runs_t1.mkdir(parents=True)
+    runs_t2.mkdir(parents=True)
+    runs_probes.mkdir(parents=True)
+
+    # Track 1 single-burst run (no resume evidence)
+    (runs_t1 / "a1_sudoku_loop_film_seed42.json").write_text(
+        json.dumps(
+            {
+                "stage": "a1",
+                "track": "track1",
+                "arm": "loop_film",
+                "train_loss_history": [{"step": 50, "loss": 1.2}, {"step": 100, "loss": 1.0}],
+                "metrics": {"by_k": {"64": {"exact_acc": 0.0442}}},
+                "wall_seconds": 1500.0,
+                "hardware": {"gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Track 1 resumed run (train_loss_history starts at step 501, proving mid-run resume)
+    (runs_t1 / "a1_retry_sudoku_synaploop_seed42.json").write_text(
+        json.dumps(
+            {
+                "stage": "a1_retry",
+                "track": "track1",
+                "arm": "synaploop",
+                "train_loss_history": [{"step": 501, "loss": 0.9}, {"step": 1572, "loss": 0.4}],
+                "metrics": {"by_k": {"64": {"exact_acc": 0.086}}},
+                "wall_seconds": 800.0,
+                "hardware": {"gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "amp_dtype": "bfloat16"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Track 2 multi-burst run where eval_dataset_wall_seconds (5000.0) > final_burst_wall_seconds (900.0)
+    # Lower bound MUST be max(900.0, 5000.0) = 5000.0 (never 5900.0!).
+    (runs_t2 / "ouro_rld_seed42.json").write_text(
+        json.dumps(
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": "rld",
+                "metrics": {
+                    "by_k": {
+                        "4": {"gsm8k": {"wall_seconds": 1200.0}, "math500": {"wall_seconds": 1800.0}},
+                        "8": {"gsm8k": {"wall_seconds": 1100.0}, "math500": {"wall_seconds": 900.0}},
+                    }
+                },
+                "wall_seconds": 900.0,
+                "hardware": {"gpu_name": "Tesla T4", "amp_dtype": "float16"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Track 2 run where final_burst_wall_seconds (1400.0) > eval_dataset_wall_seconds (600.0)
+    # Lower bound MUST be max(1400.0, 600.0) = 1400.0 (never 2000.0!).
+    (runs_t2 / "ouro_synaploop_causal_seed42.json").write_text(
+        json.dumps(
+            {
+                "stage": "a3",
+                "track": "track2",
+                "arm": "synaploop_causal",
+                "metrics": {
+                    "by_k": {
+                        "4": {"gsm8k": {"wall_seconds": 250.0}, "math500": {"wall_seconds": 350.0}},
+                    }
+                },
+                "wall_seconds": 1400.0,
+                "hardware": {"gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "amp_dtype": "bfloat16"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Standalone Stage A4 probe artifact (tracked separately, hardware unrecorded)
+    (runs_probes / "stage_a4_probes.json").write_text(
+        json.dumps({"probe_count": 2, "wall_seconds": 281.59, "probes": [{}, {}]}),
+        encoding="utf-8",
+    )
+
+    out_path = tmp_path / "compute_summary.json"
+    assert mod.main(["--runs-dir", str(tmp_path / "runs"), "--output", str(out_path)]) == 0
+    assert mod.main(["--check", "--output", str(out_path)]) == 0
+
+    summary = json.loads(out_path.read_text(encoding="utf-8"))
+    assert summary["schema_version"] == "3.0"
+    assert summary["accounting"]["metric_kind"] == "auditable_lower_bound"
+    assert summary["accounting"]["hardware_attribution"] == "final_burst_manifest_hardware_only"
+    assert len(summary["accounting"]["missing_provenance"]) >= 3
+
+    m = summary["manifests"]
+    assert m["total_runs"] == 4
+    assert m["final_burst_wall_seconds"] == pytest.approx(1500.0 + 800.0 + 900.0 + 1400.0)
+    assert m["eval_dataset_wall_seconds"] == pytest.approx(5000.0 + 600.0)
+    # Strict no-double-counting check: 1500 + 800 + max(900, 5000) + max(1400, 600) = 8700.0
+    assert m["auditable_lower_bound_wall_seconds"] == pytest.approx(8700.0)
+    assert m["auditable_lower_bound_wall_seconds"] < (m["final_burst_wall_seconds"] + m["eval_dataset_wall_seconds"])
+    assert m["multi_burst_proven_runs"] == 2  # a1_retry (resume step) + ouro_rld (eval > final_burst)
+    assert "total_wall_seconds" not in m
+    assert "total_gpu_hours" not in m
+
+    probes = summary["probes"]
+    assert probes["artifact_count"] == 1
+    assert probes["probe_count"] == 2
+    assert probes["auditable_lower_bound_wall_seconds"] == pytest.approx(281.59)
+    assert probes["hardware_provenance"] == "unrecorded"
+
+    # Legacy misleading total_* keys MUST fail validation
+    for bad_key in ("total_wall_seconds", "total_gpu_hours"):
+        tampered = json.loads(out_path.read_text(encoding="utf-8"))
+        tampered["manifests"][bad_key] = 100.0
+        bad_path = tmp_path / f"bad_{bad_key}.json"
+        bad_path.write_text(json.dumps(tampered), encoding="utf-8")
+        assert mod.main(["--check", "--output", str(bad_path)]) == 1
+
+    # Read-only audit against committed real manifests in REPO_ROOT / "results" / "runs"
+    real_summary = mod.build_compute_summary(REPO_ROOT / "results" / "runs")
+    assert mod.validate_compute_summary(real_summary) == []
+    rm = real_summary["manifests"]
+    assert rm["total_runs"] == 9
+    assert rm["final_burst_wall_seconds"] == pytest.approx(10593.62, abs=1e-2)
+    assert rm["eval_dataset_wall_seconds"] == pytest.approx(92967.17, abs=1e-2)
+    assert rm["auditable_lower_bound_wall_seconds"] == pytest.approx(98373.26, abs=1e-2)
+    assert rm["auditable_lower_bound_gpu_hours"] == pytest.approx(27.3259, abs=1e-4)
+    assert rm["multi_burst_proven_runs"] >= 8
+    assert real_summary["probes"]["auditable_lower_bound_wall_seconds"] == pytest.approx(281.59, abs=1e-2)

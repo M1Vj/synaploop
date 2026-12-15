@@ -1,134 +1,198 @@
 {
+  "accounting": {
+    "double_counting_prevention": "per_run_max_of_final_burst_and_eval_dataset_wall_seconds",
+    "hardware_attribution": "final_burst_manifest_hardware_only",
+    "metric_kind": "auditable_lower_bound",
+    "missing_provenance": [
+      "Top-level manifest wall_seconds records only the final process burst because run_track1.py and run_track2_ouro.py reset monotonic timers on checkpoint resume without persisting prior burst durations.",
+      "Track-1 manifests omit per-K evaluation wall_seconds and pre-resume training burst durations.",
+      "Track-2 manifests cumulatively record disjoint per-(K, dataset) evaluation wall_seconds across mid-dataset resumes, but omit adapter training durations (750 steps on trained arms) and burst startup/tokenization overhead.",
+      "Hardware, GPU-tier, and precision breakdowns attribute each run to its final-burst manifest hardware because per-burst hardware provenance is not recorded across resumes.",
+      "Standalone Stage-A4 probe artifacts (stage_a4_probes.json) are tracked separately under probes and omit hardware metadata."
+    ]
+  },
   "manifests": {
+    "auditable_lower_bound_gpu_hours": 27.3259,
+    "auditable_lower_bound_wall_seconds": 98373.26,
     "by_arm": {
       "flatloop": {
-        "gpu_hours": 0.4227,
-        "run_count": 1,
-        "wall_seconds": 1521.81
+        "auditable_lower_bound_gpu_hours": 0.4227,
+        "auditable_lower_bound_wall_seconds": 1521.81,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 1521.81,
+        "run_count": 1
       },
       "loop_film": {
-        "gpu_hours": 0.7627,
-        "run_count": 2,
-        "wall_seconds": 2745.59
+        "auditable_lower_bound_gpu_hours": 4.7461,
+        "auditable_lower_bound_wall_seconds": 17086.13,
+        "eval_dataset_wall_seconds": 15201.25,
+        "final_burst_wall_seconds": 2745.59,
+        "run_count": 2
       },
       "rld": {
-        "gpu_hours": 0.4065,
-        "run_count": 1,
-        "wall_seconds": 1463.42
+        "auditable_lower_bound_gpu_hours": 8.2293,
+        "auditable_lower_bound_wall_seconds": 29625.36,
+        "eval_dataset_wall_seconds": 29625.36,
+        "final_burst_wall_seconds": 1463.42,
+        "run_count": 1
       },
       "synaploop": {
-        "gpu_hours": 0.5554,
-        "run_count": 2,
-        "wall_seconds": 1999.4
+        "auditable_lower_bound_gpu_hours": 0.5554,
+        "auditable_lower_bound_wall_seconds": 1999.4,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 1999.4,
+        "run_count": 2
       },
       "synaploop_causal": {
-        "gpu_hours": 0.482,
-        "run_count": 1,
-        "wall_seconds": 1735.37
+        "auditable_lower_bound_gpu_hours": 1.7871,
+        "auditable_lower_bound_wall_seconds": 6433.71,
+        "eval_dataset_wall_seconds": 6433.71,
+        "final_burst_wall_seconds": 1735.37,
+        "run_count": 1
       },
       "synaploop_token_local": {
-        "gpu_hours": 0.1892,
-        "run_count": 1,
-        "wall_seconds": 681.23
+        "auditable_lower_bound_gpu_hours": 7.5597,
+        "auditable_lower_bound_wall_seconds": 27214.78,
+        "eval_dataset_wall_seconds": 27214.78,
+        "final_burst_wall_seconds": 681.23,
+        "run_count": 1
       },
       "vanilla": {
-        "gpu_hours": 0.1241,
-        "run_count": 1,
-        "wall_seconds": 446.8
+        "auditable_lower_bound_gpu_hours": 4.0256,
+        "auditable_lower_bound_wall_seconds": 14492.07,
+        "eval_dataset_wall_seconds": 14492.07,
+        "final_burst_wall_seconds": 446.8,
+        "run_count": 1
       }
     },
     "by_gpu_tier": {
       "A100": {
-        "gpu_hours": 0.9463,
-        "run_count": 2,
-        "wall_seconds": 3406.69
+        "auditable_lower_bound_gpu_hours": 0.9463,
+        "auditable_lower_bound_wall_seconds": 3406.69,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 3406.69,
+        "run_count": 2
       },
       "G4": {
-        "gpu_hours": 0.9347,
-        "run_count": 3,
-        "wall_seconds": 3364.89
+        "auditable_lower_bound_gpu_hours": 6.2233,
+        "auditable_lower_bound_wall_seconds": 22403.77,
+        "eval_dataset_wall_seconds": 21634.96,
+        "final_burst_wall_seconds": 3364.89,
+        "run_count": 3
       },
       "T4": {
-        "gpu_hours": 1.0617,
-        "run_count": 4,
-        "wall_seconds": 3822.04
+        "auditable_lower_bound_gpu_hours": 20.1563,
+        "auditable_lower_bound_wall_seconds": 72562.8,
+        "eval_dataset_wall_seconds": 71332.21,
+        "final_burst_wall_seconds": 3822.04,
+        "run_count": 4
       }
     },
     "by_hardware": {
       "NVIDIA A100-SXM4-40GB": {
-        "gpu_hours": 0.9463,
+        "auditable_lower_bound_gpu_hours": 0.9463,
+        "auditable_lower_bound_wall_seconds": 3406.69,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 3406.69,
         "gpu_tier": "A100",
         "precisions": [
           "bfloat16"
         ],
-        "run_count": 2,
-        "wall_seconds": 3406.69
+        "run_count": 2
       },
       "NVIDIA RTX PRO 6000 Blackwell Server Edition": {
-        "gpu_hours": 0.9347,
+        "auditable_lower_bound_gpu_hours": 6.2233,
+        "auditable_lower_bound_wall_seconds": 22403.77,
+        "eval_dataset_wall_seconds": 21634.96,
+        "final_burst_wall_seconds": 3364.89,
         "gpu_tier": "G4",
         "precisions": [
           "bfloat16"
         ],
-        "run_count": 3,
-        "wall_seconds": 3364.89
+        "run_count": 3
       },
       "Tesla T4": {
-        "gpu_hours": 1.0617,
+        "auditable_lower_bound_gpu_hours": 20.1563,
+        "auditable_lower_bound_wall_seconds": 72562.8,
+        "eval_dataset_wall_seconds": 71332.21,
+        "final_burst_wall_seconds": 3822.04,
         "gpu_tier": "T4",
         "precisions": [
           "float16"
         ],
-        "run_count": 4,
-        "wall_seconds": 3822.04
+        "run_count": 4
       }
     },
     "by_precision": {
       "bfloat16": {
-        "gpu_hours": 1.881,
-        "run_count": 5,
-        "wall_seconds": 6771.58
+        "auditable_lower_bound_gpu_hours": 7.1696,
+        "auditable_lower_bound_wall_seconds": 25810.46,
+        "eval_dataset_wall_seconds": 21634.96,
+        "final_burst_wall_seconds": 6771.58,
+        "run_count": 5
       },
       "float16": {
-        "gpu_hours": 1.0617,
-        "run_count": 4,
-        "wall_seconds": 3822.04
+        "auditable_lower_bound_gpu_hours": 20.1563,
+        "auditable_lower_bound_wall_seconds": 72562.8,
+        "eval_dataset_wall_seconds": 71332.21,
+        "final_burst_wall_seconds": 3822.04,
+        "run_count": 4
       }
     },
     "by_stage": {
       "a1": {
-        "gpu_hours": 1.2881,
-        "run_count": 3,
-        "wall_seconds": 4637.28
+        "auditable_lower_bound_gpu_hours": 1.2881,
+        "auditable_lower_bound_wall_seconds": 4637.28,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 4637.28,
+        "run_count": 3
       },
       "a1_retry": {
-        "gpu_hours": 0.2136,
-        "run_count": 1,
-        "wall_seconds": 768.81
+        "auditable_lower_bound_gpu_hours": 0.2136,
+        "auditable_lower_bound_wall_seconds": 768.81,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 768.81,
+        "run_count": 1
       },
       "a3": {
-        "gpu_hours": 1.441,
-        "run_count": 5,
-        "wall_seconds": 5187.53
+        "auditable_lower_bound_gpu_hours": 25.8242,
+        "auditable_lower_bound_wall_seconds": 92967.17,
+        "eval_dataset_wall_seconds": 92967.17,
+        "final_burst_wall_seconds": 5187.53,
+        "run_count": 5
       }
     },
     "by_track": {
       "track1": {
-        "gpu_hours": 1.5017,
-        "run_count": 4,
-        "wall_seconds": 5406.09
+        "auditable_lower_bound_gpu_hours": 1.5017,
+        "auditable_lower_bound_wall_seconds": 5406.09,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 5406.09,
+        "run_count": 4
       },
       "track2": {
-        "gpu_hours": 1.441,
-        "run_count": 5,
-        "wall_seconds": 5187.53
+        "auditable_lower_bound_gpu_hours": 25.8242,
+        "auditable_lower_bound_wall_seconds": 92967.17,
+        "eval_dataset_wall_seconds": 92967.17,
+        "final_burst_wall_seconds": 5187.53,
+        "run_count": 5
       }
     },
-    "total_gpu_hours": 2.9427,
-    "total_runs": 9,
-    "total_wall_seconds": 10593.62
+    "eval_dataset_gpu_hours": 25.8242,
+    "eval_dataset_wall_seconds": 92967.17,
+    "final_burst_gpu_hours": 2.9427,
+    "final_burst_wall_seconds": 10593.62,
+    "multi_burst_proven_runs": 8,
+    "total_runs": 9
   },
-  "schema_version": "2.0",
+  "probes": {
+    "artifact_count": 1,
+    "auditable_lower_bound_gpu_hours": 0.0782,
+    "auditable_lower_bound_wall_seconds": 281.59,
+    "hardware_provenance": "unrecorded",
+    "probe_count": 2
+  },
+  "schema_version": "3.0",
   "sources": {
     "manifests_included": true
   }

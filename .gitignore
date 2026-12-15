@@ -20,8 +20,9 @@ build/
 venv/
 uv.lock
 
-# Local compute lease ledgers & partial run artifacts (NEVER commit)
+# Local compute lease ledgers, scratch probes & partial run artifacts (NEVER commit)
 results/cu_budget_ledger.jsonl
+results/runs/probes/scratch/
 results/runs/**/*.partial.json
 results/runs/**/*.tmp
 *.partial.json

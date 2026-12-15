@@ -21,6 +21,7 @@ import yaml
 
 from synaploop.manifest import (
     evaluate_kill_criteria,
+    generate_sha256_manifest,
     get_git_sha,
     load_all_manifests,
     write_run_manifest,
@@ -183,6 +184,7 @@ def test_gitignore_protects_sensitive_and_heavy_artifacts() -> None:
     gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
     required_entries = (
         "results/cu_budget_ledger.jsonl",
+        "results/runs/probes/scratch/",
         "results/runs/**/*.partial.json",
         "*.pt",
         "*.bin",
@@ -198,6 +200,7 @@ def test_gitignore_protects_sensitive_and_heavy_artifacts() -> None:
     if (REPO_ROOT / ".git").exists():
         for probe in (
             "results/cu_budget_ledger.jsonl",
+            "results/runs/probes/scratch/stage_a4_probes_scratch.json",
             "results/runs/track1/example.partial.json",
             "checkpoints/model.pt",
             "data_cache/cache.bin",
@@ -259,6 +262,40 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
     }
     (runs_dir / "a1_dirty_labels.json").write_text(json.dumps(manifest_dirty_labels), encoding="utf-8")
 
+    # Multi-burst Track-2 manifest where disjoint per-dataset eval wall_seconds exceeds final-burst wall_seconds
+    runs_t2 = tmp_path / "runs" / "track2"
+    runs_t2.mkdir(parents=True)
+    manifest_resumed_t2: Dict[str, Any] = {
+        "stage": "a3",
+        "track": "track2",
+        "arm": "synaploop_causal",
+        "metrics": {
+            "by_k": {
+                "4": {
+                    "gsm8k": {"wall_seconds": 180.0},
+                    "math500": {"wall_seconds": 70.0},
+                }
+            }
+        },
+        "wall_seconds": 100.0,
+        "estimated_cu": 0.1,
+        "hardware": {"gpu_name": "Tesla T4", "amp_dtype": "float16"},
+    }
+    (runs_t2 / "ouro_synaploop_causal_seed42.json").write_text(json.dumps(manifest_resumed_t2), encoding="utf-8")
+
+    # Standalone canonical probe artifact included separately; scratch probe subdir MUST be ignored
+    probes_dir = tmp_path / "runs" / "probes"
+    probes_scratch_dir = probes_dir / "scratch"
+    probes_scratch_dir.mkdir(parents=True)
+    (probes_dir / "stage_a4_probes.json").write_text(
+        json.dumps({"mode": "checkpoint", "wall_seconds": 45.0, "probes": [{"arm": "synaploop"}]}),
+        encoding="utf-8",
+    )
+    (probes_scratch_dir / "stage_a4_probes_scratch.json").write_text(
+        json.dumps({"mode": "scratch_probe", "wall_seconds": 999.0, "probes": [{"arm": "synaploop", "scratch_diagnostic": True}]}),
+        encoding="utf-8",
+    )
+
     # Partial and tmp manifests MUST be skipped
     (runs_dir / "a1_in_progress.partial.json").write_text(json.dumps(manifest_ok), encoding="utf-8")
     (runs_dir / "a1_atomic.json.tmp").write_text(json.dumps(manifest_ok), encoding="utf-8")
@@ -298,9 +335,13 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
     summary = json.loads(first_bytes)
     assert summary["schema_version"] == mod.SCHEMA_VERSION
     assert summary["sources"] == {"manifests_included": True}
+    assert summary["accounting"]["metric_kind"] == "auditable_lower_bound"
+    assert summary["accounting"]["double_counting_prevention"] == "per_run_max_of_final_burst_and_eval_dataset_wall_seconds"
+    assert summary["accounting"]["hardware_attribution"] == "final_burst_manifest_hardware_only"
+    assert summary["accounting"]["missing_provenance"]
     assert "ledger" not in summary
 
-    # Zero proprietary CU/lease keys anywhere in output
+    # Zero proprietary CU/lease keys and zero misleading total-compute keys anywhere in output
     all_keys = _collect_all_keys(summary)
     for forbidden in (
         "ledger",
@@ -314,31 +355,59 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
         "cu_delta",
         "cu_before",
         "cu_after",
+        "total_wall_seconds",
+        "total_gpu_hours",
     ):
-        assert forbidden not in all_keys, f"Proprietary key {forbidden!r} must not appear in compute_summary"
+        assert forbidden not in all_keys, f"Forbidden or misleading key {forbidden!r} must not appear in compute_summary"
 
     m_sec = summary["manifests"]
-    assert m_sec["total_runs"] == 2  # .partial.json and .tmp excluded
-    assert m_sec["total_wall_seconds"] == pytest.approx(150.5)
-    assert m_sec["total_gpu_hours"] == pytest.approx(round(150.5 / 3600.0, 4))
+    assert m_sec["total_runs"] == 3  # .partial.json, .tmp, and scratch probes excluded
+    assert m_sec["multi_burst_proven_runs"] == 1
+    # Per-run lower bound is max(final_burst, eval_dataset): 120.5 + 30.0 + max(100.0, 250.0) = 400.5 (no double-counting)
+    assert m_sec["final_burst_wall_seconds"] == pytest.approx(250.5)
+    assert m_sec["final_burst_gpu_hours"] == pytest.approx(round(250.5 / 3600.0, 4))
+    assert m_sec["eval_dataset_wall_seconds"] == pytest.approx(250.0)
+    assert m_sec["eval_dataset_gpu_hours"] == pytest.approx(round(250.0 / 3600.0, 4))
+    assert m_sec["auditable_lower_bound_wall_seconds"] == pytest.approx(400.5)
+    assert m_sec["auditable_lower_bound_gpu_hours"] == pytest.approx(round(400.5 / 3600.0, 4))
     assert m_sec["by_gpu_tier"]["A100"]["run_count"] == 1
     assert m_sec["by_gpu_tier"]["OTHER"]["run_count"] == 1
+    assert m_sec["by_gpu_tier"]["T4"]["run_count"] == 1
+    assert m_sec["by_gpu_tier"]["T4"]["auditable_lower_bound_wall_seconds"] == pytest.approx(250.0)
+    assert m_sec["by_gpu_tier"]["T4"]["final_burst_wall_seconds"] == pytest.approx(100.0)
+    assert m_sec["by_gpu_tier"]["T4"]["eval_dataset_wall_seconds"] == pytest.approx(250.0)
     assert m_sec["by_arm"]["flatloop"]["run_count"] == 1
     assert m_sec["by_arm"]["synaploop"]["run_count"] == 1
+    assert m_sec["by_arm"]["synaploop_causal"]["run_count"] == 1
     assert m_sec["by_precision"]["bfloat16"]["run_count"] == 1
-    assert m_sec["by_precision"]["float16"]["run_count"] == 1
+    assert m_sec["by_precision"]["float16"]["run_count"] == 2
     assert "NVIDIA A100" in m_sec["by_hardware"]
     assert "Other Hardware" in m_sec["by_hardware"]
+    assert "Tesla T4" in m_sec["by_hardware"]
     assert "unknown" in m_sec["by_stage"]
 
-    # Tampering with arithmetic causes --check to fail
+    p_sec = summary["probes"]
+    assert p_sec["artifact_count"] == 1
+    assert p_sec["probe_count"] == 1
+    assert p_sec["auditable_lower_bound_wall_seconds"] == pytest.approx(45.0)
+    assert p_sec["auditable_lower_bound_gpu_hours"] == pytest.approx(round(45.0 / 3600.0, 4))
+    assert p_sec["hardware_provenance"] == "unrecorded"
+
+    # Tampering with arithmetic (run counts or lower-bound bounds) causes --check to fail
     tampered = json.loads(first_bytes)
     tampered["manifests"]["total_runs"] = 99
     tampered_path = tmp_path / "tampered.json"
     tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
     assert mod.main(["--check", "--output", str(tampered_path)]) == 1
 
-    # Injecting ANY forbidden proprietary telemetry key or privacy string MUST fail --check
+    tampered_lb = json.loads(first_bytes)
+    tampered_lb["manifests"]["auditable_lower_bound_wall_seconds"] = 100.0
+    tampered_lb["manifests"]["auditable_lower_bound_gpu_hours"] = round(100.0 / 3600.0, 4)
+    tampered_lb_path = tmp_path / "tampered_lb.json"
+    tampered_lb_path.write_text(json.dumps(tampered_lb), encoding="utf-8")
+    assert mod.main(["--check", "--output", str(tampered_lb_path)]) == 1
+
+    # Injecting ANY forbidden proprietary telemetry key, misleading total key, or privacy string MUST fail --check
     for bad_key in (
         "cu_delta",
         "cu_before",
@@ -350,6 +419,8 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
         "cu_per_hour",
         "total_cu",
         "ledger",
+        "total_wall_seconds",
+        "total_gpu_hours",
     ):
         bad = json.loads(first_bytes)
         bad[bad_key] = 1
@@ -367,8 +438,10 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
             "gpu_tier": "OTHER",
             "precisions": ["unknown"],
             "run_count": 0,
-            "wall_seconds": 0.0,
-            "gpu_hours": 0.0,
+            "auditable_lower_bound_wall_seconds": 0.0,
+            "auditable_lower_bound_gpu_hours": 0.0,
+            "final_burst_wall_seconds": 0.0,
+            "eval_dataset_wall_seconds": 0.0,
         }
         leaked_path = tmp_path / f"leaked_{label}.json"
         leaked_path.write_text(json.dumps(leaked), encoding="utf-8")
@@ -385,6 +458,8 @@ def test_committed_compute_summary_and_manifest_regeneration(tmp_path: Path) -> 
     assert mod.main(["--runs-dir", str(runs_dir), "--output", str(generated)]) == 0
     assert mod.main(["--check", "--output", str(generated)]) == 0
     gen_data = json.loads(generated.read_text(encoding="utf-8"))
+    assert gen_data["schema_version"] == mod.SCHEMA_VERSION
+    assert gen_data["accounting"]["metric_kind"] == "auditable_lower_bound"
     gen_keys = _collect_all_keys(gen_data)
     for forbidden in (
         "ledger",
@@ -397,17 +472,28 @@ def test_committed_compute_summary_and_manifest_regeneration(tmp_path: Path) -> 
         "cu_delta",
         "cu_before",
         "cu_after",
+        "total_wall_seconds",
+        "total_gpu_hours",
     ):
         assert forbidden not in gen_keys
 
-    # Also validate committed results/compute_summary.json once regenerated to schema 2.0
+    # Also validate committed results/compute_summary.json once regenerated to schema 3.0
     summary_path = REPO_ROOT / "results" / "compute_summary.json"
     assert summary_path.is_file(), "results/compute_summary.json must exist"
     on_disk = json.loads(summary_path.read_text(encoding="utf-8"))
     if on_disk.get("schema_version") == mod.SCHEMA_VERSION:
         assert mod.main(["--check", "--output", str(summary_path)]) == 0
         on_disk_keys = _collect_all_keys(on_disk)
-        for forbidden in ("ledger", "lease_count", "failed_leases", "measured_cu", "effective_cu", "cu_per_hour"):
+        for forbidden in (
+            "ledger",
+            "lease_count",
+            "failed_leases",
+            "measured_cu",
+            "effective_cu",
+            "cu_per_hour",
+            "total_wall_seconds",
+            "total_gpu_hours",
+        ):
             assert forbidden not in on_disk_keys
 
 
@@ -488,11 +574,57 @@ def test_manifest_kc4_dedup_partial_filter_and_git_sha_env(
     }
     (probes_dir / "stage_a4_probes.json").write_text(json.dumps(probe_payload, indent=2), encoding="utf-8")
 
+    # Scratch probes under runs/probes/scratch MUST NOT leak into manifests, KC, or SHA-256 inventory
+    scratch_probes_dir = probes_dir / "scratch"
+    scratch_probes_dir.mkdir(parents=True, exist_ok=True)
+    (scratch_probes_dir / "stage_a4_probes_scratch.json").write_text(
+        json.dumps({"mode": "scratch_probe", "wall_seconds": 999.0, "probes": [{"arm": "synaploop", "scratch_diagnostic": True}]}),
+        encoding="utf-8",
+    )
+    (scratch_probes_dir / "synthetic_scratch_manifest.json").write_text(
+        json.dumps({"arm": "synaploop", "track": "track1", "task": "sudoku", "metrics": {}, "wall_seconds": 999.0}),
+        encoding="utf-8",
+    )
+
+    # Add a resumed Track-2 manifest where disjoint per-dataset eval wall_seconds exceeds final-burst wall_seconds
+    runs_t2 = results_dir / "runs" / "track2"
+    write_run_manifest(
+        runs_t2 / "ouro_synaploop_causal_seed42.json",
+        {
+            "stage": "a3",
+            "track": "track2",
+            "arm": "synaploop_causal",
+            "task": "ouro_math",
+            "seed": 42,
+            "param_count": 4_198_596,
+            "flops_per_loop": 1_000_000,
+            "hardware": {"gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+            "wall_seconds": 600.0,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "8": {
+                        "gsm8k": {"accuracy": 0.5, "wall_seconds": 1000.0},
+                        "math500": {"accuracy": 0.4, "wall_seconds": 800.0},
+                    }
+                }
+            },
+            "counterfactuals": {},
+        },
+    )
+
     loaded = load_all_manifests(results_dir)
-    assert len(loaded) == 1  # .partial.json and .tmp skipped!
+    assert len(loaded) == 2  # .partial.json, .tmp, and runs/probes/scratch/* skipped!
+    sanitized = _load_sanitizer().build_compute_summary(results_dir / "runs")
+    assert sanitized["manifests"]["total_runs"] == len(loaded)
+
+    sha_inv = generate_sha256_manifest(tmp_path, patterns=("results/runs/**/*.json",))
+    assert "results/runs/probes/stage_a4_probes.json" in sha_inv["files"]
+    assert "results/runs/track1/a1_sudoku_synaploop_seed42.json" in sha_inv["files"]
+    assert not any("probes/scratch" in rel for rel in sha_inv["files"])
 
     kc = evaluate_kill_criteria(results_dir, n_resamples=100)
-    assert kc["manifest_count"] == 1
+    assert kc["manifest_count"] == 2
     # KC-4 must deduplicate the same checkpoint -> n_measurements == 1 and prefer higher-N Track-1 manifest
     assert kc["kc4_mechanistic_phase"]["n_measurements"] == 1
     assert kc["kc4_mechanistic_phase"]["mean_offdiag_cosine_after_k2"] == pytest.approx(0.833693)
@@ -506,13 +638,33 @@ def test_manifest_kc4_dedup_partial_filter_and_git_sha_env(
         "backtrack_ge5",
     }
 
-    # Neutral compute_gpu_hours present with zero proprietary CU/lease telemetry
-    assert kc["compute_gpu_hours"]["total_runs"] == 1
-    assert kc["compute_gpu_hours"]["total_wall_seconds"] == pytest.approx(1200.0)
-    assert kc["compute_gpu_hours"]["total_gpu_hours"] == pytest.approx(round(1200.0 / 3600.0, 4))
-    assert "T4" in kc["compute_gpu_hours"]["by_gpu_tier"]
+    # Explicit lower-bound compute_gpu_hours present with zero proprietary CU/lease or misleading total keys
+    comp = kc["compute_gpu_hours"]
+    assert comp["metric_kind"] == "auditable_lower_bound"
+    assert comp["double_counting_prevention"] == "per_run_max_of_final_burst_and_eval_dataset_wall_seconds"
+    assert comp["hardware_attribution"] == "final_burst_manifest_hardware_only"
+    assert comp["total_runs"] == 2
+    # Track 1: max(1200, 0) = 1200; Track 2: max(600, 1800) = 1800 -> lower bound = 3000 (never 1800 final-burst labeled total)
+    assert comp["final_burst_wall_seconds"] == pytest.approx(1800.0)
+    assert comp["final_burst_gpu_hours"] == pytest.approx(round(1800.0 / 3600.0, 4))
+    assert comp["eval_dataset_wall_seconds"] == pytest.approx(1800.0)
+    assert comp["eval_dataset_gpu_hours"] == pytest.approx(round(1800.0 / 3600.0, 4))
+    assert comp["auditable_lower_bound_wall_seconds"] == pytest.approx(3000.0)
+    assert comp["auditable_lower_bound_gpu_hours"] == pytest.approx(round(3000.0 / 3600.0, 4))
+    assert comp["by_gpu_tier"]["T4"]["auditable_lower_bound_wall_seconds"] == pytest.approx(1200.0)
+    assert comp["by_gpu_tier"]["A100"]["auditable_lower_bound_wall_seconds"] == pytest.approx(1800.0)
+    assert comp["by_gpu_tier"]["A100"]["final_burst_wall_seconds"] == pytest.approx(600.0)
+    assert comp["by_gpu_tier"]["A100"]["eval_dataset_wall_seconds"] == pytest.approx(1800.0)
     kc_keys = _collect_all_keys(kc)
-    for forbidden in ("cu_budget", "lease_count", "total_cu_spent", "measured_cu", "effective_cu"):
+    for forbidden in (
+        "cu_budget",
+        "lease_count",
+        "total_cu_spent",
+        "measured_cu",
+        "effective_cu",
+        "total_wall_seconds",
+        "total_gpu_hours",
+    ):
         assert forbidden not in kc_keys
 
 
@@ -569,6 +721,7 @@ def test_repo_privacy_and_hygiene() -> None:
     for rel in tracked:
         assert not rel.endswith("cu_budget_ledger.jsonl"), f"Private ledger must not be tracked: {rel}"
         assert not rel.endswith(".partial.json"), f"Partial manifest must not be tracked: {rel}"
+        assert not rel.startswith("results/runs/probes/scratch/"), f"Scratch probe must not be tracked: {rel}"
 
     binary_suffixes = (".png", ".jpg", ".jpeg", ".gif", ".pdf", ".pt", ".bin", ".npz")
     targets = [rel for rel in tracked if not rel.lower().endswith(binary_suffixes)]

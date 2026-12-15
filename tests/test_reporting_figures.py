@@ -1033,3 +1033,268 @@ def test_fig1_panels_b_c_halted_by_early_kill_gate_when_both_attempts_fail(
 
     for stem, issues in overlap_reports.items():
         assert issues == [], f"Layout overlaps detected in {stem} (both attempts failed): {issues}"
+
+
+def test_track2_real_manifests_matched_prefix_2x2_figure_and_lower_bound_compute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real committed Track 1 + Track 2 + Stage A4 manifests produce exact matched-prefix K=8->16
+    deltas, a 2x2 full-vs-prefix fig3 with restricted easy prefix labels and zero overlap, and
+    auditable lower-bound compute accounting without double counting."""
+    plot_style = _load_script("synaploop_ps_real_t2", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_real_t2", "build_tables_figures.py")
+
+    results_dir = tmp_path / "results"
+    figures_dir = tmp_path / "figures"
+    for sub in ("track1", "track2", "probes"):
+        src_dir = REPO_ROOT / "results" / "runs" / sub
+        dst_dir = results_dir / "runs" / sub
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for f in sorted(src_dir.glob("*.json")):
+            shutil.copy2(f, dst_dir / f.name)
+
+    overlap_issues: Dict[str, List[str]] = {}
+    fig3_axes_count: List[int] = []
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        stem = Path(base_path).stem
+        issues = list(plot_style.check_figure_layout_no_overlap(fig))
+        if stem == "fig3_track2_ouro_causal":
+            fig3_axes_count.append(len(fig.axes))
+            for ax in fig.axes:
+                issues.extend(plot_style.check_axes_text_no_overlap(ax))
+        overlap_issues[stem] = issues
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+    rc = build_tf.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "200"]
+    )
+    assert rc == 0
+
+    summary = _assert_valid_json_artifacts(results_dir, figures_dir)
+    _assert_valid_figures(figures_dir)
+    assert overlap_issues["fig3_track2_ouro_causal"] == [], overlap_issues["fig3_track2_ouro_causal"]
+    assert fig3_axes_count == [4], f"Expected 2x2 full-vs-prefix fig3 with 4 axes, got {fig3_axes_count}"
+
+    # Verify full-vs-prefix scope annotations in summary.json
+    for arm in ("vanilla", "loop_film", "rld", "synaploop_token_local", "synaploop_causal"):
+        assert summary["track2"][arm]["8"]["eval_scope"] == "full"
+        assert summary["track2"][arm]["16"]["eval_scope"] == "restricted_prefix"
+
+    # Verify exact matched-prefix K=8->16 deltas on GSM8K[:150] + MATH-500[:100] (N=250)
+    expected_matched_deltas = {
+        "vanilla": -0.628,
+        "loop_film": -0.584,
+        "rld": -0.604,
+        "synaploop_token_local": -0.672,
+        "synaploop_causal": -0.552,
+    }
+    mp_map = summary["kc5_track2"]["matched_prefix_comparison"]
+    cliff_map = summary["kc5_track2"]["overthinking_cliff"]
+    for arm, exp_delta in expected_matched_deltas.items():
+        rec = mp_map[arm]["combined"]
+        assert rec["verifiable"] is True
+        assert rec["comparison_scope"] == "matched_prefix"
+        assert rec["matched_n"] == 250
+        assert rec["delta_k16_vs_k8"] == pytest.approx(exp_delta, abs=1e-6)
+        assert rec["overthinking_drop_k8_to_k16"] == pytest.approx(-exp_delta, abs=1e-6)
+        assert cliff_map[arm]["combined"]["overthinking_drop_k8_to_k16"] == pytest.approx(-exp_delta, abs=1e-6)
+
+    adj = summary["kc5_track2"]["adjudication"]
+    assert adj["overthinking_drop_scope"] == "matched_prefix"
+    assert adj["overthinking_drop_matched_n"] == 250
+    assert adj["overthinking_drop_k8_to_k16"] == pytest.approx(0.552, abs=1e-6)
+    assert summary["kc5_track2"]["verdict"] == "FAIL"
+
+    # Verify auditable lower-bound compute accounting (never last-burst as total)
+    comp = summary["compute_gpu_hours"]
+    assert comp["metric_kind"] == "auditable_lower_bound"
+    assert comp["auditable_lower_bound_wall_seconds"] == pytest.approx(98373.26, abs=1e-2)
+    assert comp["final_burst_wall_seconds"] == pytest.approx(10593.62, abs=1e-2)
+    assert comp["eval_dataset_wall_seconds"] == pytest.approx(92967.17, abs=1e-2)
+    assert "total_wall_seconds" not in comp
+    assert "total_gpu_hours" not in comp
+
+    # Verify fig3 distinguishes Full Eval vs Restricted Easy Prefix (Levels 1-3, excludes Levels 4-5)
+    fig3_svg = (figures_dir / "fig3_track2_ouro_causal.svg").read_text(encoding="utf-8")
+    assert "Full Eval" in fig3_svg
+    assert "Restricted Easy Prefix" in fig3_svg
+    assert "Excludes Levels 4" in fig3_svg
+    assert "descriptive only" in fig3_svg.lower()
+
+    # Verify tables.md has GFM validity, lower-bound header, and matched-prefix numbers
+    md_text = (results_dir / "tables.md").read_text(encoding="utf-8")
+    _assert_valid_gfm_tables(md_text)
+    assert "Auditable Compute Lower Bound" in md_text
+    assert "98,373.26 s" in md_text
+    assert "Restricted Prefix" in md_text
+    assert "-55.20%" in md_text
+    assert "-62.80%" in md_text
+
+
+def test_track2_withholds_k8_to_k16_comparison_when_prefix_unverifiable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When K=16 is a smaller subset than K=8 and per-item prefix alignment cannot be verified
+    from archived per-item evidence, build_tables_figures.py MUST withhold the K=8->16 comparison
+    rather than subtracting unmatched full-vs-prefix aggregates."""
+    plot_style = _load_script("synaploop_ps_withhold", "plot_style.py")
+    build_tf = _load_script("synaploop_btf_withhold", "build_tables_figures.py")
+
+    results_dir = tmp_path / "results"
+    figures_dir = tmp_path / "figures"
+
+    # 1. vanilla: missing correct_bits at K=8
+    write_run_manifest(
+        results_dir / "runs" / "track2" / "ouro_vanilla_seed42.json",
+        {
+            "stage": "a3",
+            "track": "track2",
+            "arm": "vanilla",
+            "task": "ouro_math",
+            "seed": 42,
+            "param_count": 0,
+            "flops_per_loop": 1_000_000,
+            "hardware": {"device": "cuda"},
+            "wall_seconds": 60.0,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "8": {
+                        "K": 8,
+                        "is_cliff_probe": False,
+                        "combined_acc": 0.60,
+                        "gsm8k": {"accuracy": 0.70, "num_examples": 20},
+                        "math500": {"accuracy": 0.50, "num_examples": 20},
+                    },
+                    "16": {
+                        "K": 16,
+                        "is_cliff_probe": True,
+                        "combined_acc": 0.10,
+                        "gsm8k": {"accuracy": 0.10, "correct_bits": _bits(1, 10), "num_examples": 10},
+                        "math500": {"accuracy": 0.10, "correct_bits": _bits(1, 10), "num_examples": 10},
+                    },
+                }
+            },
+            "counterfactuals": {},
+        },
+    )
+
+    # 2. rld: has correct_bits, but is_cliff_probe=False with n_16 < n_8 (no prefix-alignment provenance)
+    write_run_manifest(
+        results_dir / "runs" / "track2" / "ouro_rld_seed42.json",
+        {
+            "stage": "a3",
+            "track": "track2",
+            "arm": "rld",
+            "task": "ouro_math",
+            "seed": 42,
+            "param_count": 4_198_596,
+            "flops_per_loop": 1_000_000,
+            "hardware": {"device": "cuda"},
+            "wall_seconds": 60.0,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "8": {
+                        "K": 8,
+                        "is_cliff_probe": False,
+                        "combined_acc": 0.60,
+                        "gsm8k": {"accuracy": 0.70, "correct_bits": _bits(14, 20), "num_examples": 20},
+                        "math500": {"accuracy": 0.50, "correct_bits": _bits(10, 20), "num_examples": 20},
+                    },
+                    "16": {
+                        "K": 16,
+                        "is_cliff_probe": False,
+                        "combined_acc": 0.20,
+                        "gsm8k": {"accuracy": 0.20, "correct_bits": _bits(2, 10), "num_examples": 10},
+                        "math500": {"accuracy": 0.20, "correct_bits": _bits(2, 10), "num_examples": 10},
+                    },
+                }
+            },
+            "counterfactuals": {},
+        },
+    )
+
+    # 3. synaploop_causal: num_examples disagrees with len(correct_bits) at K=16
+    write_run_manifest(
+        results_dir / "runs" / "track2" / "ouro_synaploop_causal_seed42.json",
+        {
+            "stage": "a3",
+            "track": "track2",
+            "arm": "synaploop_causal",
+            "task": "ouro_math",
+            "seed": 42,
+            "param_count": 4_198_596,
+            "flops_per_loop": 1_000_000,
+            "hardware": {"device": "cuda"},
+            "wall_seconds": 60.0,
+            "estimated_cu": 0.0,
+            "metrics": {
+                "by_k": {
+                    "8": {
+                        "K": 8,
+                        "is_cliff_probe": False,
+                        "combined_acc": 0.65,
+                        "gsm8k": {"accuracy": 0.75, "correct_bits": _bits(15, 20), "num_examples": 20},
+                        "math500": {"accuracy": 0.55, "correct_bits": _bits(11, 20), "num_examples": 20},
+                    },
+                    "16": {
+                        "K": 16,
+                        "is_cliff_probe": True,
+                        "combined_acc": 0.25,
+                        "gsm8k": {"accuracy": 0.30, "correct_bits": _bits(3, 10), "num_examples": 12},
+                        "math500": {"accuracy": 0.20, "correct_bits": _bits(2, 10), "num_examples": 10},
+                    },
+                }
+            },
+            "counterfactuals": {},
+        },
+    )
+
+    overlap_issues: Dict[str, List[str]] = {}
+    orig_save = build_tf.save_figure
+
+    def _checked_save(fig: Any, base_path: Any, *, dpi: int = 300) -> Any:
+        stem = Path(base_path).stem
+        issues = list(plot_style.check_figure_layout_no_overlap(fig))
+        if stem == "fig3_track2_ouro_causal":
+            for ax in fig.axes:
+                issues.extend(plot_style.check_axes_text_no_overlap(ax))
+        overlap_issues[stem] = issues
+        return orig_save(fig, base_path, dpi=dpi)
+
+    monkeypatch.setattr(build_tf, "save_figure", _checked_save)
+    rc = build_tf.main(
+        ["--results-dir", str(results_dir), "--figures-dir", str(figures_dir), "--n-resamples", "100"]
+    )
+    assert rc == 0
+
+    summary = _assert_valid_json_artifacts(results_dir, figures_dir)
+    assert overlap_issues["fig3_track2_ouro_causal"] == [], overlap_issues["fig3_track2_ouro_causal"]
+
+    mp = summary["kc5_track2"]["matched_prefix_comparison"]
+    cliff = summary["kc5_track2"]["overthinking_cliff"]
+    for arm in ("vanilla", "rld", "synaploop_causal"):
+        rec = mp[arm]["combined"]
+        assert rec["verifiable"] is False, f"Expected {arm} to be unverifiable, got {rec}"
+        assert rec["comparison_scope"] == "withheld", f"Expected {arm} to be withheld, got {rec}"
+        assert rec["delta_k16_vs_k8"] is None
+        assert rec["overthinking_drop_k8_to_k16"] is None
+        assert rec["withheld_reason"]
+        assert cliff[arm]["combined"]["overthinking_drop_k8_to_k16"] is None
+
+    adj = summary["kc5_track2"]["adjudication"]
+    assert adj["overthinking_drop_k8_to_k16"] is None
+    assert adj["overthinking_drop_scope"] == "withheld"
+    assert adj["overthinking_drop_withheld_reason"]
+    assert adj["cliff_drop_ok"] is None
+
+    md_text = (results_dir / "tables.md").read_text(encoding="utf-8")
+    _assert_valid_gfm_tables(md_text)
+    assert "WITHHELD" in md_text
+
+    fig3_svg = (figures_dir / "fig3_track2_ouro_causal.svg").read_text(encoding="utf-8")
+    assert "Withheld" in fig3_svg

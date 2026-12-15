@@ -60,7 +60,13 @@ from synaploop.manifest import (  # noqa: E402
     get_git_sha,
     load_all_manifests,
     paired_bootstrap_ci,
-    summarize_compute_gpu_hours,
+)
+from sanitize_compute_summary import (  # noqa: E402
+    MISSING_PROVENANCE_NOTES,
+    extract_manifest_compute,
+    normalize_gpu_tier,
+    normalize_stage,
+    normalize_track,
 )
 
 if _HAS_MATPLOTLIB:
@@ -782,6 +788,110 @@ def _aggregate_track1(
     return grouped
 
 
+def _summarize_compute_lower_bounds(
+    manifests: Sequence[Dict[str, Any]],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    """Compute auditable lower-bound wall-clock & GPU-hour accounting (never calling last-burst total compute)."""
+    total_final_burst = 0.0
+    total_eval_ds = 0.0
+    total_lower_bound = 0.0
+    multi_burst_proven = 0
+
+    def _new_bucket() -> Dict[str, Any]:
+        return {
+            "run_count": 0,
+            "final_burst_wall_seconds": 0.0,
+            "eval_dataset_wall_seconds": 0.0,
+            "auditable_lower_bound_wall_seconds": 0.0,
+        }
+
+    by_stage: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+    by_track: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+    by_gpu: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+
+    for m in manifests:
+        comp = extract_manifest_compute(m)
+        fb = comp["final_burst_wall_seconds"]
+        ed = comp["eval_dataset_wall_seconds"]
+        lb = comp["auditable_lower_bound_wall_seconds"]
+        stage = normalize_stage(m.get("stage"))
+        track = normalize_track(m.get("track"), stage=stage)
+        hw = m.get("hardware") if isinstance(m.get("hardware"), dict) else {}
+        gpu_raw = hw.get("gpu_name") or hw.get("device_name") or hw.get("gpu") or hw.get("device")
+        gpu_tier = normalize_gpu_tier(gpu_raw)
+
+        total_final_burst += fb
+        total_eval_ds += ed
+        total_lower_bound += lb
+        if comp["multi_burst_proven"]:
+            multi_burst_proven += 1
+
+        for bmap, key in ((by_stage, stage), (by_track, track), (by_gpu, gpu_tier)):
+            b = bmap[key]
+            b["run_count"] += 1
+            b["final_burst_wall_seconds"] += fb
+            b["eval_dataset_wall_seconds"] += ed
+            b["auditable_lower_bound_wall_seconds"] += lb
+
+    def _fin(buckets: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        return {
+            k: {
+                "run_count": int(v["run_count"]),
+                "auditable_lower_bound_wall_seconds": round(float(v["auditable_lower_bound_wall_seconds"]), 2),
+                "auditable_lower_bound_gpu_hours": round(float(v["auditable_lower_bound_wall_seconds"]) / 3600.0, 4),
+                "final_burst_wall_seconds": round(float(v["final_burst_wall_seconds"]), 2),
+                "eval_dataset_wall_seconds": round(float(v["eval_dataset_wall_seconds"]), 2),
+            }
+            for k, v in sorted(buckets.items())
+        }
+
+    # Standalone probe artifacts (separate from run manifests; omit hardware provenance)
+    probes_dir = results_dir / "runs" / "probes"
+    probe_artifacts = 0
+    probe_records = 0
+    probe_wall = 0.0
+    if probes_dir.is_dir():
+        for pf in sorted(probes_dir.glob("*.json")):
+            if pf.name.endswith(".partial.json") or pf.name.endswith(".tmp"):
+                continue
+            try:
+                pdata = json.loads(pf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(pdata, dict) and isinstance(pdata.get("probes"), list):
+                probe_artifacts += 1
+                probe_records += len(pdata["probes"])
+                pw = pdata.get("wall_seconds")
+                if _is_finite_number(pw) and float(pw) >= 0.0:
+                    probe_wall += float(pw)
+
+    return {
+        "metric_kind": "auditable_lower_bound",
+        "double_counting_prevention": "per_run_max_of_final_burst_and_eval_dataset_wall_seconds",
+        "hardware_attribution": "final_burst_manifest_hardware_only",
+        "missing_provenance": list(MISSING_PROVENANCE_NOTES),
+        "total_runs": len(manifests),
+        "multi_burst_proven_runs": multi_burst_proven,
+        "auditable_lower_bound_wall_seconds": round(total_lower_bound, 2),
+        "auditable_lower_bound_gpu_hours": round(total_lower_bound / 3600.0, 4),
+        "final_burst_wall_seconds": round(total_final_burst, 2),
+        "final_burst_gpu_hours": round(total_final_burst / 3600.0, 4),
+        "eval_dataset_wall_seconds": round(total_eval_ds, 2),
+        "eval_dataset_gpu_hours": round(total_eval_ds / 3600.0, 4),
+        "by_stage": _fin(by_stage),
+        "by_track": _fin(by_track),
+        "by_gpu_tier": _fin(by_gpu),
+        "probes": {
+            "artifact_count": probe_artifacts,
+            "probe_count": probe_records,
+            "auditable_lower_bound_wall_seconds": round(probe_wall, 2),
+            "auditable_lower_bound_gpu_hours": round(probe_wall / 3600.0, 4),
+            "hardware_provenance": "unrecorded",
+        },
+    }
+
+
 def _aggregate_track2(
     manifests: List[Dict[str, Any]],
     n_resamples: int = 10000,
@@ -807,7 +917,13 @@ def _aggregate_track2(
             raw[(arm, K)][seed] = ent
 
     for (arm, K), by_seed in sorted(raw.items()):
-        out_k: Dict[str, Any] = {"n_seeds": len(by_seed), "seeds": sorted(by_seed.keys())}
+        is_cliff_vals = [ent.get("is_cliff_probe") for ent in by_seed.values() if "is_cliff_probe" in ent]
+        is_cliff_probe = bool(any(v is True for v in is_cliff_vals)) if is_cliff_vals else False
+        out_k: Dict[str, Any] = {
+            "n_seeds": len(by_seed),
+            "seeds": sorted(by_seed.keys()),
+            "is_cliff_probe": is_cliff_probe,
+        }
         for sub_name in ("gsm8k", "math500", "combined"):
             masks: List[np.ndarray] = []
             accs: List[float] = []
@@ -877,6 +993,32 @@ def _aggregate_track2(
                         ci["ci_high"] = w_hi
                 out_k[sub_name] = ci
         grouped[arm][K] = out_k
+
+    # Annotate full vs restricted-prefix evaluation scope per (arm, K)
+    for arm, k_map in grouped.items():
+        max_gsm = max(
+            (int(v["gsm8k"]["num_examples"]) for v in k_map.values() if isinstance(v.get("gsm8k"), dict) and v["gsm8k"].get("num_examples")),
+            default=0,
+        )
+        max_math = max(
+            (int(v["math500"]["num_examples"]) for v in k_map.values() if isinstance(v.get("math500"), dict) and v["math500"].get("num_examples")),
+            default=0,
+        )
+        for K, ent in k_map.items():
+            ng = int((ent.get("gsm8k") or {}).get("num_examples") or 0)
+            nm = int((ent.get("math500") or {}).get("num_examples") or 0)
+            is_smaller = (max_gsm > 0 and 0 < ng < max_gsm) or (max_math > 0 and 0 < nm < max_math)
+            if is_smaller:
+                ent["eval_scope"] = "restricted_prefix"
+                ent["scope_note"] = (
+                    f"Restricted leading prefix ({ng} GSM8K + {nm} MATH-500 vs full {max_gsm} + {max_math}; "
+                    "level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)"
+                    if (max_math == 200 and nm == 100)
+                    else f"Restricted leading prefix ({ng} GSM8K + {nm} MATH-500 vs full {max_gsm} + {max_math}; excludes tail items)"
+                )
+            else:
+                ent["eval_scope"] = "full"
+                ent["scope_note"] = f"Full evaluation split ({ng} GSM8K + {nm} MATH-500)" if (ng or nm) else "Full evaluation split"
     return grouped
 
 
@@ -893,7 +1035,7 @@ TRACK2_KC5_DATASETS: Tuple[str, ...] = ("combined", "gsm8k", "math500")
 def _extract_track2_seed_maps(
     manifests: List[Dict[str, Any]],
 ) -> Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]]:
-    """Index per-seed correctness masks and accuracies by `(arm, K, dataset) -> seed -> record`."""
+    """Index per-seed correctness masks, counts, and prefix metadata by `(arm, K, dataset) -> seed -> record`."""
     raw_by_arm_seed: Dict[Tuple[str, int], Dict[str, Any]] = {}
     for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
         if m.get("track") != "track2":
@@ -914,6 +1056,8 @@ def _extract_track2_seed_maps(
                 K = int(k_str)
             except (TypeError, ValueError):
                 continue
+            is_cliff_raw = ent.get("is_cliff_probe") if "is_cliff_probe" in ent else None
+            prefix_aligned_raw = ent.get("prefix_aligned") if "prefix_aligned" in ent else None
             for dkey in ("gsm8k", "math500"):
                 sub = ent.get(dkey)
                 if not isinstance(sub, dict):
@@ -922,10 +1066,17 @@ def _extract_track2_seed_maps(
                 acc_v = sub.get("accuracy", sub.get("exact_acc"))
                 if acc_v is None and mk is not None and mk.size > 0:
                     acc_v = float(mk.mean())
-                if mk is not None or _is_finite_number(acc_v):
+                raw_n = sub.get("num_examples")
+                decl_n = int(raw_n) if (_is_finite_number(raw_n) and int(raw_n) >= 0) else None
+                item_ids = sub.get("item_ids", sub.get("example_ids"))
+                if mk is not None or _is_finite_number(acc_v) or decl_n is not None:
                     seed_maps[(arm, K, dkey)][seed] = {
                         "mask": mk if (mk is not None and mk.size > 0) else None,
                         "acc": float(acc_v) if _is_finite_number(acc_v) else None,
+                        "num_examples": decl_n,
+                        "is_cliff_probe": is_cliff_raw,
+                        "prefix_aligned": sub.get("prefix_aligned", prefix_aligned_raw),
+                        "item_ids": list(item_ids) if isinstance(item_ids, list) else None,
                     }
             # Combined dataset (concatenated GSM8K + MATH-500 masks in fixed order)
             comb_masks: List[np.ndarray] = []
@@ -943,8 +1094,272 @@ def _extract_track2_seed_maps(
                 seed_maps[(arm, K, "combined")][seed] = {
                     "mask": comb_mask,
                     "acc": float(comb_acc) if _is_finite_number(comb_acc) else None,
+                    "is_cliff_probe": is_cliff_raw,
+                    "prefix_aligned": prefix_aligned_raw,
                 }
     return seed_maps
+
+
+def _verify_single_dataset_prefix_pair(
+    rec_from: Optional[Dict[str, Any]],
+    rec_to: Optional[Dict[str, Any]],
+) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+    """Verify whether `rec_to` aligns 1-to-1 with a leading prefix of `rec_from` via archived per-item bits."""
+    if not isinstance(rec_from, dict) or not isinstance(rec_to, dict):
+        return False, "missing_dataset_entry", None
+    m_from = rec_from.get("mask")
+    m_to = rec_to.get("mask")
+    if m_from is None or m_to is None or m_from.size == 0 or m_to.size == 0:
+        return False, "missing_per_item_correct_bits", None
+    n_from_decl = rec_from.get("num_examples")
+    n_to_decl = rec_to.get("num_examples")
+    if n_from_decl is not None and int(n_from_decl) != int(m_from.size):
+        return False, "num_examples_mask_length_mismatch_from", None
+    if n_to_decl is not None and int(n_to_decl) != int(m_to.size):
+        return False, "num_examples_mask_length_mismatch_to", None
+    if m_to.size > m_from.size:
+        return False, "target_larger_than_baseline", None
+
+    ids_from = rec_from.get("item_ids")
+    ids_to = rec_to.get("item_ids")
+    if ids_from is not None or ids_to is not None:
+        if ids_from is None or ids_to is None or len(ids_from) < m_to.size or len(ids_to) != m_to.size:
+            return False, "item_id_provenance_incomplete", None
+        if ids_from[: m_to.size] != ids_to:
+            return False, "item_id_prefix_mismatch", None
+
+    if m_to.size < m_from.size:
+        if rec_to.get("is_cliff_probe") is False or rec_to.get("prefix_aligned") is False:
+            return False, "unverifiable_non_prefix_subset", None
+        scope = "matched_prefix"
+    else:
+        if rec_to.get("prefix_aligned") is False:
+            return False, "unverifiable_item_alignment", None
+        scope = "full_matched"
+
+    return True, None, {
+        "before": m_from[: m_to.size],
+        "after": m_to,
+        "full_n_from": int(m_from.size),
+        "matched_n": int(m_to.size),
+        "scope": scope,
+    }
+
+
+def _describe_prefix_limits(
+    dkey: str,
+    matched_n_gsm: int,
+    full_n_gsm: int,
+    matched_n_math: int,
+    full_n_math: int,
+) -> Optional[str]:
+    if dkey == "gsm8k":
+        if 0 < matched_n_gsm < full_n_gsm:
+            return (
+                f"Descriptive matched-prefix comparison on first {matched_n_gsm}/{full_n_gsm} GSM8K items "
+                "(not full-test equivalence)."
+            )
+        return None
+    if dkey == "math500":
+        if 0 < matched_n_math < full_n_math:
+            if full_n_math == 200 and matched_n_math == 100:
+                return (
+                    "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), "
+                    "so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. "
+                    "Descriptive matched-prefix comparison only; not full-test equivalence."
+                )
+            return (
+                f"Restricted easy prefix: first {matched_n_math}/{full_n_math} items of level-ordered MATH-500 eval split "
+                "(excludes harder tail levels). Descriptive matched-prefix comparison only; not full-test equivalence."
+            )
+        return None
+    # combined
+    parts: List[str] = []
+    if 0 < matched_n_gsm < full_n_gsm:
+        parts.append(f"first {matched_n_gsm}/{full_n_gsm} GSM8K")
+    if 0 < matched_n_math < full_n_math:
+        if full_n_math == 200 and matched_n_math == 100:
+            parts.append("first 100/200 MATH-500 (level-ordered: Levels 1-3 only — 40 L1, 40 L2, 20 L3; excludes Levels 4-5)")
+        else:
+            parts.append(f"first {matched_n_math}/{full_n_math} level-ordered MATH-500 (excludes harder tail levels)")
+    if not parts:
+        return None
+    return (
+        "Restricted easy prefix (" + " + ".join(parts) + "). "
+        "Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence."
+    )
+
+
+def _matched_depth_compare(
+    seed_maps: Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]],
+    arm: str,
+    k_from: int,
+    k_to: int,
+    dkey: str,
+    *,
+    n_resamples: int = 10000,
+) -> Optional[Dict[str, Any]]:
+    """Compute truthful within-seed matched-prefix comparison (k_to - k_from), or withhold if unverifiable."""
+    map_from = seed_maps.get((arm, k_from, dkey))
+    map_to = seed_maps.get((arm, k_to, dkey))
+    if not map_from or not map_to:
+        return None
+    common_seeds = sorted(set(map_from.keys()) & set(map_to.keys()))
+    if not common_seeds:
+        return {
+            "verifiable": False,
+            "comparison_scope": "withheld",
+            "is_descriptive_only": True,
+            "withheld_reason": "no_common_seeds_between_depths",
+            "mean": None,
+            "mean_from_matched": None,
+            "mean_to": None,
+            "ci_low": None,
+            "ci_high": None,
+            "mcnemar_p_value": None,
+            "mcnemar": None,
+            "paired": False,
+            "level": "withheld",
+            "matched_n": 0,
+            "full_n_from": 0,
+            "seeds_from": sorted(map_from.keys()),
+            "seeds_to": sorted(map_to.keys()),
+            "paired_seeds": [],
+            "prefix_limits": None,
+        }
+
+    before_parts: List[np.ndarray] = []
+    after_parts: List[np.ndarray] = []
+    scopes: set[str] = set()
+    full_n_gsm = 0
+    matched_n_gsm = 0
+    full_n_math = 0
+    matched_n_math = 0
+
+    for s in common_seeds:
+        if dkey == "combined":
+            ok_g, err_g, pair_g = _verify_single_dataset_prefix_pair(
+                (seed_maps.get((arm, k_from, "gsm8k")) or {}).get(s),
+                (seed_maps.get((arm, k_to, "gsm8k")) or {}).get(s),
+            )
+            ok_m, err_m, pair_m = _verify_single_dataset_prefix_pair(
+                (seed_maps.get((arm, k_from, "math500")) or {}).get(s),
+                (seed_maps.get((arm, k_to, "math500")) or {}).get(s),
+            )
+            if not ok_g or not ok_m or pair_g is None or pair_m is None:
+                reasons = []
+                if not ok_g:
+                    reasons.append(f"gsm8k:{err_g}")
+                if not ok_m:
+                    reasons.append(f"math500:{err_m}")
+                return {
+                    "verifiable": False,
+                    "comparison_scope": "withheld",
+                    "is_descriptive_only": True,
+                    "withheld_reason": "; ".join(reasons),
+                    "mean": None,
+                    "mean_from_matched": None,
+                    "mean_to": None,
+                    "ci_low": None,
+                    "ci_high": None,
+                    "mcnemar_p_value": None,
+                    "mcnemar": None,
+                    "paired": False,
+                    "level": "withheld",
+                    "matched_n": 0,
+                    "full_n_from": 0,
+                    "seeds_from": sorted(map_from.keys()),
+                    "seeds_to": sorted(map_to.keys()),
+                    "paired_seeds": [],
+                    "prefix_limits": None,
+                }
+            before_parts.append(np.concatenate([pair_g["before"], pair_m["before"]]))
+            after_parts.append(np.concatenate([pair_g["after"], pair_m["after"]]))
+            scopes.add(pair_g["scope"])
+            scopes.add(pair_m["scope"])
+            full_n_gsm += pair_g["full_n_from"]
+            matched_n_gsm += pair_g["matched_n"]
+            full_n_math += pair_m["full_n_from"]
+            matched_n_math += pair_m["matched_n"]
+        else:
+            ok, err, pair = _verify_single_dataset_prefix_pair(map_from.get(s), map_to.get(s))
+            if not ok or pair is None:
+                return {
+                    "verifiable": False,
+                    "comparison_scope": "withheld",
+                    "is_descriptive_only": True,
+                    "withheld_reason": str(err or "unverifiable_prefix"),
+                    "mean": None,
+                    "mean_from_matched": None,
+                    "mean_to": None,
+                    "ci_low": None,
+                    "ci_high": None,
+                    "mcnemar_p_value": None,
+                    "mcnemar": None,
+                    "paired": False,
+                    "level": "withheld",
+                    "matched_n": 0,
+                    "full_n_from": 0,
+                    "seeds_from": sorted(map_from.keys()),
+                    "seeds_to": sorted(map_to.keys()),
+                    "paired_seeds": [],
+                    "prefix_limits": None,
+                }
+            before_parts.append(pair["before"])
+            after_parts.append(pair["after"])
+            scopes.add(pair["scope"])
+            if dkey == "gsm8k":
+                full_n_gsm += pair["full_n_from"]
+                matched_n_gsm += pair["matched_n"]
+            else:
+                full_n_math += pair["full_n_from"]
+                matched_n_math += pair["matched_n"]
+
+    arr_before = np.concatenate(before_parts)
+    arr_after = np.concatenate(after_parts)
+    comp_scope = "matched_prefix" if "matched_prefix" in scopes else "full_matched"
+    ci = paired_bootstrap_ci(arr_after, arr_before, n_resamples=n_resamples)
+    mc = exact_mcnemar_test(arr_after, arr_before)
+
+    from_ci = paired_bootstrap_ci(arr_before, n_resamples=n_resamples)
+    n_b = int(arr_before.size)
+    ok_b = int(np.sum(arr_before >= 0.5))
+    wb_lo, wb_hi = wilson_ci(ok_b, n_b)
+    from_ci["wilson_ci_low"] = wb_lo
+    from_ci["wilson_ci_high"] = wb_hi
+    from_ci["num_correct"] = ok_b
+    from_ci["num_examples"] = n_b
+
+    full_n_total = (full_n_gsm + full_n_math) if dkey == "combined" else (full_n_gsm if dkey == "gsm8k" else full_n_math)
+    n_seeds = max(1, len(common_seeds))
+    prefix_limits = _describe_prefix_limits(
+        dkey,
+        matched_n_gsm // n_seeds,
+        full_n_gsm // n_seeds,
+        matched_n_math // n_seeds,
+        full_n_math // n_seeds,
+    )
+
+    ci["verifiable"] = True
+    ci["comparison_scope"] = comp_scope
+    ci["is_descriptive_only"] = comp_scope == "matched_prefix"
+    ci["withheld_reason"] = None
+    ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
+    ci["mcnemar"] = mc
+    ci["level"] = "per_example_matched_prefix" if comp_scope == "matched_prefix" else "per_example_paired"
+    ci["matched_n"] = int(arr_after.size)
+    ci["full_n_from"] = int(full_n_total)
+    ci["mean_from_matched"] = round(float(arr_before.mean()), 6)
+    ci["mean_to"] = round(float(arr_after.mean()), 6)
+    ci["from_matched_stats"] = from_ci
+    ci["seeds_a"] = sorted(map_to.keys())
+    ci["seeds_b"] = sorted(map_from.keys())
+    ci["paired_seeds"] = common_seeds
+    ci["all_seeds_mean_a"] = ci["mean_to"]
+    ci["all_seeds_mean_b"] = ci["mean_from_matched"]
+    ci["all_seeds_delta"] = ci["mean"]
+    ci["prefix_limits"] = prefix_limits
+    return ci
 
 
 def _paired_compare_seed_maps(
@@ -1073,42 +1488,85 @@ def _compute_track2_kc5_stats(
             by_k_comp[str(K)] = by_ds
         paired_comparisons[f"vs_{baseline}"] = by_k_comp
 
-    # Overthinking-cliff metrics for every present Track-2 arm
+    # Overthinking-cliff metrics for every present Track-2 arm (strict matched-prefix / withhold when unverifiable)
     overthinking_cliff: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    matched_prefix_comparison: Dict[str, Dict[str, Any]] = {}
     for arm in arms_present:
         arm_cliff: Dict[str, Dict[str, Any]] = {}
+        arm_mp: Dict[str, Any] = {}
         for dkey in TRACK2_KC5_DATASETS:
-            d_k12_k4 = _paired_compare_seed_maps(
-                seed_maps.get((arm, 12, dkey)),
-                seed_maps.get((arm, 4, dkey)),
+            d_k12_k4 = _matched_depth_compare(
+                seed_maps,
+                arm,
+                4,
+                12,
+                dkey,
                 n_resamples=n_resamples,
             )
-            d_k16_k4 = _paired_compare_seed_maps(
-                seed_maps.get((arm, 16, dkey)),
-                seed_maps.get((arm, 4, dkey)),
+            d_k16_k4 = _matched_depth_compare(
+                seed_maps,
+                arm,
+                4,
+                16,
+                dkey,
                 n_resamples=n_resamples,
             )
-            d_k16_k8 = _paired_compare_seed_maps(
-                seed_maps.get((arm, 16, dkey)),
-                seed_maps.get((arm, 8, dkey)),
+            d_k16_k8 = _matched_depth_compare(
+                seed_maps,
+                arm,
+                8,
+                16,
+                dkey,
                 n_resamples=n_resamples,
             )
-            drop_8_16 = (
-                round(-float(d_k16_k8["all_seeds_delta"]), 6)
-                if (d_k16_k8 is not None and _is_finite_number(d_k16_k8.get("all_seeds_delta")))
-                else (
-                    round(-float(d_k16_k8["mean"]), 6)
-                    if (d_k16_k8 is not None and _is_finite_number(d_k16_k8.get("mean")))
-                    else None
-                )
-            )
+            if isinstance(d_k16_k8, dict) and d_k16_k8.get("verifiable") is True and _is_finite_number(d_k16_k8.get("mean")):
+                drop_8_16: Optional[float] = round(-float(d_k16_k8["mean"]), 6)
+                comp_scope = str(d_k16_k8.get("comparison_scope", "full_matched"))
+                verifiable_8_16 = True
+                withheld_reason = None
+                prefix_limits = d_k16_k8.get("prefix_limits")
+            elif isinstance(d_k16_k8, dict):
+                drop_8_16 = None
+                comp_scope = "withheld"
+                verifiable_8_16 = False
+                withheld_reason = d_k16_k8.get("withheld_reason")
+                prefix_limits = None
+            else:
+                drop_8_16 = None
+                comp_scope = "pending"
+                verifiable_8_16 = False
+                withheld_reason = None
+                prefix_limits = None
+
             arm_cliff[dkey] = {
                 "delta_k12_vs_k4": d_k12_k4,
                 "delta_k16_vs_k4": d_k16_k4,
                 "delta_k16_vs_k8": d_k16_k8,
                 "overthinking_drop_k8_to_k16": drop_8_16,
+                "verifiable": verifiable_8_16,
+                "comparison_scope": comp_scope,
+                "is_descriptive_only": comp_scope == "matched_prefix",
+                "withheld_reason": withheld_reason,
+                "prefix_limits": prefix_limits,
+            }
+            arm_mp[dkey] = {
+                "verifiable": verifiable_8_16,
+                "comparison_scope": comp_scope,
+                "is_descriptive_only": comp_scope == "matched_prefix",
+                "withheld_reason": withheld_reason,
+                "matched_n": d_k16_k8.get("matched_n", 0) if isinstance(d_k16_k8, dict) else 0,
+                "full_n_k8": d_k16_k8.get("full_n_from", 0) if isinstance(d_k16_k8, dict) else 0,
+                "k8_matched_acc": d_k16_k8.get("mean_from_matched") if isinstance(d_k16_k8, dict) else None,
+                "k16_acc": d_k16_k8.get("mean_to") if isinstance(d_k16_k8, dict) else None,
+                "delta_k16_vs_k8": d_k16_k8.get("mean") if (isinstance(d_k16_k8, dict) and verifiable_8_16) else None,
+                "overthinking_drop_k8_to_k16": drop_8_16,
+                "ci_low": d_k16_k8.get("ci_low") if (isinstance(d_k16_k8, dict) and verifiable_8_16) else None,
+                "ci_high": d_k16_k8.get("ci_high") if (isinstance(d_k16_k8, dict) and verifiable_8_16) else None,
+                "mcnemar_p_value": d_k16_k8.get("mcnemar_p_value") if (isinstance(d_k16_k8, dict) and verifiable_8_16) else None,
+                "prefix_limits": prefix_limits,
             }
         overthinking_cliff[arm] = arm_cliff
+        matched_prefix_comparison[arm] = arm_mp
 
     # Pre-registered KC-5 adjudication
     min_delta = 0.02
@@ -1116,6 +1574,8 @@ def _compute_track2_kc5_stats(
 
     def _comp_delta(comp: Optional[Dict[str, Any]]) -> Optional[float]:
         if not isinstance(comp, dict):
+            return None
+        if comp.get("verifiable") is False:
             return None
         v = comp.get("all_seeds_delta", comp.get("mean"))
         return float(v) if _is_finite_number(v) else None
@@ -1148,6 +1608,13 @@ def _compute_track2_kc5_stats(
 
     syn_cliff_comb = (overthinking_cliff.get("synaploop_causal") or {}).get("combined") or {}
     cliff_drop_8_16 = syn_cliff_comb.get("overthinking_drop_k8_to_k16")
+    cliff_drop_scope = syn_cliff_comb.get("comparison_scope", "pending")
+    cliff_drop_withheld_reason = syn_cliff_comb.get("withheld_reason")
+    cliff_drop_matched_n = (
+        syn_cliff_comb["delta_k16_vs_k8"].get("matched_n")
+        if isinstance(syn_cliff_comb.get("delta_k16_vs_k8"), dict)
+        else None
+    )
     cliff_drop_ok = (float(cliff_drop_8_16) <= max_cliff_drop) if _is_finite_number(cliff_drop_8_16) else None
 
     syn_d12_k4 = _comp_delta(syn_cliff_comb.get("delta_k12_vs_k4"))
@@ -1163,14 +1630,22 @@ def _compute_track2_kc5_stats(
     if k16_beats_rld is None:
         missing_reqs.append("synaploop_causal_vs_rld@K=16")
     if cliff_drop_ok is None:
-        missing_reqs.append("synaploop_causal_cliff@K=8->16")
+        if cliff_drop_scope == "withheld":
+            missing_reqs.append(f"synaploop_causal_cliff_withheld@K=8->16({cliff_drop_withheld_reason})")
+        else:
+            missing_reqs.append("synaploop_causal_cliff@K=8->16")
 
     if not missing_reqs:
         if k12_pass and k16_pass and cliff_drop_ok:
             verdict = "PASS"
+            scope_note = (
+                f" (descriptive matched-prefix N={cliff_drop_matched_n})"
+                if cliff_drop_scope == "matched_prefix"
+                else ""
+            )
             reason = (
                 "synaploop_causal beat both vanilla and rld by >= +2.0% at K=12 and K=16 "
-                f"with K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% <= 3.0%."
+                f"with K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% <= 3.0%{scope_note}."
             )
         else:
             verdict = "FAIL"
@@ -1180,7 +1655,8 @@ def _compute_track2_kc5_stats(
             if not k16_pass:
                 failed_parts.append("K=16 margin < +2.0% vs vanilla/rld")
             if not cliff_drop_ok:
-                failed_parts.append(f"K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% > 3.0%")
+                scope_lbl = "matched-prefix " if cliff_drop_scope == "matched_prefix" else ""
+                failed_parts.append(f"{scope_lbl}K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% > 3.0%")
             reason = "Failed KC-5 criteria: " + "; ".join(failed_parts) + "."
     else:
         verdict = "PENDING"
@@ -1203,6 +1679,7 @@ def _compute_track2_kc5_stats(
         "arms_missing": arms_missing,
         "paired_comparisons": paired_comparisons,
         "overthinking_cliff": overthinking_cliff,
+        "matched_prefix_comparison": matched_prefix_comparison,
         "adjudication": {
             "k12_beats_vanilla": k12_beats_van,
             "k12_beats_rld": k12_beats_rld,
@@ -1211,6 +1688,9 @@ def _compute_track2_kc5_stats(
             "k16_beats_rld": k16_beats_rld,
             "k16_pass": k16_pass,
             "overthinking_drop_k8_to_k16": cliff_drop_8_16,
+            "overthinking_drop_scope": cliff_drop_scope,
+            "overthinking_drop_matched_n": cliff_drop_matched_n,
+            "overthinking_drop_withheld_reason": cliff_drop_withheld_reason,
             "cliff_drop_ok": cliff_drop_ok,
             "delta_k12_vs_k4": syn_d12_k4,
             "delta_k16_vs_k4": syn_d16_k4,
@@ -1231,21 +1711,44 @@ def _write_markdown_tables(
     kc5_track2: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Write strictly GFM-safe Markdown results tables and Kill-Criteria scoreboard."""
-    total_gpu_h = float(compute_gpu_hours.get("total_gpu_hours", 0.0))
-    total_wall_s = float(compute_gpu_hours.get("total_wall_seconds", 0.0))
+    lb_gpu_h = float(compute_gpu_hours.get("auditable_lower_bound_gpu_hours", 0.0))
+    lb_wall_s = float(compute_gpu_hours.get("auditable_lower_bound_wall_seconds", 0.0))
+    fb_wall_s = float(compute_gpu_hours.get("final_burst_wall_seconds", 0.0))
+    fb_gpu_h = float(compute_gpu_hours.get("final_burst_gpu_hours", 0.0))
+    ed_wall_s = float(compute_gpu_hours.get("eval_dataset_wall_seconds", 0.0))
+    ed_gpu_h = float(compute_gpu_hours.get("eval_dataset_gpu_hours", 0.0))
+    probes_comp = compute_gpu_hours.get("probes") or {}
+    probe_wall_s = float(probes_comp.get("auditable_lower_bound_wall_seconds", 0.0))
+    probe_gpu_h = float(probes_comp.get("auditable_lower_bound_gpu_hours", 0.0))
+
     lines: List[str] = [
         "# SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard",
         "",
         f"- Generated UTC: `{_utc_now()}`",
         f"- Git SHA: `{get_git_sha(REPO_ROOT)}`",
         f"- Manifests Compiled: `{manifest_count}`",
-        f"- Total GPU-Hours Logged: `{total_gpu_h:.2f} h` (`{total_wall_s:,.2f} s` across `{manifest_count}` manifests)",
-        "",
-        "## Pre-Registered Kill-Criteria Scoreboard",
-        "",
-        "| Criterion | Verdict | Key Metric / Delta |",
-        "|---|---|---|",
+        (
+            f"- Auditable Compute Lower Bound (Run Manifests): `>= {lb_gpu_h:.2f} GPU-h` "
+            f"(`>= {lb_wall_s:,.2f} s` across `{manifest_count}` manifests via per-run `max(final_burst, eval_dataset)`; "
+            f"final-burst sum `{fb_wall_s:,.2f} s` / `{fb_gpu_h:.2f} h`; "
+            f"cumulative eval-dataset sum `{ed_wall_s:,.2f} s` / `{ed_gpu_h:.2f} h`; "
+            f"not total compute — pre-resume Track-1 bursts, Track-2 training/startup bursts, and per-burst hardware changes are unrecorded)"
+        ),
     ]
+    if probe_wall_s > 0.0:
+        lines.append(
+            f"- Standalone Stage A4 Probe Artifact Lower Bound: `>= {probe_gpu_h:.2f} h` "
+            f"(`{probe_wall_s:,.2f} s`; hardware provenance unrecorded; excluded from run-manifest sum above)"
+        )
+    lines.extend(
+        [
+            "",
+            "## Pre-Registered Kill-Criteria Scoreboard",
+            "",
+            "| Criterion | Verdict | Key Metric / Delta |",
+            "|---|---|---|",
+        ]
+    )
     kc_rows: List[Tuple[str, Dict[str, Any]]] = [
         ("Early Gate (Stage A1) — Attempt 1", kill_criteria["early_gate_a1"]),
     ]
@@ -1295,7 +1798,15 @@ def _write_markdown_tables(
             detail = f"offdiag cos(k>=2)={cos_s}, shuffle_drop={_pct_str(sd)}"
         elif "overthinking_drop_k8_to_k16" in obj:
             cd = obj.get("overthinking_drop_k8_to_k16")
-            detail = f"K=8->16 drop={_pct_str(cd)}"
+            scope = obj.get("overthinking_drop_scope")
+            mn = obj.get("overthinking_drop_matched_n")
+            if scope == "withheld":
+                detail = "K=8->16 drop=WITHHELD (unverifiable prefix alignment)"
+            elif scope == "matched_prefix":
+                n_tag = f"N={mn} restricted easy prefix" if mn else "restricted easy prefix"
+                detail = f"matched-prefix K=8->16 drop={_pct_str(cd)} ({n_tag}, descriptive)"
+            else:
+                detail = f"K=8->16 drop={_pct_str(cd)}"
         elif "slices" in obj:
             statuses = ", ".join(f"{k}:{v.get('status', 'PENDING')}" for k, v in obj["slices"].items())
             detail = statuses or "—"
@@ -1355,7 +1866,18 @@ def _write_markdown_tables(
         if not ks:
             lines.append("_No Track 2 K-depth entries found yet._")
         else:
-            header = "| Arm | Seeds | " + " | ".join(f"K={k} (GSM8K / MATH-500)" for k in ks) + " |"
+            has_prefix_k16 = any(
+                (km.get(16) or {}).get("eval_scope") == "restricted_prefix"
+                for km in track2.values()
+            )
+            def _k_col_hdr(k_val: int) -> str:
+                if has_prefix_k16 and k_val == 16:
+                    return "K=16 Restricted Prefix (GSM8K / MATH-500)"
+                if has_prefix_k16 and k_val in (4, 8, 12):
+                    return f"K={k_val} Full (GSM8K / MATH-500)"
+                return f"K={k_val} (GSM8K / MATH-500)"
+
+            header = "| Arm | Seeds | " + " | ".join(_k_col_hdr(k) for k in ks) + " |"
             sep = "|---|---:|" + "|".join(["---"] * len(ks)) + "|"
             lines.extend([header, sep])
             for arm in sort_arms(list(track2.keys()), TRACK2_ARM_ORDER):
@@ -1375,26 +1897,121 @@ def _write_markdown_tables(
                     f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {n_s} | " + " | ".join(cells) + " |"
                 )
 
+            if has_prefix_k16:
+                lines.extend(
+                    [
+                        "",
+                        "_Scope note: K=4, 8, 12 evaluate the full split (300 GSM8K + 200 MATH-500 balanced Levels 1-5), "
+                        "whereas K=16 evaluates a restricted leading prefix (150 GSM8K + 100 MATH-500). Because "
+                        "`math500_eval.jsonl` is ordered by difficulty level (40/level), the first 100 MATH-500 items "
+                        "cover only easier Levels 1-3 (40 L1 + 40 L2 + 20 L3) and exclude Levels 4-5. Direct full-vs-prefix "
+                        "differences are invalid; K=8->16 comparisons below use matched-prefix per-item bitstrings where verifiable._",
+                    ]
+                )
+
             if isinstance(kc5_track2, dict):
                 cliff_map = kc5_track2.get("overthinking_cliff") or {}
                 if cliff_map:
+                    any_prefix_cliff = any(
+                        ((cliff_map.get(a) or {}).get("combined") or {}).get("comparison_scope") == "matched_prefix"
+                        for a in cliff_map
+                    )
                     lines.extend(
                         [
                             "",
-                            "### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)",
+                            (
+                                "### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI — Descriptive Matched Prefix at K=16)"
+                                if any_prefix_cliff
+                                else "### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)"
+                            ),
                             "",
-                            "| Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |",
-                            "|---|---|---|---|",
+                            (
+                                "| Arm | Delta K=12 vs K=4 (Full) | Delta K=16 vs K=4 (Matched Prefix) | K=8 -> K=16 Drop (Matched Prefix) | Scope |"
+                                if any_prefix_cliff
+                                else "| Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |"
+                            ),
+                            ("|---|---|---|---|---|" if any_prefix_cliff else "|---|---|---|---|"),
                         ]
                     )
                     for arm in sort_arms(list(cliff_map.keys()), TRACK2_ARM_ORDER):
                         c_ent = (cliff_map.get(arm) or {}).get("combined") or {}
-                        d12 = _pct_ci_str(c_ent.get("delta_k12_vs_k4"), decimals=2)
-                        d16 = _pct_ci_str(c_ent.get("delta_k16_vs_k4"), decimals=2)
-                        drop = _pct_str(c_ent.get("overthinking_drop_k8_to_k16"), decimals=2)
+                        d12_obj = c_ent.get("delta_k12_vs_k4")
+                        d16_obj = c_ent.get("delta_k16_vs_k4")
+                        d12 = "WITHHELD" if (isinstance(d12_obj, dict) and d12_obj.get("verifiable") is False) else _pct_ci_str(d12_obj, decimals=2)
+                        d16 = "WITHHELD" if (isinstance(d16_obj, dict) and d16_obj.get("verifiable") is False) else _pct_ci_str(d16_obj, decimals=2)
+                        c_scope = c_ent.get("comparison_scope")
+                        if c_scope == "withheld":
+                            drop = "WITHHELD"
+                        else:
+                            drop = _pct_str(c_ent.get("overthinking_drop_k8_to_k16"), decimals=2)
+                        if any_prefix_cliff:
+                            d8_obj = c_ent.get("delta_k16_vs_k8") or {}
+                            mn = d8_obj.get("matched_n")
+                            scope_lbl = (
+                                f"Matched prefix (N={mn}, descriptive)"
+                                if c_scope == "matched_prefix" and mn
+                                else ("Withheld (unverifiable)" if c_scope == "withheld" else "Full matched")
+                            )
+                            lines.append(
+                                f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(d12)} | "
+                                f"{_gfm_cell(d16)} | {_gfm_cell(drop)} | {_gfm_cell(scope_lbl)} |"
+                            )
+                        else:
+                            lines.append(
+                                f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(d12)} | "
+                                f"{_gfm_cell(d16)} | {_gfm_cell(drop)} |"
+                            )
+
+                mp_map = kc5_track2.get("matched_prefix_comparison") or {}
+                has_prefix_rows = any(
+                    ((mp_map.get(a) or {}).get("combined") or {}).get("comparison_scope") in ("matched_prefix", "withheld")
+                    for a in mp_map
+                )
+                if has_prefix_rows:
+                    lines.extend(
+                        [
+                            "",
+                            "### Track 2 Descriptive Matched-Prefix K=8 -> K=16 Breakdown (Archived Per-Item Evidence)",
+                            "",
+                            "| Arm | K=8 Matched Prefix (GSM8K / MATH-500 / Comb) | K=16 Prefix (GSM8K / MATH-500 / Comb) | Matched-Prefix Delta (95% CI, McNemar p) | Status |",
+                            "|---|---|---|---|---|",
+                        ]
+                    )
+                    for arm in sort_arms(list(mp_map.keys()), TRACK2_ARM_ORDER):
+                        arm_mp = mp_map.get(arm) or {}
+                        c_mp = arm_mp.get("combined") or {}
+                        g_mp = arm_mp.get("gsm8k") or {}
+                        m_mp = arm_mp.get("math500") or {}
+                        if c_mp.get("verifiable") is True:
+                            k8_s = (
+                                f"{_pct_str(g_mp.get('k8_matched_acc'))} / "
+                                f"{_pct_str(m_mp.get('k8_matched_acc'))} / "
+                                f"{_pct_str(c_mp.get('k8_matched_acc'))}"
+                            )
+                            k16_s = (
+                                f"{_pct_str(g_mp.get('k16_acc'))} / "
+                                f"{_pct_str(m_mp.get('k16_acc'))} / "
+                                f"{_pct_str(c_mp.get('k16_acc'))}"
+                            )
+                            ci_obj = {
+                                "mean": c_mp.get("delta_k16_vs_k8"),
+                                "ci_low": c_mp.get("ci_low"),
+                                "ci_high": c_mp.get("ci_high"),
+                            }
+                            delta_s = f"{_pct_ci_str(ci_obj)} (p={_fmt_pvalue(c_mp.get('mcnemar_p_value'))})"
+                            status_s = (
+                                f"Descriptive (N={c_mp.get('matched_n')}; L1-3 MATH-500 only)"
+                                if c_mp.get("comparison_scope") == "matched_prefix"
+                                else f"Full matched (N={c_mp.get('matched_n')})"
+                            )
+                        else:
+                            k8_s = "WITHHELD"
+                            k16_s = "WITHHELD"
+                            delta_s = "WITHHELD"
+                            status_s = f"Withheld ({c_mp.get('withheld_reason') or 'unverifiable'})"
                         lines.append(
-                            f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(d12)} | "
-                            f"{_gfm_cell(d16)} | {_gfm_cell(drop)} |"
+                            f"| {_gfm_cell(ARM_LABELS.get(arm, arm))} | {_gfm_cell(k8_s)} | "
+                            f"{_gfm_cell(k16_s)} | {_gfm_cell(delta_s)} | {_gfm_cell(status_s)} |"
                         )
 
                 paired_map = kc5_track2.get("paired_comparisons") or {}
@@ -2026,15 +2643,22 @@ def _plot_fig2_ablation_and_backtracking(
     return paths
 
 
-def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path, Path]:
-    """Fig 3: ByteDance/Ouro-1.4B GSM8K & MATH-500 accuracy across K in {4, 8, 12, 16} with 95% CIs."""
+def _plot_fig3_track2_ouro(
+    track2: Dict[str, Any],
+    out_base: Path,
+    *,
+    kc5_track2: Optional[Dict[str, Any]] = None,
+) -> Tuple[Path, Path]:
+    """Fig 3: ByteDance/Ouro-1.4B GSM8K & MATH-500 accuracy with strict full-vs-prefix visual separation.
+
+    When K=16 evaluates a smaller restricted prefix (e.g., 150 GSM8K + 100 MATH-500 Levels 1-3 vs full
+    300 GSM8K + 200 MATH-500 Levels 1-5 at K=4,8,12), renders a 2x2 figure separating:
+      - Row 1: Full evaluation sweep across K in {4, 8, 12} (never connected to restricted K=16)
+      - Row 2: Descriptive matched-prefix K=8 -> K=16 comparison from archived per-item bitstrings
+               (explicitly labeled as restricted easy prefix/limits, or withheld if unverifiable)
+    When all K share identical evaluation counts, renders the clean 1x2 full-sweep layout.
+    """
     apply_publication_style()
-    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.9), constrained_layout=True)
-    panels = [
-        ("gsm8k", "(a) GSM8K — Overthinking-Cliff Sweep"),
-        ("math500", "(b) MATH-500 — Overthinking-Cliff Sweep"),
-    ]
-    k_ticks = [4, 8, 12, 16]
 
     present_any_arms = sort_arms(
         [
@@ -2049,6 +2673,298 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
         TRACK2_ARM_ORDER,
     )
     missing_arms = [a for a in TRACK2_ARM_ORDER if a not in present_any_arms]
+
+    has_prefix_split = any(
+        isinstance(km.get(16), dict) and km[16].get("eval_scope") == "restricted_prefix"
+        for km in track2.values()
+    )
+
+    def _ci_bounds_pct(rec: Dict[str, Any]) -> Tuple[float, float, float]:
+        m_val = 100.0 * float(rec["mean"])
+        c_lo = rec.get("ci_low")
+        c_hi = rec.get("ci_high")
+        w_lo = rec.get("wilson_ci_low")
+        w_hi = rec.get("wilson_ci_high")
+        if not (_is_finite_number(c_lo) and _is_finite_number(c_hi)) or (
+            float(c_lo) == float(c_hi) and _is_finite_number(w_lo) and _is_finite_number(w_hi)
+        ):
+            lo_v = 100.0 * float(w_lo) if _is_finite_number(w_lo) else m_val
+            hi_v = 100.0 * float(w_hi) if _is_finite_number(w_hi) else m_val
+        else:
+            lo_v = 100.0 * float(c_lo)
+            hi_v = 100.0 * float(c_hi)
+        return m_val, lo_v, hi_v
+
+    if has_prefix_split:
+        fig, axes_grid = plt.subplots(2, 2, figsize=(13.2, 8.8), constrained_layout=True)
+        top_axes = [axes_grid[0, 0], axes_grid[0, 1]]
+        bot_axes = [axes_grid[1, 0], axes_grid[1, 1]]
+        all_axes = list(axes_grid.ravel())
+
+        # Determine exact full & prefix counts for truthful panel titles
+        full_n_by_ds: Dict[str, int] = {}
+        pref_n_by_ds: Dict[str, int] = {}
+        for dkey in ("gsm8k", "math500"):
+            full_n_by_ds[dkey] = max(
+                (
+                    int(ent[dkey]["num_examples"])
+                    for km in track2.values()
+                    for k_val, ent in km.items()
+                    if k_val != 16 and isinstance(ent.get(dkey), dict) and ent[dkey].get("num_examples")
+                ),
+                default=0,
+            )
+            pref_n_by_ds[dkey] = max(
+                (
+                    int(km[16][dkey]["num_examples"])
+                    for km in track2.values()
+                    if 16 in km and isinstance(km[16].get(dkey), dict) and km[16][dkey].get("num_examples")
+                ),
+                default=0,
+            )
+
+        top_specs = [
+            ("gsm8k", f"(a) GSM8K — Full Eval (N = {full_n_by_ds['gsm8k']}, K = 4, 8, 12)"),
+            (
+                "math500",
+                f"(b) MATH-500 — Full Eval (N = {full_n_by_ds['math500']}, Levels 1–5, K = 4, 8, 12)"
+                if full_n_by_ds["math500"] == 200
+                else f"(b) MATH-500 — Full Eval (N = {full_n_by_ds['math500']}, K = 4, 8, 12)",
+            ),
+        ]
+        bot_specs = [
+            ("gsm8k", f"(c) GSM8K — Descriptive Matched Prefix (First N = {pref_n_by_ds['gsm8k']}, K = 8 → 16)"),
+            (
+                "math500",
+                f"(d) MATH-500 — Restricted Easy Prefix (First N = {pref_n_by_ds['math500']}: Levels 1–3 Only)"
+                if (full_n_by_ds["math500"] == 200 and pref_n_by_ds["math500"] == 100)
+                else f"(d) MATH-500 — Restricted Easy Prefix (First N = {pref_n_by_ds['math500']}, K = 8 → 16)",
+            ),
+        ]
+
+        # Row 0: Full evaluation sweep ONLY (K in {4, 8, 12}; never joined to restricted K=16)
+        for ax, (dkey, title) in zip(top_axes, top_specs):
+            ax.set_title(title, pad=9, fontsize=10.0)
+            arm_list = sort_arms(
+                [
+                    a
+                    for a, km in track2.items()
+                    if any(
+                        k_val != 16 and dkey in ent and _is_finite_number(ent[dkey].get("mean"))
+                        for k_val, ent in km.items()
+                    )
+                ],
+                TRACK2_ARM_ORDER,
+            )
+            if not arm_list:
+                draw_empty_state(ax, "Pending Full-Split Track 2 Runs", "K in {4, 8, 12} full evaluation")
+                continue
+            style_axes(ax)
+            ax.set_xlabel("Recurrent UT Steps $K$ (Full Eval Split)")
+            ax.set_ylabel("Accuracy (%)")
+            ax.axvspan(8.0, 12.6, color="#FFF4E6", alpha=0.55, zorder=0)
+            ax.axvline(8.0, color=OKABE_ITO["orange"], linestyle=":", linewidth=1.2, zorder=1)
+
+            max_hi = 0.0
+            min_lo = 100.0
+            n_arm_panel = len(arm_list)
+            dodge_step = 0.12 if n_arm_panel > 1 else 0.0
+            for idx, arm in enumerate(arm_list):
+                k_map = track2[arm]
+                ks = sorted(
+                    k for k, v in k_map.items() if k != 16 and dkey in v and _is_finite_number(v[dkey].get("mean"))
+                )
+                if not ks:
+                    continue
+                ys, lo, hi = [], [], []
+                for k in ks:
+                    m_v, lo_v, hi_v = _ci_bounds_pct(k_map[k][dkey])
+                    ys.append(m_v)
+                    lo.append(lo_v)
+                    hi.append(hi_v)
+                err_lo = [max(0.0, y - l) for y, l in zip(ys, lo)]
+                err_hi = [max(0.0, h - y) for y, h in zip(ys, hi)]
+                max_hi = max(max_hi, max(hi))
+                min_lo = min(min_lo, min(lo))
+                dx = (idx - (n_arm_panel - 1) / 2.0) * dodge_step
+                ks_x = [float(k) + dx for k in ks]
+                st = get_arm_style(arm, idx)
+                ax.errorbar(
+                    ks_x,
+                    ys,
+                    yerr=[err_lo, err_hi],
+                    label=st.label,
+                    color=st.color,
+                    linestyle=st.linestyle if len(ks) > 1 else "none",
+                    marker=st.marker,
+                    linewidth=st.linewidth,
+                    markersize=st.markersize,
+                    markeredgecolor="white",
+                    markeredgewidth=0.6,
+                    capsize=3.0,
+                    capthick=0.95,
+                    elinewidth=1.1,
+                    zorder=st.zorder,
+                )
+                if len(ks) >= 2:
+                    ax.fill_between(
+                        ks_x, lo, hi, color=st.color, alpha=0.10, linewidth=0.0, zorder=max(1, st.zorder - 2)
+                    )
+            ax.set_xticks([4, 8, 12])
+            ax.set_xlim(3.2, 12.9)
+            span = max(20.0, max_hi - min_lo)
+            y_lo = max(-2.0, math.floor((min_lo - max(8.0, 0.14 * span)) / 5.0) * 5.0) if min_lo > 12.0 else -2.0
+            y_hi = min(108.0, max(30.0, math.ceil((max_hi + max(14.0, 0.24 * span)) / 5.0) * 5.0))
+            ax.set_ylim(y_lo, y_hi)
+            badge = (
+                "Full split (N=300); OOD zone K > 8"
+                if dkey == "gsm8k"
+                else "Full split (N=200, L1–5); OOD K > 8"
+            )
+            ax.text(
+                0.97,
+                0.96,
+                badge,
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=7.5,
+                color=OKABE_ITO["vermilion"],
+                bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": OKABE_ITO["orange"], "alpha": 0.92},
+            )
+
+        # Row 1: Descriptive matched-prefix K=8 -> K=16 comparison (ONLY where verifiable; else withheld)
+        cliff_map = (kc5_track2 or {}).get("overthinking_cliff") or {}
+        for ax, (dkey, title) in zip(bot_axes, bot_specs):
+            ax.set_title(title, pad=9, fontsize=10.0)
+            verifiable_arms = [
+                a
+                for a in sort_arms(list(cliff_map.keys()), TRACK2_ARM_ORDER)
+                if isinstance(((cliff_map.get(a) or {}).get(dkey) or {}).get("delta_k16_vs_k8"), dict)
+                and cliff_map[a][dkey]["delta_k16_vs_k8"].get("verifiable") is True
+                and isinstance(cliff_map[a][dkey]["delta_k16_vs_k8"].get("from_matched_stats"), dict)
+                and 16 in track2.get(a, {})
+                and dkey in track2[a][16]
+            ]
+            if not verifiable_arms:
+                draw_empty_state(
+                    ax,
+                    "Matched-Prefix K=8 → 16 Withheld",
+                    "Archived per-item prefix alignment could not be verified;\n"
+                    "unmatched full-vs-prefix comparison intentionally withheld",
+                    accent_color=OKABE_ITO["vermilion"],
+                )
+                continue
+
+            style_axes(ax)
+            ax.set_xlabel("Matched-Prefix Depth Comparison (Same Leading Items)")
+            ax.set_ylabel("Accuracy (%)")
+            ax.axvspan(8.0, 17.4, color="#FDECE4", alpha=0.35, zorder=0)
+            ax.axvline(8.0, color=OKABE_ITO["vermilion"], linestyle=":", linewidth=1.1, zorder=1)
+
+            max_hi = 0.0
+            min_lo = 100.0
+            n_v = len(verifiable_arms)
+            dodge_step = 0.22 if n_v > 1 else 0.0
+            for idx, arm in enumerate(verifiable_arms):
+                d_obj = cliff_map[arm][dkey]["delta_k16_vs_k8"]
+                rec8 = d_obj["from_matched_stats"]
+                rec16 = track2[arm][16][dkey]
+                y8, lo8, hi8 = _ci_bounds_pct(rec8)
+                y16, lo16, hi16 = _ci_bounds_pct(rec16)
+                ys = [y8, y16]
+                lo = [lo8, lo16]
+                hi = [hi8, hi16]
+                err_lo = [max(0.0, y - l) for y, l in zip(ys, lo)]
+                err_hi = [max(0.0, h - y) for y, h in zip(ys, hi)]
+                max_hi = max(max_hi, max(hi))
+                min_lo = min(min_lo, min(lo))
+                dx = (idx - (n_v - 1) / 2.0) * dodge_step
+                xs = [8.0 + dx, 16.0 + dx]
+                st = get_arm_style(arm, idx)
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=[err_lo, err_hi],
+                    label=st.label,
+                    color=st.color,
+                    linestyle="--",
+                    marker=st.marker,
+                    markerfacecolor="white",
+                    markeredgecolor=st.color,
+                    markeredgewidth=1.45,
+                    linewidth=st.linewidth,
+                    markersize=st.markersize + 0.4,
+                    capsize=3.0,
+                    capthick=0.95,
+                    elinewidth=1.1,
+                    zorder=st.zorder,
+                )
+            ax.set_xticks([8, 16])
+            ax.set_xticklabels(["K=8\n(Matched Prefix)", "K=16\n(Cliff Prefix)"])
+            ax.set_xlim(6.2, 17.8)
+            span = max(20.0, max_hi - min_lo)
+            y_lo = -3.0
+            y_hi = min(112.0, max(32.0, math.ceil((max_hi + max(16.0, 0.25 * span)) / 5.0) * 5.0))
+            ax.set_ylim(y_lo, y_hi)
+            lim_badge = (
+                f"Descriptive prefix (first N={pref_n_by_ds['gsm8k']})\nOpen markers: not full-test equivalence"
+                if dkey == "gsm8k"
+                else (
+                    f"Restricted easy prefix (first N={pref_n_by_ds['math500']}: L1–3)\nExcludes Levels 4–5; descriptive only"
+                    if (full_n_by_ds["math500"] == 200 and pref_n_by_ds["math500"] == 100)
+                    else f"Restricted prefix (first N={pref_n_by_ds['math500']})\nExcludes harder tail; descriptive only"
+                )
+            )
+            ax.text(
+                0.97,
+                0.96,
+                lim_badge,
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=7.3,
+                color=OKABE_ITO["vermilion"],
+                bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": OKABE_ITO["vermilion"], "alpha": 0.94},
+            )
+
+        handles, labels = collect_unique_legend_handles(all_axes)
+        if handles:
+            leg_kwargs: Dict[str, Any] = {
+                "loc": "outside lower center",
+                "ncol": min(5, max(1, len(handles))),
+                "frameon": False,
+                "fontsize": 8.4,
+                "handlelength": 2.4,
+            }
+            if missing_arms:
+                still_running_str = ", ".join(ARM_LABELS.get(a, a) for a in missing_arms)
+                leg_kwargs["title"] = (
+                    f"Filled markers: Full Eval (K=4,8,12)  |  Open markers: Restricted Prefix (K=8→16)  |  Still running: {still_running_str}"
+                )
+            else:
+                leg_kwargs["title"] = (
+                    "Filled markers / solid curves: Full Eval (K=4, 8, 12)  |  Open markers / dashed: Descriptive Matched Prefix (K=8→16, 95% CIs)"
+                )
+            leg_kwargs["title_fontsize"] = 7.9
+            fig.legend(handles, labels, **leg_kwargs)
+
+        fig.suptitle(
+            "SYNAPLOOP Track 2: Frozen ByteDance/Ouro-1.4B — Full Eval (K=4–12) vs. Restricted Easy Prefix (K=8→16)",
+            fontsize=11.4,
+            fontweight="bold",
+        )
+        paths = save_figure(fig, out_base)
+        plt.close(fig)
+        return paths
+
+    # Default 1x2 layout when all depths share identical evaluation sets (no full-vs-prefix split)
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.9), constrained_layout=True)
+    panels = [
+        ("gsm8k", "(a) GSM8K — Overthinking-Cliff Sweep"),
+        ("math500", "(b) MATH-500 — Overthinking-Cliff Sweep"),
+    ]
+    k_ticks = [4, 8, 12, 16]
 
     has_any = False
     for ax, (dkey, title) in zip(axes, panels):
@@ -2095,21 +3011,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
             lo: List[float] = []
             hi: List[float] = []
             for k in ks:
-                rec = k_map[k][dkey]
-                m_val = 100.0 * float(rec["mean"])
-                # Prefer bootstrap CI; fall back to Wilson CI if bootstrap bounds are missing or 0-width with known N
-                c_lo = rec.get("ci_low")
-                c_hi = rec.get("ci_high")
-                w_lo = rec.get("wilson_ci_low")
-                w_hi = rec.get("wilson_ci_high")
-                if not (_is_finite_number(c_lo) and _is_finite_number(c_hi)) or (
-                    float(c_lo) == float(c_hi) and _is_finite_number(w_lo) and _is_finite_number(w_hi)
-                ):
-                    lo_v = 100.0 * float(w_lo) if _is_finite_number(w_lo) else m_val
-                    hi_v = 100.0 * float(w_hi) if _is_finite_number(w_hi) else m_val
-                else:
-                    lo_v = 100.0 * float(c_lo)
-                    hi_v = 100.0 * float(c_hi)
+                m_val, lo_v, hi_v = _ci_bounds_pct(k_map[k][dkey])
                 ys.append(m_val)
                 lo.append(lo_v)
                 hi.append(hi_v)
@@ -2170,7 +3072,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
             bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "edgecolor": OKABE_ITO["orange"], "alpha": 0.92},
         )
 
-        # Annotate Vanilla cliff drop vs SYNAPLOOP Causal stability at K=16 if both exist
+        # Annotate Vanilla cliff drop vs SYNAPLOOP Causal stability at K=16 if both exist on matched full sets
         if (
             "synaploop_causal" in track2
             and "vanilla" in track2
@@ -2200,7 +3102,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
 
     handles, labels = collect_unique_legend_handles(axes)
     if handles:
-        leg_kwargs: Dict[str, Any] = {
+        leg_kwargs = {
             "loc": "outside lower center",
             "ncol": min(5, max(1, len(handles))),
             "frameon": False,
@@ -2838,8 +3740,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     manifests = load_all_manifests(results_dir)
     probes = _load_probe_records(results_dir, manifests)
-    compute_gpu_hours = summarize_compute_gpu_hours(manifests)
+    compute_gpu_hours = _summarize_compute_lower_bounds(manifests, results_dir)
     kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=args.n_resamples)
+    kill_criteria["compute_gpu_hours"] = compute_gpu_hours
     # Pin early_gate_a1 strictly to Attempt 1 (`stage='a1'`, fallback non-retry) and compute early_gate_a1_retry separately
     kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
         manifests, "a1", n_resamples=args.n_resamples, fallback_non_retry=True
@@ -2850,6 +3753,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     track1_agg = _aggregate_track1(manifests, n_resamples=args.n_resamples)
     track2_agg = _aggregate_track2(manifests, n_resamples=args.n_resamples)
     kc5_track2 = _compute_track2_kc5_stats(manifests, track2_agg, n_resamples=args.n_resamples)
+    # Sync KC-5 in kill_criteria with strict matched-prefix / withheld adjudication
+    kc5_adj = kc5_track2.get("adjudication") or {}
+    kc5_kc = dict(kill_criteria.get("kc5_ouro_causal_transfer") or {})
+    kc5_kc["verdict"] = kc5_track2["verdict"]
+    kc5_kc["overthinking_drop_k8_to_k16"] = kc5_adj.get("overthinking_drop_k8_to_k16")
+    kc5_kc["overthinking_drop_scope"] = kc5_adj.get("overthinking_drop_scope")
+    kc5_kc["overthinking_drop_matched_n"] = kc5_adj.get("overthinking_drop_matched_n")
+    kc5_kc["overthinking_drop_withheld_reason"] = kc5_adj.get("overthinking_drop_withheld_reason")
+    kill_criteria["kc5_ouro_causal_transfer"] = kc5_kc
 
     stage_probes = _select_synaploop_probes_by_stage(probes)
     primary_probe = stage_probes["primary"]
@@ -2946,7 +3858,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if _HAS_MATPLOTLIB:
         _plot_fig1_track1(track1_agg, figures_dir / FIGURE_STEMS[0], kill_criteria=kill_criteria)
         _plot_fig2_ablation_and_backtracking(track1_agg, figures_dir / FIGURE_STEMS[1], kill_criteria=kill_criteria)
-        _plot_fig3_track2_ouro(track2_agg, figures_dir / FIGURE_STEMS[2])
+        _plot_fig3_track2_ouro(track2_agg, figures_dir / FIGURE_STEMS[2], kc5_track2=kc5_track2)
         _plot_fig4_mechanistic(probes, figures_dir / FIGURE_STEMS[3])
         fig_msg = f"{len(FIGURE_STEMS)} figures (PNG@300DPI + SVG)"
     else:

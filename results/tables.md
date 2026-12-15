@@ -1,9 +1,10 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-08T17:17:14.826850+00:00`
-- Git SHA: `1cdf727359f57d7036d04b6b8d7f973813646186`
+- Generated UTC: `2026-12-15T23:54:35.793263+00:00`
+- Git SHA: `2425854fcfa5e3ad7fc4836481f11d357151f0db`
 - Manifests Compiled: `9`
-- Total GPU-Hours Logged: `2.94 h` (`10,593.62 s` across `9` manifests)
+- Auditable Compute Lower Bound (Run Manifests): `>= 27.33 GPU-h` (`>= 98,373.26 s` across `9` manifests via per-run `max(final_burst, eval_dataset)`; final-burst sum `10,593.62 s` / `2.94 h`; cumulative eval-dataset sum `92,967.17 s` / `25.82 h`; not total compute — pre-resume Track-1 bursts, Track-2 training/startup bursts, and per-burst hardware changes are unrecorded)
+- Standalone Stage A4 Probe Artifact Lower Bound: `>= 0.08 h` (`281.59 s`; hardware provenance unrecorded; excluded from run-manifest sum above)
 
 ## Pre-Registered Kill-Criteria Scoreboard
 
@@ -15,7 +16,7 @@
 | KC-2 (Non-Commutative Separation) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8581, shuffle_drop=0.00% |
-| KC-5 (Ouro-1.4B Causal Transfer) | **FAIL** | K=8->16 drop=44.80% |
+| KC-5 (Ouro-1.4B Causal Transfer) | **FAIL** | matched-prefix K=8->16 drop=55.20% (N=250 restricted easy prefix, descriptive) |
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
 
@@ -39,7 +40,7 @@
 
 ## Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (GSM8K & MATH-500)
 
-| Arm | Seeds | K=4 (GSM8K / MATH-500) | K=8 (GSM8K / MATH-500) | K=12 (GSM8K / MATH-500) | K=16 (GSM8K / MATH-500) |
+| Arm | Seeds | K=4 Full (GSM8K / MATH-500) | K=8 Full (GSM8K / MATH-500) | K=12 Full (GSM8K / MATH-500) | K=16 Restricted Prefix (GSM8K / MATH-500) |
 |---|---:|---|---|---|---|
 | Ouro-1.4B (Vanilla) | 1 | 81.3% / 31.5% | 78.0% / 26.0% | 27.3% / 20.0% | 3.3% / 1.0% |
 | RLD (4.2M) | 1 | 75.0% / 47.0% | 72.7% / 47.0% | 50.7% / 34.5% | 4.7% / 18.0% |
@@ -47,15 +48,27 @@
 | SynapLoop (token_local) | 1 | 73.0% / 47.5% | 68.7% / 44.0% | 27.0% / 24.0% | 0.0% / 1.0% |
 | SYNAPLOOP Causal (4.2M) | 1 | 75.3% / 46.5% | 69.3% / 44.0% | 52.0% / 32.0% | 16.7% / 11.0% |
 
-### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI)
+_Scope note: K=4, 8, 12 evaluate the full split (300 GSM8K + 200 MATH-500 balanced Levels 1-5), whereas K=16 evaluates a restricted leading prefix (150 GSM8K + 100 MATH-500). Because `math500_eval.jsonl` is ordered by difficulty level (40/level), the first 100 MATH-500 items cover only easier Levels 1-3 (40 L1 + 40 L2 + 20 L3) and exclude Levels 4-5. Direct full-vs-prefix differences are invalid; K=8->16 comparisons below use matched-prefix per-item bitstrings where verifiable._
 
-| Arm | Delta K=12 vs K=4 | Delta K=16 vs K=4 | K=8 -> K=16 Drop |
-|---|---|---|---|
-| Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -59.00% [-63.60, -54.20] | 54.80% |
-| RLD (4.2M) | -19.60% [-24.20, -15.00] | -53.80% [-59.40, -48.20] | 52.40% |
-| Loop-FiLM | -22.40% [-26.80, -18.00] | -57.80% [-63.20, -52.20] | 50.20% |
-| SynapLoop (token_local) | -37.00% [-42.00, -32.00] | -62.40% [-66.80, -58.20] | 58.40% |
-| SYNAPLOOP Causal (4.2M) | -19.80% [-24.61, -15.00] | -49.40% [-55.40, -43.20] | 44.80% |
+### Track 2 Overthinking-Cliff Deltas (Combined GSM8K + MATH-500, 95% Bootstrap CI — Descriptive Matched Prefix at K=16)
+
+| Arm | Delta K=12 vs K=4 (Full) | Delta K=16 vs K=4 (Matched Prefix) | K=8 -> K=16 Drop (Matched Prefix) | Scope |
+|---|---|---|---|---|
+| Ouro-1.4B (Vanilla) | -37.00% [-41.80, -32.20] | -68.40% [-74.01, -62.80] | 62.80% | Matched prefix (N=250, descriptive) |
+| RLD (4.2M) | -19.60% [-24.20, -15.00] | -61.60% [-68.00, -55.20] | 60.40% | Matched prefix (N=250, descriptive) |
+| Loop-FiLM | -22.40% [-26.80, -18.00] | -64.40% [-70.40, -58.00] | 58.40% | Matched prefix (N=250, descriptive) |
+| SynapLoop (token_local) | -37.00% [-42.00, -32.00] | -72.00% [-77.60, -66.40] | 67.20% | Matched prefix (N=250, descriptive) |
+| SYNAPLOOP Causal (4.2M) | -19.80% [-24.61, -15.00] | -58.00% [-64.80, -51.20] | 55.20% | Matched prefix (N=250, descriptive) |
+
+### Track 2 Descriptive Matched-Prefix K=8 -> K=16 Breakdown (Archived Per-Item Evidence)
+
+| Arm | K=8 Matched Prefix (GSM8K / MATH-500 / Comb) | K=16 Prefix (GSM8K / MATH-500 / Comb) | Matched-Prefix Delta (95% CI, McNemar p) | Status |
+|---|---|---|---|---|
+| Ouro-1.4B (Vanilla) | 79.33% / 44.00% / 65.20% | 3.33% / 1.00% / 2.40% | -62.80% [-68.80, -56.40] (p=<0.0001) | Descriptive (N=250; L1-3 MATH-500 only) |
+| RLD (4.2M) | 74.00% / 65.00% / 70.40% | 4.67% / 18.00% / 10.00% | -60.40% [-66.80, -53.60] (p=<0.0001) | Descriptive (N=250; L1-3 MATH-500 only) |
+| Loop-FiLM | 76.67% / 57.00% / 68.80% | 10.00% / 11.00% / 10.40% | -58.40% [-64.80, -52.00] (p=<0.0001) | Descriptive (N=250; L1-3 MATH-500 only) |
+| SynapLoop (token_local) | 72.67% / 60.00% / 67.60% | 0.00% / 1.00% / 0.40% | -67.20% [-72.80, -61.20] (p=<0.0001) | Descriptive (N=250; L1-3 MATH-500 only) |
+| SYNAPLOOP Causal (4.2M) | 74.67% / 62.00% / 69.60% | 16.67% / 11.00% / 14.40% | -55.20% [-61.60, -48.80] (p=<0.0001) | Descriptive (N=250; L1-3 MATH-500 only) |
 
 ### Track 2 Paired Comparisons: SYNAPLOOP Causal vs. Baselines (Paired Bootstrap 95% CI & Exact McNemar p)
 

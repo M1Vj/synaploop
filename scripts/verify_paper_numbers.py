@@ -30,8 +30,10 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+SCRIPTS_ROOT = Path(__file__).resolve().parent
+for _p in (SRC_ROOT, SCRIPTS_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from synaploop.manifest import (  # noqa: E402
     _decode_correct_mask,
@@ -39,6 +41,11 @@ from synaploop.manifest import (  # noqa: E402
     evaluate_kill_criteria,
     load_all_manifests,
     paired_bootstrap_ci,
+)
+from sanitize_compute_summary import (  # noqa: E402
+    SCHEMA_VERSION as COMPUTE_SCHEMA_VERSION,
+    extract_manifest_compute,
+    validate_compute_summary,
 )
 
 RETRY_ARM_KEY = "synaploop_a1_retry"
@@ -986,6 +993,134 @@ def _evaluate_early_gate_for_stage(
     }
 
 
+def _verify_track2_prefix_pair(
+    sub_from: Any,
+    sub_to: Any,
+    ent_to: Dict[str, Any],
+) -> Tuple[bool, Optional[str], Optional[Tuple[np.ndarray, np.ndarray, int, int, str]]]:
+    """Verify 1-to-1 leading-prefix alignment from archived per-item bitstrings (or report withhold reason)."""
+    if not isinstance(sub_from, dict) or not isinstance(sub_to, dict):
+        return False, "missing_dataset_entry", None
+    m_from = _decode_correct_mask(sub_from)
+    m_to = _decode_correct_mask(sub_to)
+    if m_from is None or m_to is None or m_from.size == 0 or m_to.size == 0:
+        return False, "missing_per_item_correct_bits", None
+    n_from_decl = sub_from.get("num_examples")
+    n_to_decl = sub_to.get("num_examples")
+    if isinstance(n_from_decl, (int, float)) and not isinstance(n_from_decl, bool) and int(n_from_decl) != int(m_from.size):
+        return False, "num_examples_mask_length_mismatch_from", None
+    if isinstance(n_to_decl, (int, float)) and not isinstance(n_to_decl, bool) and int(n_to_decl) != int(m_to.size):
+        return False, "num_examples_mask_length_mismatch_to", None
+    if m_to.size > m_from.size:
+        return False, "target_larger_than_baseline", None
+
+    ids_from = sub_from.get("item_ids", sub_from.get("example_ids"))
+    ids_to = sub_to.get("item_ids", sub_to.get("example_ids"))
+    if ids_from is not None or ids_to is not None:
+        if (
+            not isinstance(ids_from, list)
+            or not isinstance(ids_to, list)
+            or len(ids_from) < m_to.size
+            or len(ids_to) != m_to.size
+        ):
+            return False, "item_id_provenance_incomplete", None
+        if ids_from[: m_to.size] != ids_to:
+            return False, "item_id_prefix_mismatch", None
+
+    prefix_flag = sub_to.get("prefix_aligned", ent_to.get("prefix_aligned"))
+    if m_to.size < m_from.size:
+        if ent_to.get("is_cliff_probe") is False or prefix_flag is False:
+            return False, "unverifiable_non_prefix_subset", None
+        scope = "matched_prefix"
+    else:
+        if prefix_flag is False:
+            return False, "unverifiable_item_alignment", None
+        scope = "full_matched"
+
+    return True, None, (m_from[: m_to.size], m_to, int(m_from.size), int(m_to.size), scope)
+
+
+def _compute_track2_matched_prefix_truth(manifests: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Compute authoritative per-arm Track 2 matched-prefix K=8->16 ground truth (or withheld status)."""
+    by_arm_seed: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
+    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
+        if m.get("track") != "track2":
+            continue
+        by_arm_seed[str(m.get("arm", "unknown"))][int(m.get("seed", 0))] = m
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for arm, seed_runs in sorted(by_arm_seed.items()):
+        has_both_k = False
+        before_gsm: List[np.ndarray] = []
+        after_gsm: List[np.ndarray] = []
+        before_math: List[np.ndarray] = []
+        after_math: List[np.ndarray] = []
+        scopes: set[str] = set()
+        withheld_reason: Optional[str] = None
+        paired_seeds = 0
+
+        for seed in sorted(seed_runs):
+            run = seed_runs[seed]
+            e8 = _get_k_entry(run, 8)
+            e16 = _get_k_entry(run, 16)
+            if not e8 or not e16:
+                continue
+            has_both_k = True
+            ok_g, err_g, pg = _verify_track2_prefix_pair(e8.get("gsm8k"), e16.get("gsm8k"), e16)
+            ok_m, err_m, pm = _verify_track2_prefix_pair(e8.get("math500"), e16.get("math500"), e16)
+            if not ok_g or not ok_m or pg is None or pm is None:
+                reasons = []
+                if not ok_g:
+                    reasons.append(f"gsm8k:{err_g}")
+                if not ok_m:
+                    reasons.append(f"math500:{err_m}")
+                withheld_reason = "; ".join(reasons)
+                break
+            paired_seeds += 1
+            bg, ag, _, _, sg = pg
+            bm, am, _, _, sm = pm
+            before_gsm.append(bg)
+            after_gsm.append(ag)
+            before_math.append(bm)
+            after_math.append(am)
+            scopes.update((sg, sm))
+
+        if not has_both_k:
+            out[arm] = {"verifiable": False, "comparison_scope": "pending", "withheld_reason": None}
+            continue
+        if withheld_reason is not None or paired_seeds == 0:
+            out[arm] = {
+                "verifiable": False,
+                "comparison_scope": "withheld",
+                "withheld_reason": withheld_reason or "no_common_seeds",
+            }
+            continue
+
+        arr_bg = np.concatenate(before_gsm)
+        arr_ag = np.concatenate(after_gsm)
+        arr_bm = np.concatenate(before_math)
+        arr_am = np.concatenate(after_math)
+        arr_bc = np.concatenate([arr_bg, arr_bm])
+        arr_ac = np.concatenate([arr_ag, arr_am])
+        comp_scope = "matched_prefix" if "matched_prefix" in scopes else "full_matched"
+        delta_c = round(float(arr_ac.mean() - arr_bc.mean()), 6)
+        out[arm] = {
+            "verifiable": True,
+            "comparison_scope": comp_scope,
+            "withheld_reason": None,
+            "matched_n": int(arr_ac.size),
+            "k8_matched_gsm8k": round(float(arr_bg.mean()), 6),
+            "k8_matched_math500": round(float(arr_bm.mean()), 6),
+            "k8_matched_combined": round(float(arr_bc.mean()), 6),
+            "k16_gsm8k": round(float(arr_ag.mean()), 6),
+            "k16_math500": round(float(arr_am.mean()), 6),
+            "k16_combined": round(float(arr_ac.mean()), 6),
+            "delta_k16_vs_k8_combined": delta_c,
+            "drop_k8_to_k16_combined": round(-delta_c, 6),
+        }
+    return out
+
+
 def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str, Any]:
     """Compute authoritative numeric ground truth from results/runs/**/*.json."""
     manifests = load_all_manifests(results_dir)
@@ -1128,6 +1263,83 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
         manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
     )
 
+    t2_matched_prefix = _compute_track2_matched_prefix_truth(manifests)
+    syn_mp = t2_matched_prefix.get("synaploop_causal") or {}
+    kc5_cur = dict(_get_kc5(kc))
+    if syn_mp.get("verifiable") is True:
+        kc5_cur["overthinking_drop_k8_to_k16"] = syn_mp["drop_k8_to_k16_combined"]
+        kc5_cur["overthinking_drop_scope"] = syn_mp["comparison_scope"]
+        kc5_cur["overthinking_drop_matched_n"] = syn_mp["matched_n"]
+        kc5_cur["overthinking_drop_withheld_reason"] = None
+    elif syn_mp.get("comparison_scope") == "withheld":
+        kc5_cur["overthinking_drop_k8_to_k16"] = None
+        kc5_cur["overthinking_drop_scope"] = "withheld"
+        kc5_cur["overthinking_drop_matched_n"] = 0
+        kc5_cur["overthinking_drop_withheld_reason"] = syn_mp.get("withheld_reason")
+        kc5_cur["verdict"] = "PENDING"
+    kc["kc5_ouro_causal_transfer"] = kc5_cur
+
+    # Authoritative lower-bound compute accounting across committed manifests (zero double-counting)
+    by_group_comp: Dict[Tuple[str, str], Dict[str, float]] = {}
+    total_fb = 0.0
+    total_ed = 0.0
+    total_lb = 0.0
+    for m in manifests:
+        track = str(m.get("track", "unknown"))
+        stage = str(m.get("stage", "unknown"))
+        c = extract_manifest_compute(m)
+        grp = by_group_comp.setdefault(
+            (track, stage),
+            {"runs": 0.0, "final_burst": 0.0, "eval_dataset": 0.0, "lower_bound": 0.0},
+        )
+        grp["runs"] += 1.0
+        grp["final_burst"] += c["final_burst_wall_seconds"]
+        grp["eval_dataset"] += c["eval_dataset_wall_seconds"]
+        grp["lower_bound"] += c["auditable_lower_bound_wall_seconds"]
+        total_fb += c["final_burst_wall_seconds"]
+        total_ed += c["eval_dataset_wall_seconds"]
+        total_lb += c["auditable_lower_bound_wall_seconds"]
+
+    compute_truth: Dict[str, Any] = {
+        "total_runs": len(manifests),
+        "final_burst_wall_seconds": round(total_fb, 2),
+        "eval_dataset_wall_seconds": round(total_ed, 2),
+        "auditable_lower_bound_wall_seconds": round(total_lb, 2),
+        "by_group": {
+            k: {
+                "runs": int(v["runs"]),
+                "final_burst": round(v["final_burst"], 2),
+                "eval_dataset": round(v["eval_dataset"], 2),
+                "lower_bound": round(v["lower_bound"], 2),
+            }
+            for k, v in by_group_comp.items()
+        },
+    }
+
+    # Cross-check results/compute_summary.json if present
+    compute_summary_path = results_dir / "compute_summary.json"
+    if compute_summary_path.is_file():
+        try:
+            cs_data = json.loads(compute_summary_path.read_text(encoding="utf-8"))
+            cs_errs = validate_compute_summary(cs_data)
+            if cs_errs:
+                errors.append(
+                    f"results/compute_summary.json failed schema {COMPUTE_SCHEMA_VERSION} audit: {cs_errs[0]}"
+                )
+            else:
+                cs_m = cs_data["manifests"]
+                if int(cs_m["total_runs"]) != len(manifests):
+                    errors.append(
+                        f"results/compute_summary.json is stale: total_runs={cs_m['total_runs']} != actual {len(manifests)}"
+                    )
+                if abs(float(cs_m["auditable_lower_bound_wall_seconds"]) - compute_truth["auditable_lower_bound_wall_seconds"]) > 0.1:
+                    errors.append(
+                        f"results/compute_summary.json auditable_lower_bound_wall_seconds={cs_m['auditable_lower_bound_wall_seconds']} "
+                        f"!= manifest-computed {compute_truth['auditable_lower_bound_wall_seconds']:.2f}"
+                    )
+        except Exception as exc:
+            errors.append(f"results/compute_summary.json could not be parsed: {exc}")
+
     # Cross-check results/summary.json if present
     summary_stage_a2_halted = False
     summary_path = results_dir / "summary.json"
@@ -1171,6 +1383,8 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
         "stage_a1": stage_a1,
         "t1_truth": t1_truth,
         "t2_truth": t2_truth,
+        "t2_matched_prefix": t2_matched_prefix,
+        "compute_truth": compute_truth,
         "kill_criteria": kc,
         "stage_a2_halted": stage_a2_halted,
         "stage_a2_halt_eligible": stage_a2_halt_eligible,
@@ -1461,6 +1675,18 @@ def _verify_track2_block(
         return
     headers, rows = tables[0]
     t2_truth = truth["t2_truth"]
+    t2_mp = truth.get("t2_matched_prefix") or {}
+    has_prefix_split = any(
+        isinstance(v, dict) and v.get("comparison_scope") == "matched_prefix"
+        for v in t2_mp.values()
+    )
+    if has_prefix_split:
+        low_block = block_text.lower()
+        if "prefix" not in low_block:
+            errors.append(
+                f"{ctx_prefix}: Track 2 K=16 evaluates a restricted prefix, but block fails to label prefix scope/limits"
+            )
+
     seen_arms: set[str] = set()
     for row in rows:
         arm = _normalize_arm_key(row[0])
@@ -1480,15 +1706,39 @@ def _verify_track2_block(
             if ("Delta" in h) or ("K=8" in h and "16" in h):
                 r8 = t2_truth.get((arm, 8))
                 r16 = t2_truth.get((arm, 16))
+                mp = t2_mp.get(arm) or {}
+                mp_scope = mp.get("comparison_scope", "pending")
+                if "WITHHELD" in cell.upper():
+                    if mp_scope != "withheld":
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/Delta_8_16]: cell is WITHHELD but matched-prefix status is '{mp_scope}'"
+                        )
+                    else:
+                        stats["populated_cells"] += 1
+                    continue
                 if _is_pending_cell(cell):
                     stats["pending_cells"] += 1
-                    if r8 and r16 and "combined" in r8 and "combined" in r16:
+                    if mp.get("verifiable") is True:
                         errors.append(
-                            f"{ctx_prefix}[{arm}/Delta_8_16]: cell is PENDING but source K=8 & K=16 manifests exist"
+                            f"{ctx_prefix}[{arm}/Delta_8_16]: cell is PENDING but verifiable K=8 & K=16 manifests exist"
+                        )
+                    elif mp_scope == "withheld":
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/Delta_8_16]: cell is PENDING but K=8 & K=16 manifests are unverifiable (must be WITHHELD)"
                         )
                     continue
-                if not r8 or not r16 or "combined" not in r8 or "combined" not in r16:
-                    errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' with NO source manifest")
+                if mp_scope == "withheld":
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' when K=8->16 matched-prefix is unverifiable ({mp.get('withheld_reason')}); must be WITHHELD"
+                    )
+                    continue
+                if mp.get("verifiable") is not True or mp.get("delta_k16_vs_k8_combined") is None:
+                    if not r8 or not r16 or "combined" not in r8 or "combined" not in r16:
+                        errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' with NO source manifest")
+                    else:
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/Delta_8_16]: reported '{cell}' without verifiable matched-prefix alignment"
+                        )
                     continue
                 stats["populated_cells"] += 1
                 rep = _extract_first_pct(cell)
@@ -1496,7 +1746,11 @@ def _verify_track2_block(
                     errors.append(f"{ctx_prefix}[{arm}/Delta_8_16]: expected percentage, got '{cell}'")
                 else:
                     _check_pct_close(
-                        rep, float(r16["combined"]) - float(r8["combined"]), tol_pct, f"{ctx_prefix}[{arm}/Delta_8_16]", errors
+                        rep,
+                        float(mp["delta_k16_vs_k8_combined"]),
+                        tol_pct,
+                        f"{ctx_prefix}[{arm}/Delta_8_16]",
+                        errors,
                     )
                 continue
             km = re.search(r"K\s*=\s*(\d+)", h)
@@ -1535,6 +1789,45 @@ def _verify_track2_block(
                 _check_pct_close(pcts[1], float(rec["math500"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/math500]", errors)
                 if len(pcts) == 3 and "combined" in rec:
                     _check_pct_close(pcts[2], float(rec["combined"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_val}/combined]", errors)
+
+    # Optional Table 6b: Descriptive Matched-Prefix K=8->16 Breakdown
+    if len(tables) >= 2:
+        headers_mp, rows_mp = tables[1]
+        for row in rows_mp:
+            arm = _normalize_arm_key(row[0])
+            if arm is None:
+                continue
+            mp = t2_mp.get(arm) or {}
+            if mp.get("verifiable") is not True:
+                errors.append(f"{ctx_prefix}[matched_prefix/{arm}]: reported matched-prefix row without verifiable evidence")
+                continue
+            for h, cell in zip(headers_mp[1:], row[1:]):
+                hl = h.lower()
+                if "delta" in hl or "8\\to" in h or "8→" in h:
+                    rep = _extract_first_pct(cell)
+                    if rep is None:
+                        errors.append(f"{ctx_prefix}[matched_prefix/{arm}/delta]: expected percentage, got '{cell}'")
+                    else:
+                        stats["populated_cells"] += 1
+                        _check_pct_close(rep, float(mp["delta_k16_vs_k8_combined"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/delta]", errors)
+                elif "k=8" in hl:
+                    pcts = _extract_all_pcts(cell)
+                    if len(pcts) != 3:
+                        errors.append(f"{ctx_prefix}[matched_prefix/{arm}/K=8]: expected 3 percentages, got '{cell}'")
+                    else:
+                        stats["populated_cells"] += 1
+                        _check_pct_close(pcts[0], float(mp["k8_matched_gsm8k"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=8/gsm8k]", errors)
+                        _check_pct_close(pcts[1], float(mp["k8_matched_math500"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=8/math500]", errors)
+                        _check_pct_close(pcts[2], float(mp["k8_matched_combined"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=8/combined]", errors)
+                elif "k=16" in hl:
+                    pcts = _extract_all_pcts(cell)
+                    if len(pcts) != 3:
+                        errors.append(f"{ctx_prefix}[matched_prefix/{arm}/K=16]: expected 3 percentages, got '{cell}'")
+                    else:
+                        stats["populated_cells"] += 1
+                        _check_pct_close(pcts[0], float(mp["k16_gsm8k"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=16/gsm8k]", errors)
+                        _check_pct_close(pcts[1], float(mp["k16_math500"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=16/math500]", errors)
+                        _check_pct_close(pcts[2], float(mp["k16_combined"]), tol_pct, f"{ctx_prefix}[matched_prefix/{arm}/K=16/combined]", errors)
 
     # Confirm no Track 2 manifest arm is silently omitted from the table
     for manifest_arm in sorted({a for (a, _) in t2_truth}):
@@ -1647,21 +1940,37 @@ def _verify_kill_criteria_block(
                                 errors,
                             )
             m_drop = re.search(
-                r"(?:\$K=8\\to\s*16\$|K=8\s*(?:→|->)\s*16)\s+drop:\s*([+-]?\d+(?:\.\d+)?)%",
+                r"(?:matched-prefix\s+)?(?:\$K=8\\to\s*16\$|K=8\s*(?:→|->)\s*16)\s+drop:\s*(WITHHELD|[+-]?\d+(?:\.\d+)?)%?",
                 obs_cell,
+                flags=re.IGNORECASE,
             )
             if m_drop:
+                drop_tok = m_drop.group(1)
                 exp_drop = kc_obj.get("overthinking_drop_k8_to_k16")
-                if exp_drop is None:
-                    errors.append(f"{ctx_prefix}[kc5/cliff_drop]: cited {m_drop.group(1)}% with NO manifest")
+                exp_scope = kc_obj.get("overthinking_drop_scope")
+                if drop_tok.upper() == "WITHHELD":
+                    if exp_scope != "withheld":
+                        errors.append(
+                            f"{ctx_prefix}[kc5/cliff_drop]: reported WITHHELD but matched-prefix scope is '{exp_scope}'"
+                        )
+                elif exp_scope == "withheld":
+                    errors.append(
+                        f"{ctx_prefix}[kc5/cliff_drop]: cited {drop_tok}% when K=8->16 matched-prefix is unverifiable (must be WITHHELD)"
+                    )
+                elif exp_drop is None:
+                    errors.append(f"{ctx_prefix}[kc5/cliff_drop]: cited {drop_tok}% with NO manifest")
                 else:
                     _check_pct_close(
-                        float(m_drop.group(1)),
+                        float(drop_tok),
                         float(exp_drop),
                         tol_pct,
                         f"{ctx_prefix}[kc5/cliff_drop]",
                         errors,
                     )
+                    if exp_scope == "matched_prefix" and "matched-prefix" not in obs_cell.lower():
+                        errors.append(
+                            f"{ctx_prefix}[kc5/cliff_drop]: K=16 is a restricted prefix so drop must be labeled matched-prefix"
+                        )
 
 
 def _verify_mechanistic_probes_block(
@@ -1794,23 +2103,80 @@ def _verify_compute_summary_block(
         errors.append(f"{ctx_prefix}: no GFM table found")
         return
     headers, rows = tables[0]
-    manifests = truth["manifests"]
-    expected_total_runs = len(manifests)
-    expected_total_wall = sum(float(m.get("wall_seconds") or 0.0) for m in manifests)
+    compute_truth = truth["compute_truth"]
+    expected_total_runs = int(compute_truth["total_runs"])
+    expected_fb = float(compute_truth["final_burst_wall_seconds"])
+    expected_ed = float(compute_truth["eval_dataset_wall_seconds"])
+    expected_lb = float(compute_truth["auditable_lower_bound_wall_seconds"])
+    by_group = compute_truth["by_group"]
 
+    # Reject misleading total-compute labeling of last-burst counters
+    if any("total wall time" in h.lower() for h in headers):
+        errors.append(
+            f"{ctx_prefix}: header uses misleading 'Total Wall Time' instead of auditable lower-bound / final-burst columns"
+        )
+    if any("total committed" in (row[0] if row else "").lower() for row in rows):
+        errors.append(
+            f"{ctx_prefix}: summary row uses misleading 'Total Committed' instead of 'Auditable Lower Bound (Run Manifests)'"
+        )
+
+    runs_col = next((i for i, h in enumerate(headers) if "runs" in h.lower()), 1)
+    fb_col = next((i for i, h in enumerate(headers) if "final-burst wall" in h.lower()), None)
+    ed_col = next((i for i, h in enumerate(headers) if "eval-dataset wall" in h.lower()), None)
+    lb_col = next((i for i, h in enumerate(headers) if "lower bound" in h.lower() and "hour" not in h.lower()), None)
+    lb_h_col = next((i for i, h in enumerate(headers) if "gpu-hours" in h.lower()), None)
+
+    found_summary_row = False
     for row in rows:
-        if "Total Committed" in row[0]:
-            rep_runs = _extract_int(row[1])
-            rep_wall = _extract_float(row[3])
-            rep_hours = _extract_float(row[4])
+        if not row:
+            continue
+        label = row[0]
+        if "auditable lower bound" in label.lower():
+            found_summary_row = True
+            rep_runs = _extract_int(row[runs_col]) if runs_col < len(row) else None
             if rep_runs != expected_total_runs:
-                errors.append(f"{ctx_prefix}[Total]: runs {rep_runs} != actual {expected_total_runs}")
-            if rep_wall is None or abs(rep_wall - expected_total_wall) > max(0.05, 0.0001 * expected_total_wall):
-                errors.append(f"{ctx_prefix}[Total]: wall {rep_wall} != actual {expected_total_wall:.2f}")
-            exp_h = expected_total_wall / 3600.0
-            if rep_hours is None or abs(rep_hours - exp_h) > 0.015:
-                errors.append(f"{ctx_prefix}[Total]: GPU-hours {rep_hours} != actual {exp_h:.2f}")
+                errors.append(f"{ctx_prefix}[LowerBound]: runs {rep_runs} != actual {expected_total_runs}")
+            if fb_col is not None and fb_col < len(row):
+                rep_fb = _extract_float(row[fb_col])
+                if rep_fb is None or abs(rep_fb - expected_fb) > max(0.05, 0.0001 * expected_fb):
+                    errors.append(f"{ctx_prefix}[LowerBound]: final-burst wall {rep_fb} != actual {expected_fb:.2f}")
+            if ed_col is not None and ed_col < len(row):
+                if expected_ed > 0.0:
+                    rep_ed = _extract_float(row[ed_col])
+                    if rep_ed is None or abs(rep_ed - expected_ed) > max(0.05, 0.0001 * expected_ed):
+                        errors.append(f"{ctx_prefix}[LowerBound]: eval-dataset wall {rep_ed} != actual {expected_ed:.2f}")
+            if lb_col is not None and lb_col < len(row):
+                rep_lb = _extract_float(row[lb_col])
+                if rep_lb is None or abs(rep_lb - expected_lb) > max(0.05, 0.0001 * expected_lb):
+                    errors.append(f"{ctx_prefix}[LowerBound]: lower-bound wall {rep_lb} != actual {expected_lb:.2f}")
+            else:
+                errors.append(f"{ctx_prefix}: missing Auditable Lower Bound wall column")
+            if lb_h_col is not None and lb_h_col < len(row):
+                rep_h = _extract_float(row[lb_h_col])
+                exp_h = expected_lb / 3600.0
+                if rep_h is None or abs(rep_h - exp_h) > 0.015:
+                    errors.append(f"{ctx_prefix}[LowerBound]: GPU-hours {rep_h} != actual {exp_h:.2f}")
             stats["populated_cells"] += 1
+        elif "/" in label and "`" in label:
+            m_grp = re.findall(r"`([^`]+)`", label)
+            if len(m_grp) >= 2:
+                gkey = (m_grp[0], m_grp[1])
+                exp_g = by_group.get(gkey)
+                if exp_g is not None and lb_col is not None and lb_col < len(row):
+                    rep_lb = _extract_float(row[lb_col])
+                    if rep_lb is None or abs(rep_lb - exp_g["lower_bound"]) > max(0.05, 0.0001 * exp_g["lower_bound"]):
+                        errors.append(
+                            f"{ctx_prefix}[{gkey[0]}/{gkey[1]}]: lower-bound wall {rep_lb} != actual {exp_g['lower_bound']:.2f}"
+                        )
+                    stats["populated_cells"] += 1
+
+    if expected_total_runs > 0 and not found_summary_row:
+        errors.append(f"{ctx_prefix}: missing 'Auditable Lower Bound (Run Manifests)' summary row")
+
+    if expected_total_runs > 0:
+        low_txt = block_text.lower()
+        if "lower bound" not in low_txt or "final" not in low_txt:
+            errors.append(f"{ctx_prefix}: missing explicit auditable lower-bound / final-burst provenance note")
 
 
 def _verify_prose_block_numbers(
@@ -1823,11 +2189,36 @@ def _verify_prose_block_numbers(
     """Verify inline empirical claims in synced abstract/status banners."""
     manifests = truth["manifests"]
     a1 = truth["stage_a1"]
+    compute_truth = truth["compute_truth"]
 
     # Check manifest count if present
     mc = re.search(r"`(\d+)`\s+committed\s+(?:GPU\s+|run\s+)?manifest", block_text)
     if mc and int(mc.group(1)) != len(manifests):
         errors.append(f"{ctx_prefix}: reported {mc.group(1)} manifests != actual {len(manifests)}")
+
+    # Reject misleading total-compute claims in status banners and verify auditable lower-bound numbers
+    if re.search(r"GPU-hours`\s+total\b", block_text, flags=re.IGNORECASE):
+        errors.append(
+            f"{ctx_prefix}: status banner labels last-burst/lower-bound GPU-hours as 'total' compute"
+        )
+    if re.search(r";\s*`[0-9,.]+\s*s`\s+wall time\)", block_text, flags=re.IGNORECASE):
+        errors.append(
+            f"{ctx_prefix}: status banner reports unqualified wall time from last-burst counters"
+        )
+    lb_m = re.search(
+        r"auditable lower bound\s+`(?:≥|>=)\s*([0-9,.]+)\s*s`\s*/\s*`(?:≥|>=)\s*([0-9,.]+)\s*GPU-hours`",
+        block_text,
+        flags=re.IGNORECASE,
+    )
+    if lb_m:
+        rep_lb_s = float(lb_m.group(1).replace(",", ""))
+        rep_lb_h = float(lb_m.group(2).replace(",", ""))
+        exp_lb_s = float(compute_truth["auditable_lower_bound_wall_seconds"])
+        exp_lb_h = exp_lb_s / 3600.0
+        if abs(rep_lb_s - exp_lb_s) > max(0.05, 0.0001 * exp_lb_s):
+            errors.append(f"{ctx_prefix}: reported lower-bound wall {rep_lb_s} != actual {exp_lb_s:.2f}")
+        if abs(rep_lb_h - exp_lb_h) > 0.015:
+            errors.append(f"{ctx_prefix}: reported lower-bound GPU-hours {rep_lb_h} != actual {exp_lb_h:.2f}")
 
     # Check Stage A1 inline claims for FlatLoop / Loop-FiLM / SYNAPLOOP Attempt 1 & Retry 1
     for arm_key, pat_prefix in (

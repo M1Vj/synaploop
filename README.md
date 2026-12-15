@@ -22,7 +22,7 @@ Current recurrent-depth and looping transformers including Huginn, Ouro, DeepLoo
 Further details including mathematical derivations, proofs (Proposition 1, Lemma 1, Theorem 1) and prior-art background can be found in [docs/paper.md](docs/paper.md). Pre-registered experimental protocols are in [PREREGISTRATION.md](PREREGISTRATION.md).
 
 <!-- AUTO:RESULTS:START:README_STATUS_BANNER -->
-> **Live Experiment Status (Auto-Synced from `results/runs/`):** `9` committed GPU manifest(s) verified (`NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; `10,593.62 s` wall time). Stage A1 Sudoku-Extreme (**3/3**), Track 2 (`Ouro-1.4B`), and kill-criteria verdicts are fully synchronized from committed JSON manifests; Track-1 Stage A2 expansion is halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Stage A1 Retry 1 (`stage="a1_retry"`): committed.
+> **Live Experiment Status (Auto-Synced from `results/runs/`):** `9` committed GPU manifest(s) verified (final-burst hardware `NVIDIA A100-SXM4-40GB`, `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `Tesla T4`; auditable lower bound `≥ 98,373.26 s` / `≥ 27.33 GPU-hours`; final-burst sum `10,593.62 s`, incomplete across resumes). Stage A1 Sudoku-Extreme (**3/3**), Track 2 (`Ouro-1.4B`), and kill-criteria verdicts are fully synchronized from committed JSON manifests; Track-1 Stage A2 expansion is halted per `PREREGISTRATION.md` (`Halted (Early Kill-Gate)`). Stage A1 Retry 1 (`stage="a1_retry"`): committed.
 <!-- AUTO:RESULTS:END:README_STATUS_BANNER -->
 
 ---
@@ -139,7 +139,7 @@ All empirical tables below are deterministically updated from `results/runs/**/*
 ### Stage A1 Early Kill-Gate (`sudoku-extreme`, 25.4M Core, `seed=42`)
 
 <!-- AUTO:RESULTS:START:README_STAGE_A1 -->
-| Arm | K=4 | K=8 | K=16 | K=32 | K=64 | K=128 | $\max \lVert W_f^{(k)} \rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Wall Time | Hardware |
+| Arm | K=4 | K=8 | K=16 | K=32 | K=64 | K=128 | $\max \lVert W_f^{(k)} \rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Final-Burst Wall | Final-Burst Hardware |
 |---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|
 | `FlatLoop` | 3.24% | 5.10% | 6.72% | 7.76% | 8.60% | 8.48% | — | No | — | 25,352,320 | 1,521.81 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
 | `Loop-FiLM` | 3.24% | 4.28% | 5.10% | 5.04% | 4.42% | 0.00% | — | No | — | 25,326,464 | 1,884.88 s | NVIDIA A100-SXM4-40GB (`bfloat16`) |
@@ -154,14 +154,14 @@ All empirical tables below are deterministically updated from `results/runs/**/*
 | **`SYNAPLOOP` (Retry 1)** | 26.10% | 9.05% | 0.87% | 8.60% | 52.00% | 8.10% |
 <!-- AUTO:RESULTS:END:README_STAGE_A1 -->
 
-> **Stage A1 Attempt 1 Discovery and Single Pre-Registered Bounded Retry:**
-> - **OOD Exogenous Clock Failure:** `Loop-FiLM` performance falls from `5.10%` (K = 16) to `4.42%` (K = 64) before reducing further to **`0.00%`** (K = 128), confirming that explicit loop-index clocks do not generalize to 8× depth extrapolation.
-> - **Monotonic Scaling and BIBO Stability:** `SYNAPLOOP` (Attempt 1) continues to scale monotonically with increased K (**`9.48% -> 9.68%`**, for K up to 128) and achieves `1.43%` (versus `FlatLoop`'s `1.08%`) on hard `≥5`-backtrack puzzles (K = 128). At K = 64, it outperforms `FlatLoop` by `+0.88%` (`95% CI [+0.04%, +1.74%]`, p = 0.0452) and `Loop-FiLM` by `+5.06%` (p < 10<sup>-4</sup>). No `NaN`/`Inf` errors occurred and $\max \lVert W\_f \rVert\_F = 0.5942 < 4.0$.
-> - **Transparent Early Gate FAIL, Completed Bounded Retry and Stage A4 Disentanglement:** Although $W_f^{(k)}$ had non-trivial evolution (off-diagonal cosine `0.8337 <= 0.95`), a `batch_shuffle` operation at k = K/2 resulted in **`0.00%`** performance reduction (Early Gate **FAIL**). It was found that readout attenuation (`α ≈ 0.49` and `g_out = 0.105` under `weight_decay = 0.01`) was to blame. Our single bounded retry (`stage="a1_retry"`) increased $\max \lVert W\_f \rVert\_F$ to `0.9715` (`8.60%` at K = 64, `+0.00%` compared to `FlatLoop`), but `0.00%` batch shuffle performance loss continued to occur. Consequently, Stage A2 was formally halted in accordance with [PREREGISTRATION.md](PREREGISTRATION.md). Interestingly, Stage A4 investigations on both Attempt 1 and Retry 1 confirmed highly similar unsupervised DLX-difficulty taboo scaling (`+23.8%` and `+23.0%` relative from `0` to `≥5` backtracks). This cleanly disentangles stagnation-sensor fidelity from small-model readout bypass.
+> **Stage A1 Historical Attempt 1, Bounded Retry 1, and Confounds:**
+> - **OOD Exogenous Clock Failure:** `Loop-FiLM` falls from `5.10%` (K = 16) to `4.42%` (K = 64) and collapses to **`0.00%`** at K = 128 (`35.49%` token accuracy), showing that explicit loop-index conditioning fails under 8× depth extrapolation.
+> - **Historical Attempt 1 Provenance & Mixed-Hardware Caveat:** All three historical Stage A1 Attempt 1 manifests record `git_sha = "unknown"` and log hardware/precision for the final execution burst only. `SYNAPLOOP` (Attempt 1) ran before commit `0774b0d` under the original Track-1 initialization (`g_out = 0.1`, unscaled Kaiming `P_out`, default `gate_mlp` biases, and uniform `weight_decay = 0.01` on all parameters including 1D `g_out`), and its committed manifest has an empty `train_loss_history`, reflecting an eval-only final burst on `Tesla T4` (`float16`) with unrecorded training-burst hardware and precision; `Loop-FiLM` and `FlatLoop` recorded `NVIDIA A100-SXM4-40GB` (`bfloat16`) on their final bursts (`FlatLoop` resumed at step `501` under the historical pre-v2 checkpoint format without persisted RNG state, leaving its pre-resume device/precision unrecorded). Attempt 1 scaled monotonically up to K = 128 (`9.48% -> 9.68%`; `1.43%` vs `FlatLoop`'s `1.08%` on `≥5`-backtrack puzzles; `+0.88%` vs `FlatLoop` at K = 64, 95% CI `[+0.04%, +1.74%]`, p = 0.0452; `+5.06%` vs `Loop-FiLM`, p < 10<sup>-4</sup>) with zero `NaN`/`Inf` and $\max \lVert W\_f \rVert\_F = 0.5942 < 4.0$, but cross-arm differences remain descriptive single-seed observations from those historical runs rather than strictly hardware/precision-matched attributions. Because current `HEAD` embeds Retry 1's initialization and optimizer grouping (and current `scripts/run_track1.py` uses v2 checkpoints with full RNG/sampler persistence), Attempt 1 is scoped as a historical pre-`0774b0d` run rather than reproducible from `HEAD`.
+> - **Early Gate FAIL, Bounded Retry 1, Pooled vs. Per-Attempt KC-4, and Stage A4 Disentanglement:** Attempt 1 showed non-trivial $W_f^{(k)}$ evolution (Stage A1 manifest `N = 2,560`: off-diagonal cosine `0.8337 <= 0.95`), yet `batch_shuffle` at k = K/2 caused **`0.00%`** accuracy drop (Early Gate **FAIL**). The single pre-registered bounded retry (`stage="a1_retry"`, `git_sha = "b0ce271"`, final burst on `NVIDIA RTX PRO 6000 Blackwell Server Edition` in `bfloat16`; historically resumed at steps `501`, `865`, and `1572` before v2 RNG/sampler persistence, with earlier-burst hardware/precision unrecorded) introduced commit `0774b0d`'s wider Track-1 readout initialization (`g_out = 2.0`, `4.0×` `P_out` scaling, persistent gate biases) and 1D no-decay grouping. Retry 1 raised $\max \lVert W\_f \rVert\_F$ to `0.9715` (`8.60%` at K = 64, `+0.00%` vs `FlatLoop`; off-diagonal cosine `0.8824` on `N = 2,560`), but still recorded `0.00%` batch-shuffle drop (`+0.08%` freeze drop). Stage A2 expansion was formally halted per [PREREGISTRATION.md](PREREGISTRATION.md). Note that the automated KC-4 scoreboard row pools both Stage A1 manifests (`n_measurements = 2`: mean off-diagonal cosine `0.8581`, mean shuffle drop `0.00%`), whereas per-attempt Stage A4 checkpoint probes (`N = 1,024`, 256 per DLX bucket) measure `0.8348` (`+0.10%` shuffle drop) for Attempt 1 and `0.8824` (`+0.00%` shuffle drop) for Retry 1—failing KC-4 both per-attempt and pooled—while showing consistent unsupervised DLX-difficulty taboo scaling (`+23.8%` and `+23.0%` relative from `0` to `≥5` backtracks).
 
 ### Pre-Registered Kill-Criteria Scoreboard
 
-Six falsification gates are locked prior to GPU execution to test scientific claims in [PREREGISTRATION.md](PREREGISTRATION.md). Paired bootstrap resampling is performed 10,000 times in order to establish 95% confidence intervals. If during multi-seed runs any criterion fails, it is reported verbatim as **FAIL** / **KILLED** without moving the criteria.
+Six falsification gates were locked prior to GPU execution in [PREREGISTRATION.md](PREREGISTRATION.md). Paired bootstrap resampling uses 10,000 resamples for 95% confidence intervals, and failed gates are reported verbatim as **FAIL** without moving thresholds. Note three automated evaluator rules in `src/synaploop/manifest.py`: **KC-2** requires **both** target depths `K = 32` and `K = 64` to clear `≥ +3.0%` against both foils on a task (`AND`); **KC-4** pools across both Stage A1 checkpoints (`n_measurements = 2`, Attempt 1 + Retry 1; per-attempt values are reported above and in Stage A4); and **KC-5** computes its `K=8→16` cliff drop strictly on the **matched per-dataset prefix within seed** (`55.20%` on `N = 250`) and requires **both** target depths `K = 12` and `K = 16` to pass (`AND`), while per-depth sub-checks still test raw point-estimate margins (`≥ +2.0%`) rather than CI lower bounds (historical unmatched full-vs-prefix arithmetic gave `44.80%`; KC-5 is **FAIL** under both).
 
 <!-- AUTO:RESULTS:START:README_KILL_CRITERIA -->
 | Criterion | Target Threshold | Verdict | Observed Metric / 95% Paired Bootstrap CI |
@@ -172,128 +172,164 @@ Six falsification gates are locked prior to GPU execution to test scientific cla
 | **KC-2 (Non-Commutative)** | Beat `SynapLoop-Additive` & `InfiLoop` by ≥ +3.0% at $K \in \lbrace 32, 64 \rbrace$ on ≥ 2/3 Track-1 tasks | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | **KC-3 (Anti-Hebbian Taboo)** | Beat `SynapLoop-DeltaOnly` & `SynapLoop-RandomKick` by ≥ +3.0% on Sudoku (≥ 5 DLX BT) & 3-SAT ($\alpha_c=4.26$) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | **KC-4 (Phase-Switching)** | Off-diagonal $S_{k,k'}$ (k ≥ 2) ≤ 0.95 AND batch-shuffle drop ≥ 3.0% | **FAIL** | mean off-diag $S_{k,k'}$ (k ≥ 2): 0.8581; shuffle drop: 0.00% |
-| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \in \lbrace 12, 16 \rbrace$ with ≤ 3.0% drop from K=8→16 | **FAIL** | K=12 vs `Vanilla`: +19.60% [+14.40%, +24.60%]; K=12 vs `RLD`: -0.20% [-5.20%, +4.80%]; K=16 vs `Vanilla`: +12.00% [+7.60%, +16.80%]; K=16 vs `RLD`: +4.40% [-1.20%, +10.00%]; K=8→16 drop: 44.80% |
+| **KC-5 (`Ouro-1.4B` Causal)** | Beat Vanilla `Ouro-1.4B` & `RLD` (`4.20M`) by ≥ +2.0% at $K \in \lbrace 12, 16 \rbrace$ with ≤ 3.0% drop from K=8→16 | **FAIL** | K=12 vs `Vanilla`: +19.60% [+14.40%, +24.60%]; K=12 vs `RLD`: -0.20% [-5.20%, +4.80%]; K=16 vs `Vanilla`: +12.00% [+7.60%, +16.80%]; K=16 vs `RLD`: +4.40% [-1.20%, +10.00%]; matched-prefix K=8→16 drop: 55.20% (N=250 restricted easy prefix, descriptive) |
 <!-- AUTO:RESULTS:END:README_KILL_CRITERIA -->
 
 ### Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (`4.20M` Adapters)
 
 <!-- AUTO:RESULTS:START:README_TRACK2_SUMMARY -->
-| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | K=16 Cliff (GSM8K / MATH-500 / Comb) | $\Delta_{K=8\to 16}$ Combined |
+| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 Full (GSM8K / MATH-500 / Comb) | K=8 Full (GSM8K / MATH-500 / Comb) | K=12 Full (GSM8K / MATH-500 / Comb) | K=16 Restricted Prefix (GSM8K / MATH-500 / Comb) | $\Delta_{K=8\to 16}$ Matched-Prefix |
 |---|---:|---:|---:|---:|---:|---:|
-| `Ouro-1.4B (Vanilla)` | 1/1 | 81.33% / 31.50% / 61.40% | 78.00% / 26.00% / 57.20% | 27.33% / 20.00% / 24.40% | 3.33% / 1.00% / 2.40% | -54.80% |
-| `Loop-FiLM` | 1/1 | 79.00% / 52.00% / 68.20% | 73.67% / 41.00% / 60.60% | 54.33% / 33.00% / 45.80% | 10.00% / 11.00% / 10.40% | -50.20% |
-| `RLD` | 1/3 | 75.00% / 47.00% / 63.80% | 72.67% / 47.00% / 62.40% | 50.67% / 34.50% / 44.20% | 4.67% / 18.00% / 10.00% | -52.40% |
-| `SynapLoop (token_local)` | 1/1 | 73.00% / 47.50% / 62.80% | 68.67% / 44.00% / 58.80% | 27.00% / 24.00% / 25.80% | 0.00% / 1.00% / 0.40% | -58.40% |
-| **`SYNAPLOOP (causal_prefix)`** | 1/3 | 75.33% / 46.50% / 63.80% | 69.33% / 44.00% / 59.20% | 52.00% / 32.00% / 44.00% | 16.67% / 11.00% / 14.40% | -44.80% |
+| `Ouro-1.4B (Vanilla)` | 1/1 | 81.33% / 31.50% / 61.40% | 78.00% / 26.00% / 57.20% | 27.33% / 20.00% / 24.40% | 3.33% / 1.00% / 2.40% | -62.80% |
+| `Loop-FiLM` | 1/1 | 79.00% / 52.00% / 68.20% | 73.67% / 41.00% / 60.60% | 54.33% / 33.00% / 45.80% | 10.00% / 11.00% / 10.40% | -58.40% |
+| `RLD` | 1/3 | 75.00% / 47.00% / 63.80% | 72.67% / 47.00% / 62.40% | 50.67% / 34.50% / 44.20% | 4.67% / 18.00% / 10.00% | -60.40% |
+| `SynapLoop (token_local)` | 1/1 | 73.00% / 47.50% / 62.80% | 68.67% / 44.00% / 58.80% | 27.00% / 24.00% / 25.80% | 0.00% / 1.00% / 0.40% | -67.20% |
+| **`SYNAPLOOP (causal_prefix)`** | 1/3 | 75.33% / 46.50% / 63.80% | 69.33% / 44.00% / 59.20% | 52.00% / 32.00% / 44.00% | 16.67% / 11.00% / 14.40% | -55.20% |
+
+*Full vs. restricted-prefix scope note: K=4, K=8, and K=12 evaluate the full split (`300` GSM8K + `200` MATH-500 balanced Levels 1–5; N=500), whereas K=16 evaluates a restricted leading prefix (`150` GSM8K + `100` MATH-500; N=250). Because `math500_eval.jsonl` is ordered by difficulty level, the first `100/200` MATH-500 items cover only easier Levels 1–3 (`40` L1 + `40` L2 + `20` L3) and exclude Levels 4–5. The matched-prefix K=8→16 column is a descriptive within-seed comparison computed strictly from archived per-item `correct_bits` on the identical `150+100` prefix (not full-test equivalence).*
 <!-- AUTO:RESULTS:END:README_TRACK2_SUMMARY -->
 
-> **Track 2 (`ByteDance/Ouro-1.4B`, `seed=42`, All 5 Arms Complete) Highlights:**
-> - **Significant Out-of-Distribution Cliff Flattening Compared to Frozen Vanilla:** `SYNAPLOOP (causal_prefix)` regains **`+19.60%`** performance at K = 12 (`[+14.40%, +24.60%]`, `p < 0.0001`) and **`+12.00%`** at K = 16 (`14.40%` compared to `Vanilla`'s `2.40%`—**6.0×** better—`p < 0.0001`). Among the 5 arms, `SYNAPLOOP` has the highest combined K = 16 accuracy and the lowest K = 8 → K = 16 degradation (`44.80%`). Other arms include `Loop-FiLM` (`10.40%`), `RLD` (`10.00%`), `Vanilla` (`2.40%`) and `token_local` (`0.40%`). On GSM8K (K = 16), `SYNAPLOOP (causal_prefix)` obtains `16.67%` (3.57× greater than `RLD`'s `4.67%`) whereas `RLD` leads K = 16 MATH-500 (`18.00%` compared to `11.00%`).
-> - **Decisive Iso-Parameter Causal-Prefix Ablation (`4,198,596` Identical Params):** Eliminating cross-token causal-prefix pooling (`SynapLoop (token_local)`) does not affect in-distribution performance (`K=4`: `p = 0.7140`; `K=8`: `p = 0.9307`). However, it collapses OOD performance by **`-18.20%`** at K = 12 (`25.80%` compared to `44.00%`, `p < 0.0001`) and by **`-14.00%`** at K = 16 (`0.40%` compared to `14.40%`—**36×** drop—`p < 0.0001`). Thus it is demonstrated that it is cross-token causal-prefix coupling, not the number of adapter parameters, that drives OOD performance recovery.
-> - **Honest Pre-Registered KC-5 FAIL:** Since the degradation in performance between K = 8 → K = 16 (`44.80%`) exceeds the strict `≤ 3.0%` cliff-flatness target and given that the `K=16` point-estimate benefit compared to `RLD` (`+4.40%`, `[-1.20%, +10.00%]`, `p = 0.1524`) is not statistically separated at N = 250 (`seed=42`), KC-5 is reported verbatim as **FAIL**.
+> **Track 2 (`ByteDance/Ouro-1.4B`, `seed=42`, All 5 Arms Complete) — Scope, Matched-Prefix Drops, Confounds, and KC-5:**
+> - **Restricted `K=16` Probe Scope (`GSM8K[:150]` + `MATH-500[:100]` Levels 1–3 Only):** While `K ∈ {4, 8, 12}` evaluate all `500` cached items (`300` GSM8K + `200` MATH-500 across Levels 1–5), `math500_eval.jsonl` stores 40 items per level in ascending level order without a final shuffle, and `K=16` slices `gsm8k_eval[:150]` and `math500_eval[:100]`. Consequently, `K=16` (`N = 250`) evaluates **only MATH-500 Levels 1–3** (`40` Level 1, `40` Level 2, `20` Level 3; zero Level 4–5 items). All `K=16` results apply strictly to this restricted prefix.
+> - **Matched-Prefix Drops vs. Historical Unmatched Arithmetic:** Comparing full-set `K=8` (`N = 500`) against restricted-prefix `K=16` (`N = 250`)—as done in historical unmatched table arithmetic—understates true degradation on identical items by `8.00–10.40` percentage points because omitted `MATH-500[100:200]` items are harder Levels 3–5. Computing strictly on the matched `N = 250` per-dataset prefix from committed `correct_bits`:
+>   - `SYNAPLOOP (causal_prefix)`: matched `K=4` `72.40%`, `K=8` `69.60%`, `K=16` `14.40%` → matched `K=8→16` drop **`55.20%`** (vs. historical unmatched `44.80%`) and matched `K=4→16` drop **`58.00%`** (vs. historical unmatched `49.40%`).
+>   - Other arms' matched `K=8→16` drops (vs. historical unmatched): `Loop-FiLM` **`58.40%`** (`68.80% → 10.40%`, historical unmatched `50.20%`), `RLD` **`60.40%`** (`70.40% → 10.00%`, historical unmatched `52.40%`), `Vanilla` **`62.80%`** (`65.20% → 2.40%`, historical unmatched `54.80%`), and `SynapLoop (token_local)` **`67.20%`** (`67.60% → 0.40%`, historical unmatched `58.40%`).
+>   - Other arms' matched `K=4→16` drops (vs. historical unmatched): `RLD` **`61.60%`** (`71.60% → 10.00%`, historical unmatched `53.80%`), `Loop-FiLM` **`64.40%`** (`74.80% → 10.40%`, historical unmatched `57.80%`), `Vanilla` **`68.40%`** (`70.80% → 2.40%`, historical unmatched `59.00%`), and `SynapLoop (token_local)` **`72.00%`** (`72.40% → 0.40%`, historical unmatched `62.40%`).
+> - **Descriptive Single-Seed Contrasts & `K=16` `RLD` Uncertainty:** On `seed=42`, `SYNAPLOOP (causal_prefix)` exceeds frozen `Vanilla` by `+19.60%` at K = 12 (`[+14.40%, +24.60%]`, `p < 0.0001`) and `+12.00%` at restricted-prefix K = 16 (`14.40%` vs `2.40%`, `[+7.60%, +16.80%]`, `p < 0.0001`), and exceeds iso-parameter `SynapLoop (token_local)` (`4,198,596` params; in-distribution `K=4` `p = 0.7140`, `K=8` `p = 0.9307`) by `+18.20%` at K = 12 (`44.00%` vs `25.80%`, `p < 0.0001`) and `+14.00%` at restricted-prefix K = 16 (`14.40%` vs `0.40%`, `p < 0.0001`). Against `RLD`, `SYNAPLOOP (causal_prefix)` is indistinguishable at K = 12 (`-0.20%`, 95% CI `[-5.20%, +4.80%]`, bootstrap `p = 0.9762`, McNemar `p = 1.0000`) and statistically unseparated at restricted-prefix K = 16 (`+4.40%`, 95% CI `[-1.20%, +10.00%]`, bootstrap `p = 0.1360`, McNemar `p = 0.1524`; GSM8K[:150] `16.67%` vs `4.67%`, MATH-500[:100] Levels 1–3 `11.00%` vs `18.00%`), as well as vs `Loop-FiLM` (`+4.00%`, 95% CI `[-1.20%, +9.60%]`, bootstrap `p = 0.1622`, McNemar `p = 0.1934`).
+> - **Historical Hardware/Precision Confounds, Resume RNG, & Eval-Time Lower Bound:** These committed Track-2 comparisons are **descriptive single-seed observations rather than strictly controlled causal attributions**: in the archived Track-2 manifests, top-level `hardware` and `wall_seconds` (`5,187.53 s` / `1.44 GPU-hours` across 5 arms) captured only each arm's **final burst**, whereas per-K `peak_vram_gb` values (up to `44.48 GB` on `Vanilla`, `23.72 GB` on `RLD`, and `23.77 GB` on `token_local`, despite final-burst `Tesla T4` `14.56 GB` `float16` attribution) show that those historical runs spanned heterogeneous higher-VRAM GPUs (whose exact earlier-burst devices and AMP precisions were unrecorded) and varied eval batch sizes (`bs = 4–32`). Moreover, in those historical runs all four trained Track-2 arms resumed mid-training multiple times (`Loop-FiLM`/`RLD`: 2 resumes; `token_local`: 4; `causal_prefix`: 5) without persisted RNG state (`random.Random(seed + 4099)` re-initialized on each resume; current `scripts/run_track2_ouro.py` now records cumulative per-burst `burst_history`, `cumulative_wall_seconds`, and peak-VRAM hardware attribution for fresh multi-burst runs while still re-initializing `random.Random(seed + 4099)` on mid-training resume). Summing per-K accumulated Track-2 evaluation wall times across `K ∈ {4, 8, 12, 16}` yields **`92,967.17 s` (`25.82 GPU-hours`)**, which is strictly a **lower bound** on Track-2 compute because it excludes adapter training bursts and overhead.
+> - **Pre-Registered KC-5 Verdict (FAIL) & Threshold Mechanics:** Current `src/synaploop/manifest.py` computes the KC-5 `K=8→16` drop on the matched per-dataset prefix within seed (`55.20%` on `N = 250`; historical unmatched arithmetic gave `44.80%`) and requires **both** target depths `K = 12` and `K = 16` to pass (`AND`). Because `K=12` trails `RLD` (`-0.20%`) and the `K=8→16` drop far exceeds the `≤ 3.0%` cliff-flatness gate under both matched-prefix (`55.20%`) and historical unmatched (`44.80%`) arithmetic, KC-5 is unambiguously **FAIL**. Although the standalone `K=16` sub-check passes on raw point estimates (`≥ +2.0%` vs `Vanilla` and `RLD`, without checking CI lower bounds), its `RLD` 95% CI `[-1.20%, +10.00%]` crosses zero and covers only the restricted `N = 250` prefix.
 
 ---
 
 ## Quickstart & Reproducibility
 
-### 1. Installation
+### 1. Prerequisites & Installation
+
+- **Runtime:** Python `3.10+`, PyTorch `2.4+`. CPU suffices for unit tests, figure/table compilation, and offline manuscript verification; CUDA GPUs are required for fresh Track-1 training/evaluation and Track-2 `ByteDance/Ouro-1.4B` runs.
+- **External Data & Checkpoints:** `data_cache/` and `checkpoints/` are git-ignored and not bundled in the repository. Fresh dataset caching (`stage_a0_prep.py`) requires network access to HuggingFace (`sapientinc/sudoku-extreme`, `openai/gsm8k`, `SevenAIGmbH/MATH-lighteval`, `HuggingFaceH4/MATH-500`), and Track 2 requires downloading `ByteDance/Ouro-1.4B` (`transformers==4.55.0`).
+- **No Silent Runtime Installs in Track 2:** `scripts/run_track2_ouro.py` disables automatic runtime `pip install` of `transformers==4.55.0` by default (exiting with code `2` if missing or mismatched); pre-install via `.[dev,ouro]` (or pass `--allow-pip-install` explicitly). Conversely, `scripts/stage_a0_prep.py` checks/installs missing core packages unless `--skip-install` is passed.
 
 ```bash
-# Core Track 1 + development tools
+# Core Track 1 + test/dev tools (includes tomli on Python <3.11)
 pip install -e ".[dev]"
 
-# Add Track 2 pinned Ouro-1.4B runtime (requires transformers==4.55.0)
+# Add Track 2 pinned Ouro-1.4B runtime (transformers==4.55.0, accelerate, sentencepiece)
 pip install -e ".[dev,ouro]"
 ```
 
-### 2. Run the Full CPU Test & Manuscript Verification Suite
+### 2. Reproduce the Paper Offline from Committed Results (CPU, No Training or Network)
+
+Use this path to verify the codebase, rebuild compiled summaries/tables/figures from the committed manifests in `results/runs/`, re-sync `docs/paper.md` and `README.md`, and run all numeric/syntax/privacy checks strictly offline without modifying `results/runs/`:
 
 ```bash
-# Run mathematical, causal, parity, oracle, end-to-end, and verifier tests
+# 1) Run the full CPU unit, parity, oracle, resume/provenance, e2e, and verifier suite
 PYTHONPATH=src pytest -v
 
-# Deterministically sync committed JSON manifests into docs/paper.md and README.md
+# 2) Deterministically compile results/summary.json, results/tables.md, docs/figures/fig1..4, and SHA-256 manifest
+PYTHONPATH=src python3 scripts/build_tables_figures.py --results-dir results --figures-dir docs/figures --n-resamples 10000
+
+# 3) Deterministically sync committed JSON manifests into docs/paper.md and README.md (pass --check for read-only audit)
 PYTHONPATH=src python3 scripts/sync_paper_results.py
 
-# Verify all reported numbers (<= 0.01% tol), GFM/LaTeX syntax, links, and privacy
-PYTHONPATH=src python3 scripts/verify_paper_numbers.py
-
-# Once all GPU stages finish, enforce zero remaining PENDING placeholders & all 4 figures:
+# 4) Verify all reported numbers (<= 0.01% tol), GFM/LaTeX/MathJax, links, figures, and privacy
 PYTHONPATH=src python3 scripts/verify_paper_numbers.py --strict
 ```
 
-### 3. Prepare & Cache Deterministic Benchmarks (Stage A0)
+### 3. Fresh GPU Training & Probing Replay (Isolated Disposable Paths)
+
+Because the archived run manifests and Stage A4 probes are already committed under `results/runs/`, fresh replay commands **must use isolated disposable `--results-dir` and `--ckpt-dir` paths** (e.g., `results_replay/` and `checkpoints_replay/`). Using default `results/` with `--skip-existing` would skip the committed manifests instead of running fresh training, while `run_track2_ouro.py` and `run_stage_a4_probes.py` refuse to silently overwrite existing outputs. With isolated disposable directories, `--skip-existing` safely resumes only your own interrupted replay bursts without touching committed artifacts.
 
 ```bash
-python3 scripts/stage_a0_prep.py --allow-cpu --data-dir data_cache --results-dir results
+export REPLAY_RESULTS=results_replay
+export REPLAY_CKPTS=checkpoints_replay
+export REPLAY_FIGS=figures_replay
+```
+
+#### 3a. Prepare & Cache Deterministic Benchmarks (Stage A0)
+
+By default `stage_a0_prep.py` installs missing packages unless `--skip-install` is passed, requires CUDA unless `--allow-cpu` is passed, and runs `pytest` before caching datasets unless `--skip-pytest` is passed:
+
+```bash
+PYTHONPATH=src python3 scripts/stage_a0_prep.py \
+  --allow-cpu --skip-install \
+  --data-dir data_cache --results-dir "$REPLAY_RESULTS"
 ```
 
 Verified benchmark splits:
 - **Sudoku-Extreme:** 50,000 train / 5,000 rating-stratified test with exact DLX backtrack counts (`0`: 1,245; `1–4`: 884; `≥5`: 2,871).
 - **Random 3-SAT:** 50,000 train (α ∈ [2.8, 4.0]) / 5,000 test (α ∈ [2.5, 4.5], including 2,726 critical-region instances in [4.1, 4.4]).
 - **S<sub>5</sub> Group Composition:** 50,000 train (N ∈ [8, 24]) / 6,000 OOD test (2,000 each at N ∈ {32, 48, 64}).
-- **Track 2 Math:** 3,000 balanced training traces (`1,500` `openai/gsm8k` + `1,500` `SevenAIGmbH/MATH-lighteval`) and stratified eval (`300` GSM8K + `200` MATH-500).
+- **Track 2 Math:** 3,000 balanced training traces (`1,500` `openai/gsm8k` + `1,500` `SevenAIGmbH/MATH-lighteval`) and `300` GSM8K + `200` MATH-500 eval items (`40` per difficulty level stored in ascending order Levels 1–5; hence the `K=16` `[:100]` slice covers Levels 1–3 only).
 
-### 4. Stage A1 Early Kill-Gate & Track 1 Multi-Seed Sweeps
+#### 3b. Fresh Track-1 Stage A1 Baselines, Bounded Retry 1 (`a1_retry`), & Halted Stage A2 Commands
+
+> **Historical Attempt 1 Note:** Current `HEAD` (`src/synaploop/plasticity.py` and `scripts/run_track1.py`) embeds Retry 1's initialization (`g_out = 2.0`, `4.0×` `P_out`, persistent gate biases), 1D no-decay grouping from commit `0774b0d`, and v2 resumable checkpoints (`checkpoint_format_version = 2` persisting RNG, sampler position, and `GradScaler` state). Running `synaploop` from `HEAD` replays the `a1_retry` configuration, not historical Attempt 1 (`git_sha = "unknown"`, pre-`0774b0d`).
 
 ```bash
-# Stage A1 Early Kill-Gate (single-seed Sudoku-Extreme up to K_test=128)
-python3 scripts/run_track1.py \
+# Fresh Stage A1 baselines (FlatLoop & Loop-FiLM, seed=42) in isolated replay paths
+PYTHONPATH=src python3 scripts/run_track1.py \
   --stage a1 --task sudoku \
-  --arms flatloop,loop_film,synaploop \
+  --arms flatloop,loop_film \
   --seeds 42 --steps 3000 --k-min 4 --k-max 16 \
-  --eval-ks 4,8,16,32,64,128 --skip-existing --save-ckpt
+  --eval-ks 4,8,16,32,64,128 \
+  --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" \
+  --skip-existing --save-ckpt
 
-# Stage A2a/A2b/A2c Full Track 1 Multi-Seed Sweeps (resumable)
-python3 scripts/run_track1.py \
-  --stage a2a --task sudoku \
-  --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop_random_kick,synaploop \
-  --seeds 42,43,44 --eval-ks 4,8,16,32,64,128,256 --skip-existing
+# Fresh Stage A1 Bounded Diagnostic Retry 1 (saves checkpoint into $REPLAY_CKPTS for Stage A4)
+PYTHONPATH=src python3 scripts/run_track1.py \
+  --stage a1_retry --task sudoku \
+  --arms synaploop \
+  --seeds 42 --steps 3000 --k-min 4 --k-max 16 \
+  --eval-ks 4,8,16,32,64,128 \
+  --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" \
+  --skip-existing --save-ckpt
 
-python3 scripts/run_track1.py \
-  --stage a2b --task sat3 \
-  --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop_random_kick,synaploop \
-  --seeds 42,43,44 --eval-ks 4,8,16,32,64,128,256 --skip-existing
-
-python3 scripts/run_track1.py \
-  --stage a2c --task s5 \
-  --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop \
-  --seeds 42,43,44 --eval-ks 4,8,16,32,64,128 --skip-existing
+# Pre-registered Stage A2a/A2b/A2c multi-seed commands (HALTED after Stage A1 Early Kill-Gate FAIL; not executed):
+# PYTHONPATH=src python3 scripts/run_track1.py --stage a2a --task sudoku --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop_random_kick,synaploop --seeds 42,43,44 --eval-ks 4,8,16,32,64,128,256 --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" --skip-existing
+# PYTHONPATH=src python3 scripts/run_track1.py --stage a2b --task sat3   --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop_random_kick,synaploop --seeds 42,43,44 --eval-ks 4,8,16,32,64,128,256 --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" --skip-existing
+# PYTHONPATH=src python3 scripts/run_track1.py --stage a2c --task s5     --arms flatloop,operloop,isomem_flatloop,loop_film,infiloop,synaploop_additive,synaploop_delta_only,synaploop_random_kick,synaploop --seeds 42,43,44 --eval-ks 4,8,16,32,64,128 --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" --skip-existing
 ```
 
-### 5. Track 2: Frozen `ByteDance/Ouro-1.4B` Causal Retrofit (Stage A3)
+#### 3c. Fresh Track-2 `ByteDance/Ouro-1.4B` Replay (Stage A3, `seed=42`)
+
+`scripts/run_track2_ouro.py` defaults to `--seeds 42,43,44` (override with `--seeds 42` to match the committed single-seed runs) and `--cliff-gsm8k-n 150 --cliff-math500-n 100` (slicing `GSM8K[:150]` and `MATH-500[:100]` Levels 1–3). It disables automatic runtime `pip install` by default (pre-install `pip install -e ".[dev,ouro]"` or pass `--allow-pip-install`), refuses to silently overwrite existing completed manifests without `--skip-existing` or `--overwrite`, and exits with code `75` (`EX_TEMPFAIL`, configurable via `--budget-exit-code`) when stopping early at `--time-budget-sec` so burst orchestrators can resume cleanly:
 
 ```bash
-python3 scripts/run_track2_ouro.py \
+PYTHONPATH=src python3 scripts/run_track2_ouro.py \
   --arms vanilla,synaploop_causal,rld,loop_film,synaploop_token_local \
-  --seeds 42,43,44 --train-steps 750 --batch-size 4 --grad-accum 4 \
-  --eval-ks 4,8,12 --cliff-k 16 --prefill-chunk-len 64 --skip-existing
+  --seeds 42 --train-steps 750 --batch-size 4 --grad-accum 4 \
+  --eval-ks 4,8,12 --cliff-k 16 --cliff-gsm8k-n 150 --cliff-math500-n 100 \
+  --prefill-chunk-len 64 \
+  --data-dir data_cache --results-dir "$REPLAY_RESULTS" --ckpt-dir "$REPLAY_CKPTS" \
+  --skip-existing --save-ckpt
 ```
 
-### 6. Mechanistic Probing, Compilation & Strict Verification
+#### 3d. Fresh Stage A4 Mechanistic Probing & Replay Compilation
+
+`scripts/run_stage_a4_probes.py` enforces replay-safety guards: by default it loads saved Track-1 checkpoints only, fails closed (exit `2`) if no checkpoints exist rather than silently retraining from scratch, and refuses to overwrite an existing probe JSON (protecting committed `results/runs/probes/stage_a4_probes.json`) unless `--overwrite` is explicitly passed or a separate `--output` / disposable `--results-dir` is used. Pass `--checkpoints` explicitly to probe only `synaploop` (omitting it auto-discovers every non-`ouro_` `*.pt` in `--ckpt-dir`, including `flatloop`/`loop_film`). Fast diagnostic scratch testing requires explicit `--scratch-probe`, which cannot be combined with `--checkpoints`, writes to `<results-dir>/runs/probes/scratch/stage_a4_probes_scratch.json` by default, and refuses to target canonical `stage_a4_probes.json`:
 
 ```bash
-# Extract high-resolution W_f cosine phase matrices, SVD effective rank, and counterfactuals
-python3 scripts/run_stage_a4_probes.py --probe-k 64 --results-dir results
+# Probe freshly trained Retry 1 checkpoint into isolated $REPLAY_RESULTS (never touches archived results/runs/probes/stage_a4_probes.json)
+PYTHONPATH=src python3 scripts/run_stage_a4_probes.py \
+  --checkpoints "$REPLAY_CKPTS/a1_retry_sudoku_synaploop_seed42.pt" \
+  --probe-k 64 --data-dir data_cache --results-dir "$REPLAY_RESULTS"
 
-# Deterministically compile results/summary.json, results/tables.md, docs/figures/*.png, and SHA-256 manifest
-python3 scripts/build_tables_figures.py --results-dir results --figures-dir docs/figures --n-resamples 10000
-
-# Auto-sync compiled manifests into docs/paper.md & README.md and run strict verification
-python3 scripts/sync_paper_results.py && python3 scripts/verify_paper_numbers.py
+# Optional: compile replay-only summary, tables, and figures into isolated directories
+PYTHONPATH=src python3 scripts/build_tables_figures.py \
+  --results-dir "$REPLAY_RESULTS" --figures-dir "$REPLAY_FIGS" --n-resamples 10000
 ```
 
 ### Reproducibility Pipeline Map
 
 | Stage / Script | Inputs | Deterministic Outputs | Verification Gate |
 |---|---|---|---|
-| [scripts/stage_a0_prep.py](scripts/stage_a0_prep.py) | Seed `42`, public math/Sudoku datasets | `data_cache/*`, `results/stage_a0_data_manifest.json` | Exact DLX, DPLL, and S<sub>5</sub> oracles + SHA-256 hashes |
-| [scripts/run_track1.py](scripts/run_track1.py) | `data_cache/{sudoku,sat3,s5}` | `results/runs/track1/*.json` | Per-example bitstrings, `wf_frob_max < 4.0`, counterfactuals |
-| [scripts/run_track2_ouro.py](scripts/run_track2_ouro.py) | Frozen `ByteDance/Ouro-1.4B`, `data_cache/math` | `results/runs/track2/*.json` | Frozen base check, late-step supervision, left-pad & chunked-prefill parity |
-| [scripts/run_stage_a4_probes.py](scripts/run_stage_a4_probes.py) | Saved Track-1 checkpoints | `results/runs/probes/stage_a4_probes.json` | Cosine matrix S<sub>k,k'</sub>, SVD rank, bucketed taboo rate |
-| [scripts/build_tables_figures.py](scripts/build_tables_figures.py) | `results/runs/**/*.json` | `results/summary.json`, `results/tables.md`, `docs/figures/fig1..4.png` | 10,000-resample bootstrap & paired-bootstrap 95% CIs + SHA-256 |
+| [scripts/stage_a0_prep.py](scripts/stage_a0_prep.py) | Seed `42`, public math/Sudoku datasets (`--skip-install`, `--allow-cpu` optional) | `data_cache/*`, `<results-dir>/stage_a0_data_manifest.json` | Exact DLX, DPLL, and S<sub>5</sub> oracles + SHA-256 hashes |
+| [scripts/run_track1.py](scripts/run_track1.py) | `data_cache/{sudoku,sat3,s5}`, `--stage a1` / `a1_retry`, disposable `--results-dir` / `--ckpt-dir` | `<results-dir>/runs/track1/*.json`, optional v2 resumable checkpoints | Per-example bitstrings, `wf_frob_max < 4.0`, counterfactuals |
+| [scripts/run_track2_ouro.py](scripts/run_track2_ouro.py) | Frozen `ByteDance/Ouro-1.4B` (`transformers==4.55.0`), `data_cache/math`, disposable `--results-dir` / `--ckpt-dir` | `<results-dir>/runs/track2/*.json`, optional `ouro_*.pt` checkpoints | No default pip install, no silent overwrite, exit `75` budget stop, frozen base & causal parity |
+| [scripts/run_stage_a4_probes.py](scripts/run_stage_a4_probes.py) | Explicit `--checkpoints` (or explicit `--scratch-probe`), `data_cache/`, disposable `--results-dir` / `--output` | `<results-dir>/runs/probes/stage_a4_probes.json` (or separate scratch path) | Refuses silent retrain or overwrite; cosine matrix S<sub>k,k'</sub>, SVD rank, bucketed taboo rate |
+| [scripts/build_tables_figures.py](scripts/build_tables_figures.py) | `<results-dir>/runs/**/*.json` | `<results-dir>/summary.json`, `tables.md`, `<figures-dir>/fig1..4.png` | 10,000-resample bootstrap & paired-bootstrap 95% CIs + SHA-256 |
 | [scripts/sync_paper_results.py](scripts/sync_paper_results.py) | `results/runs/**/*.json`, `results/summary.json` | Synced blocks in [docs/paper.md](docs/paper.md) & [README.md](README.md) | Idempotent zero-hand-editing sync |
-| [scripts/verify_paper_numbers.py](scripts/verify_paper_numbers.py) | [docs/paper.md](docs/paper.md), [README.md](README.md), `results/` | Pass/Fail audit report | `<= 0.01%` numeric match, GFM/LaTeX, links, privacy |
+| [scripts/verify_paper_numbers.py](scripts/verify_paper_numbers.py) | [docs/paper.md](docs/paper.md), [README.md](README.md), `results/` | Pass/Fail audit report | `<= 0.01%` numeric match, GFM/LaTeX/MathJax, links, privacy |
 
 ---
 

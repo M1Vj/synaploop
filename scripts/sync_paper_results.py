@@ -31,8 +31,10 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+SCRIPTS_ROOT = Path(__file__).resolve().parent
+for _p in (SRC_ROOT, SCRIPTS_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from synaploop.manifest import (  # noqa: E402
     _decode_correct_mask,
@@ -41,6 +43,7 @@ from synaploop.manifest import (  # noqa: E402
     load_all_manifests,
     paired_bootstrap_ci,
 )
+from sanitize_compute_summary import extract_manifest_compute  # noqa: E402
 
 
 RETRY_ARM_KEY = "synaploop_a1_retry"
@@ -495,6 +498,180 @@ def _aggregate_track2_direct(
     return grouped
 
 
+def _verify_track2_prefix_pair(
+    sub_from: Any,
+    sub_to: Any,
+    ent_to: Dict[str, Any],
+) -> Tuple[bool, Optional[str], Optional[Tuple[np.ndarray, np.ndarray, int, int, str]]]:
+    """Verify 1-to-1 leading-prefix alignment from archived per-item bitstrings (or report withhold reason)."""
+    if not isinstance(sub_from, dict) or not isinstance(sub_to, dict):
+        return False, "missing_dataset_entry", None
+    m_from = _decode_correct_mask(sub_from)
+    m_to = _decode_correct_mask(sub_to)
+    if m_from is None or m_to is None or m_from.size == 0 or m_to.size == 0:
+        return False, "missing_per_item_correct_bits", None
+    n_from_decl = sub_from.get("num_examples")
+    n_to_decl = sub_to.get("num_examples")
+    if isinstance(n_from_decl, (int, float)) and not isinstance(n_from_decl, bool) and int(n_from_decl) != int(m_from.size):
+        return False, "num_examples_mask_length_mismatch_from", None
+    if isinstance(n_to_decl, (int, float)) and not isinstance(n_to_decl, bool) and int(n_to_decl) != int(m_to.size):
+        return False, "num_examples_mask_length_mismatch_to", None
+    if m_to.size > m_from.size:
+        return False, "target_larger_than_baseline", None
+
+    ids_from = sub_from.get("item_ids", sub_from.get("example_ids"))
+    ids_to = sub_to.get("item_ids", sub_to.get("example_ids"))
+    if ids_from is not None or ids_to is not None:
+        if (
+            not isinstance(ids_from, list)
+            or not isinstance(ids_to, list)
+            or len(ids_from) < m_to.size
+            or len(ids_to) != m_to.size
+        ):
+            return False, "item_id_provenance_incomplete", None
+        if ids_from[: m_to.size] != ids_to:
+            return False, "item_id_prefix_mismatch", None
+
+    prefix_flag = sub_to.get("prefix_aligned", ent_to.get("prefix_aligned"))
+    if m_to.size < m_from.size:
+        if ent_to.get("is_cliff_probe") is False or prefix_flag is False:
+            return False, "unverifiable_non_prefix_subset", None
+        scope = "matched_prefix"
+    else:
+        if prefix_flag is False:
+            return False, "unverifiable_item_alignment", None
+        scope = "full_matched"
+
+    return True, None, (m_from[: m_to.size], m_to, int(m_from.size), int(m_to.size), scope)
+
+
+def _compute_track2_matched_prefix_map(manifests: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Compute per-arm descriptive K=8->16 matched-prefix stats from archived per-item masks (or withhold)."""
+    by_arm_seed: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
+    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
+        if m.get("track") != "track2":
+            continue
+        by_arm_seed[str(m.get("arm", "unknown"))][int(m.get("seed", 0))] = m
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for arm, seed_runs in sorted(by_arm_seed.items()):
+        has_both_k = False
+        before_gsm: List[np.ndarray] = []
+        after_gsm: List[np.ndarray] = []
+        before_math: List[np.ndarray] = []
+        after_math: List[np.ndarray] = []
+        scopes: set[str] = set()
+        full_g = matched_g = full_m = matched_m = 0
+        withheld_reason: Optional[str] = None
+        paired_seeds = 0
+
+        for seed in sorted(seed_runs):
+            run = seed_runs[seed]
+            e8 = _get_k_entry(run, 8)
+            e16 = _get_k_entry(run, 16)
+            if not e8 or not e16:
+                continue
+            has_both_k = True
+            ok_g, err_g, pg = _verify_track2_prefix_pair(e8.get("gsm8k"), e16.get("gsm8k"), e16)
+            ok_m, err_m, pm = _verify_track2_prefix_pair(e8.get("math500"), e16.get("math500"), e16)
+            if not ok_g or not ok_m or pg is None or pm is None:
+                reasons = []
+                if not ok_g:
+                    reasons.append(f"gsm8k:{err_g}")
+                if not ok_m:
+                    reasons.append(f"math500:{err_m}")
+                withheld_reason = "; ".join(reasons)
+                break
+            paired_seeds += 1
+            bg, ag, fg, mg, sg = pg
+            bm, am, fm, mm, sm = pm
+            before_gsm.append(bg)
+            after_gsm.append(ag)
+            before_math.append(bm)
+            after_math.append(am)
+            scopes.update((sg, sm))
+            full_g += fg
+            matched_g += mg
+            full_m += fm
+            matched_m += mm
+
+        if not has_both_k:
+            out[arm] = {
+                "verifiable": False,
+                "comparison_scope": "pending",
+                "withheld_reason": None,
+            }
+            continue
+        if withheld_reason is not None or paired_seeds == 0:
+            out[arm] = {
+                "verifiable": False,
+                "comparison_scope": "withheld",
+                "withheld_reason": withheld_reason or "no_common_seeds",
+            }
+            continue
+
+        arr_bg = np.concatenate(before_gsm)
+        arr_ag = np.concatenate(after_gsm)
+        arr_bm = np.concatenate(before_math)
+        arr_am = np.concatenate(after_math)
+        arr_bc = np.concatenate([arr_bg, arr_bm])
+        arr_ac = np.concatenate([arr_ag, arr_am])
+        comp_scope = "matched_prefix" if "matched_prefix" in scopes else "full_matched"
+        delta_c = round(float(arr_ac.mean() - arr_bc.mean()), 6)
+        out[arm] = {
+            "verifiable": True,
+            "comparison_scope": comp_scope,
+            "withheld_reason": None,
+            "paired_seeds": paired_seeds,
+            "matched_n": int(arr_ac.size),
+            "full_n_k8": int(full_g + full_m),
+            "matched_n_gsm8k": int(matched_g // paired_seeds),
+            "full_n_gsm8k": int(full_g // paired_seeds),
+            "matched_n_math500": int(matched_m // paired_seeds),
+            "full_n_math500": int(full_m // paired_seeds),
+            "k8_matched_gsm8k": round(float(arr_bg.mean()), 6),
+            "k8_matched_math500": round(float(arr_bm.mean()), 6),
+            "k8_matched_combined": round(float(arr_bc.mean()), 6),
+            "k16_gsm8k": round(float(arr_ag.mean()), 6),
+            "k16_math500": round(float(arr_am.mean()), 6),
+            "k16_combined": round(float(arr_ac.mean()), 6),
+            "delta_k16_vs_k8_combined": delta_c,
+            "drop_k8_to_k16_combined": round(-delta_c, 6),
+        }
+    return out
+
+
+def _summarize_compute_state(manifests: List[Dict[str, Any]], probes_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    fb_total = 0.0
+    ed_total = 0.0
+    lb_total = 0.0
+    multi_burst = 0
+    for m in manifests:
+        c = extract_manifest_compute(m)
+        fb_total += c["final_burst_wall_seconds"]
+        ed_total += c["eval_dataset_wall_seconds"]
+        lb_total += c["auditable_lower_bound_wall_seconds"]
+        if c["multi_burst_proven"]:
+            multi_burst += 1
+    probe_wall = 0.0
+    if isinstance(probes_data, dict):
+        pw = probes_data.get("wall_seconds")
+        if isinstance(pw, (int, float)) and not isinstance(pw, bool) and pw >= 0:
+            probe_wall = float(pw)
+    return {
+        "total_runs": len(manifests),
+        "multi_burst_proven_runs": multi_burst,
+        "final_burst_wall_seconds": round(fb_total, 2),
+        "final_burst_gpu_hours": round(fb_total / 3600.0, 4),
+        "eval_dataset_wall_seconds": round(ed_total, 2),
+        "eval_dataset_gpu_hours": round(ed_total / 3600.0, 4),
+        "auditable_lower_bound_wall_seconds": round(lb_total, 2),
+        "auditable_lower_bound_gpu_hours": round(lb_total / 3600.0, 4),
+        "probe_wall_seconds": round(probe_wall, 2),
+        "probe_gpu_hours": round(probe_wall / 3600.0, 4),
+    }
+
+
 def _normalize_summary_track1(raw_t1: Dict[str, Any]) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
     out: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = {}
     for task, arms in raw_t1.items():
@@ -574,6 +751,23 @@ def load_experiment_state(
                 {"verdict": "PENDING", "overthinking_drop_k8_to_k16": None, "by_k": {}},
             )
 
+    # Sync KC-5 overthinking drop strictly to matched-prefix (or withheld if unverifiable)
+    track2_matched_prefix = _compute_track2_matched_prefix_map(manifests)
+    syn_mp = track2_matched_prefix.get("synaploop_causal") or {}
+    kc5_cur = dict(_get_kc5(kill_criteria))
+    if syn_mp.get("verifiable") is True:
+        kc5_cur["overthinking_drop_k8_to_k16"] = syn_mp["drop_k8_to_k16_combined"]
+        kc5_cur["overthinking_drop_scope"] = syn_mp["comparison_scope"]
+        kc5_cur["overthinking_drop_matched_n"] = syn_mp["matched_n"]
+        kc5_cur["overthinking_drop_withheld_reason"] = None
+    elif syn_mp.get("comparison_scope") == "withheld":
+        kc5_cur["overthinking_drop_k8_to_k16"] = None
+        kc5_cur["overthinking_drop_scope"] = "withheld"
+        kc5_cur["overthinking_drop_matched_n"] = 0
+        kc5_cur["overthinking_drop_withheld_reason"] = syn_mp.get("withheld_reason")
+        kc5_cur["verdict"] = "PENDING"
+    kill_criteria["kc5_ouro_causal_transfer"] = kc5_cur
+
     # Ensure required KC-1..KC-4 keys always exist even on partial/custom summary.json
     for kc_key in (
         "kc1_autonomous_clock",
@@ -645,15 +839,18 @@ def load_experiment_state(
         fname: (figures_dir / fname).is_file()
         for fname, _, _ in FIGURE_SPECS.values()
     }
+    compute_accounting = _summarize_compute_state(manifests, probes_data)
 
     return {
         "manifests": manifests,
         "track1": track1,
         "track2": track2,
+        "track2_matched_prefix": track2_matched_prefix,
         "kill_criteria": kill_criteria,
         "stage_a1": stage_a1_manifests,
         "stage_a2_halted": stage_a2_halted,
         "compute_summary": compute_summary,
+        "compute_accounting": compute_accounting,
         "tables_md_exists": tables_md_exists,
         "probes": probes_data,
         "existing_figures": existing_figures,
@@ -710,7 +907,7 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         lines.append("")
     lines.append(
         "| Arm | K=4 | K=8 | K=16 | K=32 | K=64 | K=128 | "
-        "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Wall Time | Hardware |"
+        "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Final-Burst Wall | Final-Burst Hardware |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|")
     for arm_key, label in a1_arms:
@@ -875,8 +1072,16 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
             parts.append(f"K=16 vs `Vanilla`: {_fmt_pct_ci(k16['vs_vanilla'], signed=True)}")
         if k16.get("vs_rld") is not None:
             parts.append(f"K=16 vs `RLD`: {_fmt_pct_ci(k16['vs_rld'], signed=True)}")
-        if cd is not None:
-            parts.append(f"K=8→16 drop: {_fmt_pct(float(cd))}")
+        drop_scope = obj.get("overthinking_drop_scope")
+        drop_n = obj.get("overthinking_drop_matched_n")
+        if drop_scope == "withheld":
+            parts.append("K=8→16 drop: WITHHELD (unverifiable prefix alignment)")
+        elif cd is not None:
+            if drop_scope == "matched_prefix":
+                n_tag = f"N={int(drop_n)} restricted easy prefix" if drop_n else "restricted easy prefix"
+                parts.append(f"matched-prefix K=8→16 drop: {_fmt_pct(float(cd))} ({n_tag}, descriptive)")
+            else:
+                parts.append(f"K=8→16 drop: {_fmt_pct(float(cd))}")
         if parts:
             return "; ".join(parts)
         return f"Verdict: {obj.get('verdict', 'PENDING')}" if obj.get("verdict") not in (None, "PENDING") else "[PENDING_GPU_RESULTS]"
@@ -1064,12 +1269,29 @@ def _build_backtrack_table(state: Dict[str, Any]) -> str:
 
 def _build_track2_table(state: Dict[str, Any], *, paper_mode: bool = True) -> str:
     t2 = state["track2"]
-    lines = [
-        "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | "
-        "K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | "
-        "K=16 Cliff (GSM8K / MATH-500 / Comb) | $\\Delta_{K=8\\to 16}$ Combined |",
-        "|---|---:|---:|---:|---:|---:|---:|",
-    ]
+    mp_map = state.get("track2_matched_prefix") or {}
+    has_prefix_split = any(
+        (mp_map.get(arm_k) or {}).get("comparison_scope") == "matched_prefix"
+        for arm_k, _, _ in TRACK2_ARMS
+    )
+    any_withheld = any(
+        (mp_map.get(arm_k) or {}).get("comparison_scope") == "withheld"
+        for arm_k, _, _ in TRACK2_ARMS
+    )
+    if has_prefix_split:
+        lines = [
+            "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 Full (GSM8K / MATH-500 / Comb) | "
+            "K=8 Full (GSM8K / MATH-500 / Comb) | K=12 Full (GSM8K / MATH-500 / Comb) | "
+            "K=16 Restricted Prefix (GSM8K / MATH-500 / Comb) | $\\Delta_{K=8\\to 16}$ Matched-Prefix |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    else:
+        lines = [
+            "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | "
+            "K=8 (GSM8K / MATH-500 / Comb) | K=12 (GSM8K / MATH-500 / Comb) | "
+            "K=16 Cliff (GSM8K / MATH-500 / Comb) | $\\Delta_{K=8\\to 16}$ Combined |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
     for arm_key, label, planned_seeds in TRACK2_ARMS:
         display_label = label if paper_mode else re.sub(r"\s*\[\d+\]", "", label)
         k_map = t2.get(arm_key) or {}
@@ -1088,22 +1310,89 @@ def _build_track2_table(state: Dict[str, Any], *, paper_mode: bool = True) -> st
                 ms = _fmt_pct(m_val)
                 cs = _fmt_pct(c_val)
                 k_cells.append(f"{gs} / {ms} / {cs}")
-        c8 = _extract_mean_val((k_map.get(8) or {}).get("combined"))
-        c16 = _extract_mean_val((k_map.get(16) or {}).get("combined"))
-        if c8 is not None and c16 is not None:
-            delta_str = _fmt_pct(c16 - c8, signed=True)
+        mp = mp_map.get(arm_key) or {}
+        if mp.get("verifiable") is True and mp.get("delta_k16_vs_k8_combined") is not None:
+            delta_str = _fmt_pct(float(mp["delta_k16_vs_k8_combined"]), signed=True)
+        elif mp.get("comparison_scope") == "withheld":
+            delta_str = "WITHHELD"
         else:
             delta_str = "PENDING"
         row_cells = [display_label, seed_str, *k_cells, delta_str]
         lines.append("| " + " | ".join(_escape_table_cell(c) for c in row_cells) + " |")
+
+    if has_prefix_split:
+        sample_mp = next(
+            (mp_map[a] for a, _, _ in TRACK2_ARMS if (mp_map.get(a) or {}).get("comparison_scope") == "matched_prefix"),
+            {},
+        )
+        fg = int(sample_mp.get("full_n_gsm8k", 300))
+        fm = int(sample_mp.get("full_n_math500", 200))
+        mg = int(sample_mp.get("matched_n_gsm8k", 150))
+        mm = int(sample_mp.get("matched_n_math500", 100))
+        math_limit = (
+            f"the first `{mm}/{fm}` MATH-500 items cover only easier Levels 1–3 (`40` L1 + `40` L2 + `20` L3) and exclude Levels 4–5"
+            if (fm == 200 and mm == 100)
+            else f"the first `{mm}/{fm}` level-ordered MATH-500 items exclude harder tail levels"
+        )
+        lines.extend(
+            [
+                "",
+                f"*Full vs. restricted-prefix scope note: K=4, K=8, and K=12 evaluate the full split (`{fg}` GSM8K + `{fm}` MATH-500 balanced Levels 1–5; N={fg + fm}), "
+                f"whereas K=16 evaluates a restricted leading prefix (`{mg}` GSM8K + `{mm}` MATH-500; N={mg + mm}). "
+                f"Because `math500_eval.jsonl` is ordered by difficulty level, {math_limit}. "
+                f"The matched-prefix K=8→16 column is a descriptive within-seed comparison computed strictly from archived per-item `correct_bits` on the identical `{mg}+{mm}` prefix (not full-test equivalence).*",
+            ]
+        )
+        if paper_mode:
+            mp_rows = [
+                (arm_key, label, mp_map[arm_key])
+                for arm_key, label, _ in TRACK2_ARMS
+                if (mp_map.get(arm_key) or {}).get("verifiable") is True
+                and (mp_map.get(arm_key) or {}).get("comparison_scope") == "matched_prefix"
+            ]
+            if mp_rows:
+                lines.extend(
+                    [
+                        "",
+                        f"**Table 6b: Descriptive Matched-Prefix K=8→16 Comparison (First `{mg}` GSM8K + `{mm}` MATH-500 Restricted Easy Prefix, Archived Per-Item Bits).**",
+                        "",
+                        "| Arm (`4.20M` Params) | K=8 Matched Prefix (GSM8K / MATH-500 / Comb) | K=16 Restricted Prefix (GSM8K / MATH-500 / Comb) | Matched-Prefix $\\Delta_{K=8\\to 16}$ |",
+                        "|---|---:|---:|---:|",
+                    ]
+                )
+                for _, lbl, rec in mp_rows:
+                    k8_cell = (
+                        f"{_fmt_pct(rec['k8_matched_gsm8k'])} / "
+                        f"{_fmt_pct(rec['k8_matched_math500'])} / "
+                        f"{_fmt_pct(rec['k8_matched_combined'])}"
+                    )
+                    k16_cell = (
+                        f"{_fmt_pct(rec['k16_gsm8k'])} / "
+                        f"{_fmt_pct(rec['k16_math500'])} / "
+                        f"{_fmt_pct(rec['k16_combined'])}"
+                    )
+                    d_cell = _fmt_pct(rec["delta_k16_vs_k8_combined"], signed=True)
+                    lines.append(
+                        "| "
+                        + " | ".join(_escape_table_cell(c) for c in (lbl, k8_cell, k16_cell, d_cell))
+                        + " |"
+                    )
+    elif any_withheld:
+        lines.extend(
+            [
+                "",
+                "*Matched-prefix K=8→16 note: cells marked `WITHHELD` lacked verifiable archived per-item prefix alignment between K=8 and K=16; unmatched full-vs-prefix differences are intentionally withheld.*",
+            ]
+        )
     return "\n".join(lines)
 
 
 def _build_compute_summary_table(state: Dict[str, Any]) -> str:
     manifests = state["manifests"]
     cs = state["compute_summary"]
+    comp_state = state.get("compute_accounting") or _summarize_compute_state(manifests, state.get("probes"))
 
-    # Always derive clean academic hardware/wall-time metrics (never proprietary CU/lease fields)
+    # Always derive clean academic auditable lower-bound wall-time metrics (never calling last-burst total compute)
     by_group: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     for m in manifests:
         track = str(m.get("track", "unknown"))
@@ -1111,18 +1400,27 @@ def _build_compute_summary_table(state: Dict[str, Any]) -> str:
         by_group[(track, stage)].append(m)
 
     lines = [
-        "| Track / Stage | Completed Runs | Hardware (Precision) | Total Wall Time | GPU-Hours | Param Range |",
-        "|---|---:|---|---:|---:|---:|",
+        "| Track / Stage | Completed Runs | Final-Burst Hardware (Precision) | Final-Burst Wall | Eval-Dataset Wall | Auditable Lower Bound | Lower-Bound GPU-Hours | Param Range |",
+        "|---|---:|---|---:|---:|---:|---:|---:|",
     ]
     if not by_group:
-        lines.append("| Track 1 / Track 2 | 0 | PENDING | PENDING | PENDING | PENDING |")
+        lines.append("| Track 1 / Track 2 | 0 | PENDING | PENDING | — | PENDING | PENDING | PENDING |")
     else:
         total_runs = 0
-        total_wall = 0.0
+        total_fb = 0.0
+        total_ed = 0.0
+        total_lb = 0.0
         for (track, stage), items in sorted(by_group.items()):
             n_runs = len(items)
-            wall = sum(float(x.get("wall_seconds") or 0.0) for x in items)
-            gpu_h = wall / 3600.0
+            fb_wall = 0.0
+            ed_wall = 0.0
+            lb_wall = 0.0
+            for x in items:
+                c = extract_manifest_compute(x)
+                fb_wall += c["final_burst_wall_seconds"]
+                ed_wall += c["eval_dataset_wall_seconds"]
+                lb_wall += c["auditable_lower_bound_wall_seconds"]
+            lb_h = lb_wall / 3600.0
             hw_labels = sorted({_fmt_hw(x.get("hardware")) for x in items})
             params = [int(x["param_count"]) for x in items if x.get("param_count") is not None]
             if not params:
@@ -1132,30 +1430,48 @@ def _build_compute_summary_table(state: Dict[str, Any]) -> str:
             else:
                 p_str = f"{_fmt_int(min(params))}–{_fmt_int(max(params))}"
             total_runs += n_runs
-            total_wall += wall
+            total_fb += fb_wall
+            total_ed += ed_wall
+            total_lb += lb_wall
+            ed_cell = f"{ed_wall:,.2f} s" if ed_wall > 0.0 else "—"
             lines.append(
                 f"| `{track}` / `{stage}` | {n_runs} | {', '.join(hw_labels)} | "
-                f"{wall:,.2f} s | {gpu_h:.2f} h | {p_str} |"
+                f"{fb_wall:,.2f} s | {ed_cell} | ≥ {lb_wall:,.2f} s | ≥ {lb_h:.2f} h | {p_str} |"
             )
+        total_ed_cell = f"**{total_ed:,.2f} s**" if total_ed > 0.0 else "—"
         lines.append(
-            f"| **Total Committed** | **{total_runs}** | — | **{total_wall:,.2f} s** | "
-            f"**{total_wall / 3600.0:.2f} h** | — |"
+            f"| **Auditable Lower Bound (Run Manifests)** | **{total_runs}** | — | "
+            f"**{total_fb:,.2f} s** | {total_ed_cell} | **≥ {total_lb:,.2f} s** | **≥ {total_lb / 3600.0:.2f} h** | — |"
         )
+
+    probe_wall = float(comp_state.get("probe_wall_seconds", 0.0))
+    if probe_wall > 0.0:
+        lines.append("")
+        lines.append(
+            f"*Standalone Stage A4 probe artifact (`results/runs/probes/stage_a4_probes.json`): "
+            f"`{probe_wall:,.2f} s` (`{probe_wall / 3600.0:.2f} h`); hardware provenance unrecorded; excluded from run-manifest rows above.*"
+        )
+
+    lines.append("")
+    lines.append(
+        "*Compute accounting provenance (auditable lower bound, not total compute): per-run lower bound is "
+        "`max(final_burst_wall_seconds, eval_dataset_wall_seconds)` to avoid double-counting the overlapping final burst. "
+        "Top-level `wall_seconds` records only the final process burst because `run_track1.py` and `run_track2_ouro.py` "
+        "reset timers on checkpoint resume; Track-1 pre-resume bursts, Track-2 adapter training/startup bursts, and "
+        "per-burst hardware changes across resumes are unrecorded in committed manifests.*"
+    )
+
     if cs:
         cs_manifests = cs.get("manifests") if isinstance(cs.get("manifests"), dict) else None
-        if cs_manifests and isinstance(cs_manifests.get("total_wall_seconds"), (int, float)):
-            cs_wall = float(cs_manifests["total_wall_seconds"])
+        if cs_manifests and isinstance(cs_manifests.get("auditable_lower_bound_wall_seconds"), (int, float)):
+            cs_lb = float(cs_manifests["auditable_lower_bound_wall_seconds"])
+            cs_fb = float(cs_manifests.get("final_burst_wall_seconds", 0.0))
             cs_runs = int(cs_manifests.get("total_runs", 0))
             lines.append("")
             lines.append(
                 f"*Cross-checked against `results/compute_summary.json` "
-                f"(`{cs_runs}` committed run(s), `{cs_wall:,.2f} s` / `{cs_wall / 3600.0:.2f} GPU-hours`).*"
-            )
-        elif isinstance(cs.get("total_gpu_hours"), (int, float)):
-            lines.append("")
-            lines.append(
-                f"*Cross-checked against `results/compute_summary.json` "
-                f"(logged aggregate GPU-hours: `{float(cs['total_gpu_hours']):.2f} h`).*"
+                f"(`{cs_runs}` committed run(s), auditable lower bound `≥ {cs_lb:,.2f} s` / `≥ {cs_lb / 3600.0:.2f} GPU-hours`; "
+                f"final-burst sum `{cs_fb:,.2f} s`).*"
             )
     return "\n".join(lines)
 
@@ -1314,6 +1630,23 @@ def _build_figure_block(block_id: str, state: Dict[str, Any]) -> str:
             "(`0`, `1–4`, `≥5`). Panel (b) — Sudoku-Extreme arm comparison across $K \\in \\lbrace 16, 64, 128 \\rbrace$ "
             "(Random 3-SAT $\\alpha_c = 4.26$ Anti-Hebbian Taboo ablations halted by Stage A1 Early Kill-Gate)."
         )
+    elif block_id == "PAPER_FIG3":
+        mp_map = state.get("track2_matched_prefix") or {}
+        has_prefix_split = any(
+            (mp_map.get(a) or {}).get("comparison_scope") == "matched_prefix"
+            for a, _, _ in TRACK2_ARMS
+        )
+        if has_prefix_split:
+            caption = (
+                "**Figure 3:** Track 2 causal retrofit accuracy on frozen `ByteDance/Ouro-1.4B` at matched `4.20M` "
+                "trainable adapter parameters, separating full-split and restricted-prefix evaluations. "
+                "Top row (a)–(b): full evaluation sweep across $K \\in \\lbrace 4, 8, 12 \\rbrace$ "
+                "(`300 GSM8K + 200 MATH-500` balanced Levels 1–5; never connected to restricted K=16). "
+                "Bottom row (c)–(d): descriptive matched-prefix K=8→16 cliff probe on the identical leading prefix "
+                "(`150 GSM8K + 100 MATH-500`) from archived per-item `correct_bits`; because `math500_eval.jsonl` "
+                "is ordered by difficulty level, the MATH-500 prefix is restricted to easier Levels 1–3 (`40` L1 + "
+                "`40` L2 + `20` L3; excludes Levels 4–5) and is descriptive only (not full-test equivalence)."
+            )
     elif block_id == "PAPER_FIG4":
         probes_file = state.get("probes") or {}
         has_bucket_taboo = any(
@@ -1351,7 +1684,10 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
     t2 = state["track2"]
     stage_a2_halted = bool(state.get("stage_a2_halted", False))
     n_manifests = len(manifests)
-    total_wall = sum(float(m.get("wall_seconds") or 0.0) for m in manifests)
+    comp_state = state.get("compute_accounting") or _summarize_compute_state(manifests, state.get("probes"))
+    lb_wall = float(comp_state["auditable_lower_bound_wall_seconds"])
+    lb_hours = lb_wall / 3600.0
+    fb_wall = float(comp_state["final_burst_wall_seconds"])
     gpu_names = sorted(
         {
             str((m.get("hardware") or {}).get("gpu_name", ""))
@@ -1393,26 +1729,34 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
         if stage_a2_halted
         else ""
     )
+    compute_paper_clause = (
+        f"auditable lower bound `≥ {lb_wall:,.2f} s` / `≥ {lb_hours:.2f} GPU-hours`; "
+        f"final-burst sum `{fb_wall:,.2f} s`, excludes unrecorded pre-resume bursts"
+    )
+    compute_readme_clause = (
+        f"auditable lower bound `≥ {lb_wall:,.2f} s` / `≥ {lb_hours:.2f} GPU-hours`; "
+        f"final-burst sum `{fb_wall:,.2f} s`, incomplete across resumes"
+    )
 
     if paper_mode:
         if all_complete:
             if stage_a2_halted:
                 return (
                     f"> **Auto-Synced Manifest Status:** `{n_manifests}` committed run manifest(s) verified under "
-                    f"`results/runs/` on {hw_desc} (`{total_wall:,.2f} s` / `{total_wall / 3600.0:.2f} GPU-hours` total). "
+                    f"`results/runs/` (final-burst hardware {hw_desc}; {compute_paper_clause}). "
                     f"Track-1 Stage A2 expansion is halted per `PREREGISTRATION.md` (`{HALTED_STAGE_A2_VERDICT}`); "
                     f"all Stage A1, mechanistic probe, and Track 2 (`Ouro-1.4B`, `{t2_done}` cells) result tables "
                     f"and pre-registered kill criteria are populated directly from immutable JSON manifests.{retry_clause}"
                 )
             return (
                 f"> **Auto-Synced Manifest Status:** `{n_manifests}` committed run manifest(s) verified under "
-                f"`results/runs/` on {hw_desc} (`{total_wall:,.2f} s` / `{total_wall / 3600.0:.2f} GPU-hours` total). "
+                f"`results/runs/` (final-burst hardware {hw_desc}; {compute_paper_clause}). "
                 f"All Stage A1, Track 1, and Track 2 (`Ouro-1.4B`) result cells (`{t2_done}` Track-2 cells) "
                 f"and pre-registered kill criteria are populated directly from immutable JSON manifests.{retry_clause}"
             )
         return (
             f"> **Auto-Synced Manifest Status:** `{n_manifests}` committed run manifest(s) verified under "
-            f"`results/runs/` on {hw_desc} (`{total_wall:,.2f} s` / `{total_wall / 3600.0:.2f} GPU-hours` total). "
+            f"`results/runs/` (final-burst hardware {hw_desc}; {compute_paper_clause}). "
             f"Stage A1 Attempt 1 populated: {', '.join(f'`{a}`' for a in a1_done) if a1_done else 'none'}; "
             f"Stage A1 Attempt 1 pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'}."
             f"{retry_clause}{halted_clause} "
@@ -1424,21 +1768,21 @@ def _build_status_banner(state: Dict[str, Any], *, paper_mode: bool) -> str:
         if stage_a2_halted:
             return (
                 f"> **Live Experiment Status (Auto-Synced from `results/runs/`):** "
-                f"`{n_manifests}` committed GPU manifest(s) verified ({hw_desc}; `{total_wall:,.2f} s` wall time). "
+                f"`{n_manifests}` committed GPU manifest(s) verified (final-burst hardware {hw_desc}; {compute_readme_clause}). "
                 f"Stage A1 Sudoku-Extreme (**3/3**), Track 2 (`Ouro-1.4B`), and kill-criteria verdicts are fully "
                 f"synchronized from committed JSON manifests; Track-1 Stage A2 expansion is halted per "
                 f"`PREREGISTRATION.md` (`{HALTED_STAGE_A2_VERDICT}`).{retry_clause}"
             )
         return (
             f"> **Live Experiment Status (Auto-Synced from `results/runs/`):** "
-            f"`{n_manifests}` committed GPU manifest(s) verified ({hw_desc}; `{total_wall:,.2f} s` wall time). "
+            f"`{n_manifests}` committed GPU manifest(s) verified (final-burst hardware {hw_desc}; {compute_readme_clause}). "
             f"Stage A1 Sudoku-Extreme (**3/3**), Track 1, and Track 2 (`Ouro-1.4B`) tables and kill-criteria "
             f"verdicts are fully synchronized from committed JSON manifests.{retry_clause}"
         )
 
     return (
         f"> **Live Experiment Status (Auto-Synced from `results/runs/`):** "
-        f"`{n_manifests}` committed GPU manifest(s) verified ({hw_desc}; `{total_wall:,.2f} s` wall time). "
+        f"`{n_manifests}` committed GPU manifest(s) verified (final-burst hardware {hw_desc}; {compute_readme_clause}). "
         f"Stage A1 Attempt 1 Sudoku-Extreme completed: **{len(a1_done)}/3** "
         f"({', '.join(f'`{a}`' for a in a1_done) if a1_done else 'none'}; "
         f"pending: {', '.join(f'`{a}`' for a in a1_pending) if a1_pending else 'none'})."
@@ -1512,17 +1856,28 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
         taboo_gain = "[PENDING_GPU_RESULTS]"
 
     kc5_v = str(kc5.get("verdict", "PENDING"))
+    kc5_scope = kc5.get("overthinking_drop_scope")
+    kc5_mn = kc5.get("overthinking_drop_matched_n")
     if kc5_v != "PENDING":
-        if kc5.get("overthinking_drop_k8_to_k16") is not None:
-            t2_summary = f"verdict {kc5_v} (K=8→16 drop {_fmt_pct(kc5['overthinking_drop_k8_to_k16'])})"
+        if kc5_scope == "withheld":
+            t2_summary = f"verdict {kc5_v} (K=8→16 drop WITHHELD)"
+        elif kc5.get("overthinking_drop_k8_to_k16") is not None:
+            if kc5_scope == "matched_prefix":
+                n_tag = f" on N={int(kc5_mn)} restricted easy prefix" if kc5_mn else " on restricted easy prefix"
+                t2_summary = (
+                    f"verdict {kc5_v} (descriptive matched-prefix K=8→16 drop "
+                    f"{_fmt_pct(kc5['overthinking_drop_k8_to_k16'])}{n_tag})"
+                )
+            else:
+                t2_summary = f"verdict {kc5_v} (K=8→16 drop {_fmt_pct(kc5['overthinking_drop_k8_to_k16'])})"
         else:
             t2_summary = f"verdict {kc5_v}"
+    elif kc5_scope == "withheld":
+        t2_summary = "verdict PENDING (K=8→16 drop WITHHELD)"
     else:
         t2_summary = "[PENDING_GPU_RESULTS]"
 
     return (
-        "All core mathematical, causal, iso-parameter (±0.08%), iso-FLOP (±2.8%), "
-        "oracle, end-to-end pipeline, figure-layout, privacy-hygiene, and manuscript-verification CPU tests across all 9 test modules pass. "
         f"{baseline_clause}"
         "Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\\alpha_c = 4.26$, "
         "and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen "

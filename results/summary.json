@@ -1,50 +1,100 @@
 {
   "compute_gpu_hours": {
+    "auditable_lower_bound_gpu_hours": 27.3259,
+    "auditable_lower_bound_wall_seconds": 98373.26,
     "by_gpu_tier": {
       "A100": {
-        "gpu_hours": 0.9463,
-        "run_count": 2,
-        "wall_seconds": 3406.69
+        "auditable_lower_bound_gpu_hours": 0.9463,
+        "auditable_lower_bound_wall_seconds": 3406.69,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 3406.69,
+        "run_count": 2
       },
       "G4": {
-        "gpu_hours": 0.9347,
-        "run_count": 3,
-        "wall_seconds": 3364.89
+        "auditable_lower_bound_gpu_hours": 6.2233,
+        "auditable_lower_bound_wall_seconds": 22403.77,
+        "eval_dataset_wall_seconds": 21634.96,
+        "final_burst_wall_seconds": 3364.89,
+        "run_count": 3
       },
       "T4": {
-        "gpu_hours": 1.0617,
-        "run_count": 4,
-        "wall_seconds": 3822.04
+        "auditable_lower_bound_gpu_hours": 20.1563,
+        "auditable_lower_bound_wall_seconds": 72562.8,
+        "eval_dataset_wall_seconds": 71332.21,
+        "final_burst_wall_seconds": 3822.04,
+        "run_count": 4
       }
     },
     "by_stage": {
       "a1": {
-        "gpu_hours": 1.2881,
-        "run_count": 3,
-        "wall_seconds": 4637.28
+        "auditable_lower_bound_gpu_hours": 1.2881,
+        "auditable_lower_bound_wall_seconds": 4637.28,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 4637.28,
+        "run_count": 3
       },
       "a1_retry": {
-        "gpu_hours": 0.2136,
-        "run_count": 1,
-        "wall_seconds": 768.81
+        "auditable_lower_bound_gpu_hours": 0.2136,
+        "auditable_lower_bound_wall_seconds": 768.81,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 768.81,
+        "run_count": 1
       },
       "a3": {
-        "gpu_hours": 1.441,
-        "run_count": 5,
-        "wall_seconds": 5187.53
+        "auditable_lower_bound_gpu_hours": 25.8242,
+        "auditable_lower_bound_wall_seconds": 92967.17,
+        "eval_dataset_wall_seconds": 92967.17,
+        "final_burst_wall_seconds": 5187.53,
+        "run_count": 5
       }
     },
-    "total_gpu_hours": 2.9427,
-    "total_runs": 9,
-    "total_wall_seconds": 10593.62
+    "by_track": {
+      "track1": {
+        "auditable_lower_bound_gpu_hours": 1.5017,
+        "auditable_lower_bound_wall_seconds": 5406.09,
+        "eval_dataset_wall_seconds": 0.0,
+        "final_burst_wall_seconds": 5406.09,
+        "run_count": 4
+      },
+      "track2": {
+        "auditable_lower_bound_gpu_hours": 25.8242,
+        "auditable_lower_bound_wall_seconds": 92967.17,
+        "eval_dataset_wall_seconds": 92967.17,
+        "final_burst_wall_seconds": 5187.53,
+        "run_count": 5
+      }
+    },
+    "double_counting_prevention": "per_run_max_of_final_burst_and_eval_dataset_wall_seconds",
+    "eval_dataset_gpu_hours": 25.8242,
+    "eval_dataset_wall_seconds": 92967.17,
+    "final_burst_gpu_hours": 2.9427,
+    "final_burst_wall_seconds": 10593.62,
+    "hardware_attribution": "final_burst_manifest_hardware_only",
+    "metric_kind": "auditable_lower_bound",
+    "missing_provenance": [
+      "Top-level manifest wall_seconds records only the final process burst because run_track1.py and run_track2_ouro.py reset monotonic timers on checkpoint resume without persisting prior burst durations.",
+      "Track-1 manifests omit per-K evaluation wall_seconds and pre-resume training burst durations.",
+      "Track-2 manifests cumulatively record disjoint per-(K, dataset) evaluation wall_seconds across mid-dataset resumes, but omit adapter training durations (750 steps on trained arms) and burst startup/tokenization overhead.",
+      "Hardware, GPU-tier, and precision breakdowns attribute each run to its final-burst manifest hardware because per-burst hardware provenance is not recorded across resumes.",
+      "Standalone Stage-A4 probe artifacts (stage_a4_probes.json) are tracked separately under probes and omit hardware metadata."
+    ],
+    "multi_burst_proven_runs": 8,
+    "probes": {
+      "artifact_count": 1,
+      "auditable_lower_bound_gpu_hours": 0.0782,
+      "auditable_lower_bound_wall_seconds": 281.59,
+      "hardware_provenance": "unrecorded",
+      "probe_count": 2
+    },
+    "total_runs": 9
   },
-  "generated_at_utc": "2026-12-08T17:17:14.800099+00:00",
-  "git_sha": "1cdf727359f57d7036d04b6b8d7f973813646186",
+  "generated_at_utc": "2026-12-15T23:54:35.772566+00:00",
+  "git_sha": "2425854fcfa5e3ad7fc4836481f11d357151f0db",
   "kc5_track2": {
     "adjudication": {
       "cliff_drop_ok": false,
       "delta_k12_vs_k4": -0.198,
-      "delta_k16_vs_k4": -0.494,
+      "delta_k16_vs_k4": -0.58,
       "k12_beats_rld": false,
       "k12_beats_vanilla": true,
       "k12_pass": false,
@@ -52,8 +102,11 @@
       "k16_beats_vanilla": true,
       "k16_pass": true,
       "missing_requirements": [],
-      "overthinking_drop_k8_to_k16": 0.448,
-      "reason": "Failed KC-5 criteria: K=12 margin < +2.0% vs vanilla/rld; K=8->16 drop 44.80% > 3.0%."
+      "overthinking_drop_k8_to_k16": 0.552,
+      "overthinking_drop_matched_n": 250,
+      "overthinking_drop_scope": "matched_prefix",
+      "overthinking_drop_withheld_reason": null,
+      "reason": "Failed KC-5 criteria: K=12 margin < +2.0% vs vanilla/rld; matched-prefix K=8->16 drop 55.20% > 3.0%."
     },
     "arms_missing": [],
     "arms_present": [
@@ -63,16 +116,286 @@
       "synaploop_token_local",
       "synaploop_causal"
     ],
+    "matched_prefix_comparison": {
+      "loop_film": {
+        "combined": {
+          "ci_high": -0.52,
+          "ci_low": -0.648,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.584,
+          "full_n_k8": 500,
+          "is_descriptive_only": true,
+          "k16_acc": 0.104,
+          "k8_matched_acc": 0.688,
+          "matched_n": 250,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.584,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "gsm8k": {
+          "ci_high": -0.586667,
+          "ci_low": -0.74,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.666667,
+          "full_n_k8": 300,
+          "is_descriptive_only": true,
+          "k16_acc": 0.1,
+          "k8_matched_acc": 0.766667,
+          "matched_n": 150,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.666667,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "math500": {
+          "ci_high": -0.35,
+          "ci_low": -0.57,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.46,
+          "full_n_k8": 200,
+          "is_descriptive_only": true,
+          "k16_acc": 0.11,
+          "k8_matched_acc": 0.57,
+          "matched_n": 100,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.46,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        }
+      },
+      "rld": {
+        "combined": {
+          "ci_high": -0.536,
+          "ci_low": -0.668,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.604,
+          "full_n_k8": 500,
+          "is_descriptive_only": true,
+          "k16_acc": 0.1,
+          "k8_matched_acc": 0.704,
+          "matched_n": 250,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.604,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "gsm8k": {
+          "ci_high": -0.613333,
+          "ci_low": -0.773333,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.693333,
+          "full_n_k8": 300,
+          "is_descriptive_only": true,
+          "k16_acc": 0.046667,
+          "k8_matched_acc": 0.74,
+          "matched_n": 150,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.693333,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "math500": {
+          "ci_high": -0.36,
+          "ci_low": -0.58,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.47,
+          "full_n_k8": 200,
+          "is_descriptive_only": true,
+          "k16_acc": 0.18,
+          "k8_matched_acc": 0.65,
+          "matched_n": 100,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.47,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        }
+      },
+      "synaploop_causal": {
+        "combined": {
+          "ci_high": -0.488,
+          "ci_low": -0.616,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.552,
+          "full_n_k8": 500,
+          "is_descriptive_only": true,
+          "k16_acc": 0.144,
+          "k8_matched_acc": 0.696,
+          "matched_n": 250,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.552,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "gsm8k": {
+          "ci_high": -0.493333,
+          "ci_low": -0.666667,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.58,
+          "full_n_k8": 300,
+          "is_descriptive_only": true,
+          "k16_acc": 0.166667,
+          "k8_matched_acc": 0.746667,
+          "matched_n": 150,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.58,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "math500": {
+          "ci_high": -0.41,
+          "ci_low": -0.61,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.51,
+          "full_n_k8": 200,
+          "is_descriptive_only": true,
+          "k16_acc": 0.11,
+          "k8_matched_acc": 0.62,
+          "matched_n": 100,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.51,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        }
+      },
+      "synaploop_token_local": {
+        "combined": {
+          "ci_high": -0.612,
+          "ci_low": -0.728,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.672,
+          "full_n_k8": 500,
+          "is_descriptive_only": true,
+          "k16_acc": 0.004,
+          "k8_matched_acc": 0.676,
+          "matched_n": 250,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.672,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "gsm8k": {
+          "ci_high": -0.653333,
+          "ci_low": -0.793333,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.726667,
+          "full_n_k8": 300,
+          "is_descriptive_only": true,
+          "k16_acc": 0.0,
+          "k8_matched_acc": 0.726667,
+          "matched_n": 150,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.726667,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "math500": {
+          "ci_high": -0.49,
+          "ci_low": -0.68,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.59,
+          "full_n_k8": 200,
+          "is_descriptive_only": true,
+          "k16_acc": 0.01,
+          "k8_matched_acc": 0.6,
+          "matched_n": 100,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.59,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        }
+      },
+      "vanilla": {
+        "combined": {
+          "ci_high": -0.564,
+          "ci_low": -0.688,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.628,
+          "full_n_k8": 500,
+          "is_descriptive_only": true,
+          "k16_acc": 0.024,
+          "k8_matched_acc": 0.652,
+          "matched_n": 250,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.628,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "gsm8k": {
+          "ci_high": -0.686667,
+          "ci_low": -0.826667,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.76,
+          "full_n_k8": 300,
+          "is_descriptive_only": true,
+          "k16_acc": 0.033333,
+          "k8_matched_acc": 0.793333,
+          "matched_n": 150,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.76,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
+        },
+        "math500": {
+          "ci_high": -0.33,
+          "ci_low": -0.53,
+          "comparison_scope": "matched_prefix",
+          "delta_k16_vs_k8": -0.43,
+          "full_n_k8": 200,
+          "is_descriptive_only": true,
+          "k16_acc": 0.01,
+          "k8_matched_acc": 0.44,
+          "matched_n": 100,
+          "mcnemar_p_value": 0.0,
+          "overthinking_drop_k8_to_k16": 0.43,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
+        }
+      }
+    },
     "overthinking_cliff": {
       "loop_film": {
         "combined": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.224,
             "all_seeds_mean_a": 0.458,
             "all_seeds_mean_b": 0.682,
             "ci_high": -0.18,
             "ci_low": -0.268,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.722,
+              "ci_low": 0.64,
+              "mean": 0.682,
+              "n": 500,
+              "n_resamples": 10000,
+              "num_correct": 341,
+              "num_examples": 500,
+              "seed": 42,
+              "std": 0.020947,
+              "wilson_ci_high": 0.7213,
+              "wilson_ci_low": 0.639925
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 500,
             "mcnemar": {
               "chi2_cc": 81.059211,
               "n00_both_wrong": 139,
@@ -87,6 +410,8 @@
             "mean": -0.224,
             "mean_a": 0.458,
             "mean_b": 0.682,
+            "mean_from_matched": 0.682,
+            "mean_to": 0.458,
             "n": 500,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -94,6 +419,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -101,25 +427,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.022734
+            "std": 0.022734,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.578,
+            "all_seeds_delta": -0.644,
             "all_seeds_mean_a": 0.104,
-            "all_seeds_mean_b": 0.682,
-            "ci_high": -0.522,
-            "ci_low": -0.632,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.578,
+            "all_seeds_mean_b": 0.748,
+            "ci_high": -0.58,
+            "ci_low": -0.704,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.8,
+              "ci_low": 0.696,
+              "mean": 0.748,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 187,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.027251,
+              "wilson_ci_high": 0.797788,
+              "wilson_ci_low": 0.690706
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 153.293413,
+              "n00_both_wrong": 60,
+              "n01_b_only": 164,
+              "n10_a_only": 3,
+              "n11_both_correct": 23,
+              "n_discordant": 167,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.644,
             "mean_a": 0.104,
-            "mean_b": 0.682,
+            "mean_b": 0.748,
+            "mean_from_matched": 0.748,
+            "mean_to": 0.104,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -127,25 +486,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.02844
+            "std": 0.031868,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.502,
+            "all_seeds_delta": -0.584,
             "all_seeds_mean_a": 0.104,
-            "all_seeds_mean_b": 0.606,
-            "ci_high": -0.444,
-            "ci_low": -0.558,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.502,
+            "all_seeds_mean_b": 0.688,
+            "ci_high": -0.52,
+            "ci_low": -0.648,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.744,
+              "ci_low": 0.632,
+              "mean": 0.688,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 172,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.029383,
+              "wilson_ci_high": 0.742221,
+              "wilson_ci_low": 0.628089
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 138.322368,
+              "n00_both_wrong": 75,
+              "n01_b_only": 149,
+              "n10_a_only": 3,
+              "n11_both_correct": 23,
+              "n_discordant": 152,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.584,
             "mean_a": 0.104,
-            "mean_b": 0.606,
+            "mean_b": 0.688,
+            "mean_from_matched": 0.688,
+            "mean_to": 0.104,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -153,18 +545,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.029469
+            "std": 0.033,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.502
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.584,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "gsm8k": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.246667,
             "all_seeds_mean_a": 0.543333,
             "all_seeds_mean_b": 0.79,
             "ci_high": -0.189917,
             "ci_low": -0.303333,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.836667,
+              "ci_low": 0.743333,
+              "mean": 0.79,
+              "n": 300,
+              "n_resamples": 10000,
+              "num_correct": 237,
+              "num_examples": 300,
+              "seed": 42,
+              "std": 0.023759,
+              "wilson_ci_high": 0.832278,
+              "wilson_ci_low": 0.740389
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 300,
             "mcnemar": {
               "chi2_cc": 55.510417,
               "n00_both_wrong": 52,
@@ -179,6 +595,8 @@
             "mean": -0.246667,
             "mean_a": 0.543333,
             "mean_b": 0.79,
+            "mean_from_matched": 0.79,
+            "mean_to": 0.543333,
             "n": 300,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -186,6 +604,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -193,25 +612,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.029596
+            "std": 0.029596,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.69,
+            "all_seeds_delta": -0.7,
             "all_seeds_mean_a": 0.1,
-            "all_seeds_mean_b": 0.79,
+            "all_seeds_mean_b": 0.8,
             "ci_high": -0.62,
-            "ci_low": -0.753333,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.69,
+            "ci_low": -0.773333,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.86,
+              "ci_low": 0.733333,
+              "mean": 0.8,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 120,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.032868,
+              "wilson_ci_high": 0.856159,
+              "wilson_ci_low": 0.728859
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 99.229358,
+              "n00_both_wrong": 28,
+              "n01_b_only": 107,
+              "n10_a_only": 2,
+              "n11_both_correct": 13,
+              "n_discordant": 109,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.7,
             "mean_a": 0.1,
-            "mean_b": 0.79,
+            "mean_b": 0.8,
+            "mean_from_matched": 0.8,
+            "mean_to": 0.1,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -219,25 +671,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.034078
+            "std": 0.04032,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.636667,
+            "all_seeds_delta": -0.666667,
             "all_seeds_mean_a": 0.1,
-            "all_seeds_mean_b": 0.736667,
-            "ci_high": -0.566667,
-            "ci_low": -0.706667,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.636667,
+            "all_seeds_mean_b": 0.766667,
+            "ci_high": -0.586667,
+            "ci_low": -0.74,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.833333,
+              "ci_low": 0.693333,
+              "mean": 0.766667,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 115,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.034469,
+              "wilson_ci_high": 0.827174,
+              "wilson_ci_low": 0.692842
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 96.088235,
+              "n00_both_wrong": 34,
+              "n01_b_only": 101,
+              "n10_a_only": 1,
+              "n11_both_correct": 14,
+              "n_discordant": 102,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.666667,
             "mean_a": 0.1,
-            "mean_b": 0.736667,
+            "mean_b": 0.766667,
+            "mean_from_matched": 0.766667,
+            "mean_to": 0.1,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -245,18 +730,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.035437
+            "std": 0.039851,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.636667
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.666667,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "math500": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.19,
             "all_seeds_mean_a": 0.33,
             "all_seeds_mean_b": 0.52,
             "ci_high": -0.125,
             "ci_low": -0.26,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.59,
+              "ci_low": 0.45,
+              "mean": 0.52,
+              "n": 200,
+              "n_resamples": 10000,
+              "num_correct": 104,
+              "num_examples": 200,
+              "seed": 42,
+              "std": 0.035672,
+              "wilson_ci_high": 0.588208,
+              "wilson_ci_low": 0.451038
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 200,
             "mcnemar": {
               "chi2_cc": 24.446429,
               "n00_both_wrong": 87,
@@ -271,6 +780,8 @@
             "mean": -0.19,
             "mean_a": 0.33,
             "mean_b": 0.52,
+            "mean_from_matched": 0.52,
+            "mean_to": 0.33,
             "n": 200,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -278,6 +789,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -285,25 +797,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.034604
+            "std": 0.034604,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.41,
+            "all_seeds_delta": -0.56,
             "all_seeds_mean_a": 0.11,
-            "all_seeds_mean_b": 0.52,
-            "ci_high": -0.315,
-            "ci_low": -0.5,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.41,
+            "all_seeds_mean_b": 0.67,
+            "ci_high": -0.46,
+            "ci_low": -0.66,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.76,
+              "ci_low": 0.58,
+              "mean": 0.67,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 67,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.047067,
+              "wilson_ci_high": 0.754369,
+              "wilson_ci_low": 0.573053
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 52.155172,
+              "n00_both_wrong": 32,
+              "n01_b_only": 57,
+              "n10_a_only": 1,
+              "n11_both_correct": 10,
+              "n_discordant": 58,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.56,
             "mean_a": 0.11,
-            "mean_b": 0.52,
+            "mean_b": 0.67,
+            "mean_from_matched": 0.67,
+            "mean_to": 0.11,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -311,25 +856,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.047231
+            "std": 0.052204,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.3,
+            "all_seeds_delta": -0.46,
             "all_seeds_mean_a": 0.11,
-            "all_seeds_mean_b": 0.41,
-            "ci_high": -0.21,
-            "ci_low": -0.39,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.3,
+            "all_seeds_mean_b": 0.57,
+            "ci_high": -0.35,
+            "ci_low": -0.57,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.67,
+              "ci_low": 0.47,
+              "mean": 0.57,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 57,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.049535,
+              "wilson_ci_high": 0.662667,
+              "wilson_ci_low": 0.472154
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 40.5,
+              "n00_both_wrong": 41,
+              "n01_b_only": 48,
+              "n10_a_only": 2,
+              "n11_both_correct": 9,
+              "n_discordant": 50,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.46,
             "mean_a": 0.11,
-            "mean_b": 0.41,
+            "mean_b": 0.57,
+            "mean_from_matched": 0.57,
+            "mean_to": 0.11,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -337,20 +915,44 @@
             "seeds_b": [
               42
             ],
-            "std": 0.046683
+            "std": 0.054228,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.3
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.46,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         }
       },
       "rld": {
         "combined": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.196,
             "all_seeds_mean_a": 0.442,
             "all_seeds_mean_b": 0.638,
             "ci_high": -0.15,
             "ci_low": -0.242,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.68,
+              "ci_low": 0.596,
+              "mean": 0.638,
+              "n": 500,
+              "n_resamples": 10000,
+              "num_correct": 319,
+              "num_examples": 500,
+              "seed": 42,
+              "std": 0.021588,
+              "wilson_ci_high": 0.678924,
+              "wilson_ci_low": 0.594972
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 500,
             "mcnemar": {
               "chi2_cc": 62.726667,
               "n00_both_wrong": 155,
@@ -365,6 +967,8 @@
             "mean": -0.196,
             "mean_a": 0.442,
             "mean_b": 0.638,
+            "mean_from_matched": 0.638,
+            "mean_to": 0.442,
             "n": 500,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -372,6 +976,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -379,25 +984,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.02293
+            "std": 0.02293,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.538,
+            "all_seeds_delta": -0.616,
             "all_seeds_mean_a": 0.1,
-            "all_seeds_mean_b": 0.638,
-            "ci_high": -0.482,
-            "ci_low": -0.594,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.538,
+            "all_seeds_mean_b": 0.716,
+            "ci_high": -0.552,
+            "ci_low": -0.68,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.772,
+              "ci_low": 0.656,
+              "mean": 0.716,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 179,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.028727,
+              "wilson_ci_high": 0.768301,
+              "wilson_ci_low": 0.657162
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 148.158228,
+              "n00_both_wrong": 69,
+              "n01_b_only": 156,
+              "n10_a_only": 2,
+              "n11_both_correct": 23,
+              "n_discordant": 158,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.616,
             "mean_a": 0.1,
-            "mean_b": 0.638,
+            "mean_b": 0.716,
+            "mean_from_matched": 0.716,
+            "mean_to": 0.1,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -405,25 +1043,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.028614
+            "std": 0.031754,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.524,
+            "all_seeds_delta": -0.604,
             "all_seeds_mean_a": 0.1,
-            "all_seeds_mean_b": 0.624,
-            "ci_high": -0.46795,
-            "ci_low": -0.58,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.524,
+            "all_seeds_mean_b": 0.704,
+            "ci_high": -0.536,
+            "ci_low": -0.668,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.76,
+              "ci_low": 0.648,
+              "mean": 0.704,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 176,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.028876,
+              "wilson_ci_high": 0.757154,
+              "wilson_ci_low": 0.644672
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 138.03681,
+              "n00_both_wrong": 68,
+              "n01_b_only": 157,
+              "n10_a_only": 6,
+              "n11_both_correct": 19,
+              "n_discordant": 163,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.604,
             "mean_a": 0.1,
-            "mean_b": 0.624,
+            "mean_b": 0.704,
+            "mean_from_matched": 0.704,
+            "mean_to": 0.1,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -431,18 +1102,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.029054
+            "std": 0.033637,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.524
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.604,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "gsm8k": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.243333,
             "all_seeds_mean_a": 0.506667,
             "all_seeds_mean_b": 0.75,
             "ci_high": -0.186667,
             "ci_low": -0.3,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.796667,
+              "ci_low": 0.7,
+              "mean": 0.75,
+              "n": 300,
+              "n_resamples": 10000,
+              "num_correct": 225,
+              "num_examples": 300,
+              "seed": 42,
+              "std": 0.025123,
+              "wilson_ci_high": 0.79563,
+              "wilson_ci_low": 0.698048
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 300,
             "mcnemar": {
               "chi2_cc": 54.568421,
               "n00_both_wrong": 64,
@@ -457,6 +1152,8 @@
             "mean": -0.243333,
             "mean_a": 0.506667,
             "mean_b": 0.75,
+            "mean_from_matched": 0.75,
+            "mean_to": 0.506667,
             "n": 300,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -464,6 +1161,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -471,25 +1169,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.028919
+            "std": 0.028919,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.703333,
+            "all_seeds_delta": -0.726667,
             "all_seeds_mean_a": 0.046667,
-            "all_seeds_mean_b": 0.75,
-            "ci_high": -0.643333,
-            "ci_low": -0.76,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.703333,
+            "all_seeds_mean_b": 0.773333,
+            "ci_high": -0.653333,
+            "ci_low": -0.8,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.84,
+              "ci_low": 0.706667,
+              "mean": 0.773333,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 116,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.034047,
+              "wilson_ci_high": 0.833018,
+              "wilson_ci_low": 0.699998
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 105.081081,
+              "n00_both_wrong": 33,
+              "n01_b_only": 110,
+              "n10_a_only": 1,
+              "n11_both_correct": 6,
+              "n_discordant": 111,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.726667,
             "mean_a": 0.046667,
-            "mean_b": 0.75,
+            "mean_b": 0.773333,
+            "mean_from_matched": 0.773333,
+            "mean_to": 0.046667,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -497,25 +1228,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.029932
+            "std": 0.037423,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.68,
+            "all_seeds_delta": -0.693333,
             "all_seeds_mean_a": 0.046667,
-            "all_seeds_mean_b": 0.726667,
-            "ci_high": -0.62,
-            "ci_low": -0.74,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.68,
+            "all_seeds_mean_b": 0.74,
+            "ci_high": -0.613333,
+            "ci_low": -0.773333,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.806667,
+              "ci_low": 0.666667,
+              "mean": 0.74,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 111,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.035828,
+              "wilson_ci_high": 0.803579,
+              "wilson_ci_low": 0.664436
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 98.231481,
+              "n00_both_wrong": 37,
+              "n01_b_only": 106,
+              "n10_a_only": 2,
+              "n11_both_correct": 5,
+              "n_discordant": 108,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.693333,
             "mean_a": 0.046667,
-            "mean_b": 0.726667,
+            "mean_b": 0.74,
+            "mean_from_matched": 0.74,
+            "mean_to": 0.046667,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -523,18 +1287,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.030777
+            "std": 0.039878,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.68
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.693333,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "math500": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.125,
             "all_seeds_mean_a": 0.345,
             "all_seeds_mean_b": 0.47,
             "ci_high": -0.055,
             "ci_low": -0.195,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.54,
+              "ci_low": 0.4,
+              "mean": 0.47,
+              "n": 200,
+              "n_resamples": 10000,
+              "num_correct": 94,
+              "num_examples": 200,
+              "seed": 42,
+              "std": 0.03551,
+              "wilson_ci_high": 0.539083,
+              "wilson_ci_low": 0.402048
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 200,
             "mcnemar": {
               "chi2_cc": 10.472727,
               "n00_both_wrong": 91,
@@ -549,6 +1337,8 @@
             "mean": -0.125,
             "mean_a": 0.345,
             "mean_b": 0.47,
+            "mean_from_matched": 0.47,
+            "mean_to": 0.345,
             "n": 200,
             "n_resamples": 10000,
             "p_value": 0.0014,
@@ -556,6 +1346,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -563,25 +1354,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.036235
+            "std": 0.036235,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.29,
+            "all_seeds_delta": -0.45,
             "all_seeds_mean_a": 0.18,
-            "all_seeds_mean_b": 0.47,
-            "ci_high": -0.185,
-            "ci_low": -0.39,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.29,
+            "all_seeds_mean_b": 0.63,
+            "ci_high": -0.35,
+            "ci_low": -0.55,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.72,
+              "ci_low": 0.54,
+              "mean": 0.63,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 63,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.048049,
+              "wilson_ci_high": 0.718176,
+              "wilson_ci_low": 0.532205
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 41.191489,
+              "n00_both_wrong": 36,
+              "n01_b_only": 46,
+              "n10_a_only": 1,
+              "n11_both_correct": 17,
+              "n_discordant": 47,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.45,
             "mean_a": 0.18,
-            "mean_b": 0.47,
+            "mean_b": 0.63,
+            "mean_from_matched": 0.63,
+            "mean_to": 0.18,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -589,25 +1413,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.052429
+            "std": 0.052235,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.29,
+            "all_seeds_delta": -0.47,
             "all_seeds_mean_a": 0.18,
-            "all_seeds_mean_b": 0.47,
-            "ci_high": -0.185,
-            "ci_low": -0.39,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.29,
+            "all_seeds_mean_b": 0.65,
+            "ci_high": -0.36,
+            "ci_low": -0.58,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.74,
+              "ci_low": 0.56,
+              "mean": 0.65,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 65,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.047551,
+              "wilson_ci_high": 0.736358,
+              "wilson_ci_low": 0.552544
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 38.472727,
+              "n00_both_wrong": 31,
+              "n01_b_only": 51,
+              "n10_a_only": 4,
+              "n11_both_correct": 14,
+              "n_discordant": 55,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.47,
             "mean_a": 0.18,
-            "mean_b": 0.47,
+            "mean_b": 0.65,
+            "mean_from_matched": 0.65,
+            "mean_to": 0.18,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -615,20 +1472,44 @@
             "seeds_b": [
               42
             ],
-            "std": 0.052505
+            "std": 0.057269,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.29
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.47,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         }
       },
       "synaploop_causal": {
         "combined": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.198,
             "all_seeds_mean_a": 0.44,
             "all_seeds_mean_b": 0.638,
             "ci_high": -0.15,
             "ci_low": -0.24605,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.68,
+              "ci_low": 0.596,
+              "mean": 0.638,
+              "n": 500,
+              "n_resamples": 10000,
+              "num_correct": 319,
+              "num_examples": 500,
+              "seed": 42,
+              "std": 0.021502,
+              "wilson_ci_high": 0.678924,
+              "wilson_ci_low": 0.594972
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 500,
             "mcnemar": {
               "chi2_cc": 55.514451,
               "n00_both_wrong": 144,
@@ -643,6 +1524,8 @@
             "mean": -0.198,
             "mean_a": 0.44,
             "mean_b": 0.638,
+            "mean_from_matched": 0.638,
+            "mean_to": 0.44,
             "n": 500,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -650,6 +1533,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -657,25 +1541,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.024926
+            "std": 0.024926,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.494,
+            "all_seeds_delta": -0.58,
             "all_seeds_mean_a": 0.144,
-            "all_seeds_mean_b": 0.638,
-            "ci_high": -0.432,
-            "ci_low": -0.554,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.494,
+            "all_seeds_mean_b": 0.724,
+            "ci_high": -0.512,
+            "ci_low": -0.648,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.78,
+              "ci_low": 0.668,
+              "mean": 0.724,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 181,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.028065,
+              "wilson_ci_high": 0.775705,
+              "wilson_ci_low": 0.665515
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 132.076433,
+              "n00_both_wrong": 63,
+              "n01_b_only": 151,
+              "n10_a_only": 6,
+              "n11_both_correct": 30,
+              "n_discordant": 157,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.58,
             "mean_a": 0.144,
-            "mean_b": 0.638,
+            "mean_b": 0.724,
+            "mean_from_matched": 0.724,
+            "mean_to": 0.144,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -683,25 +1600,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.030922
+            "std": 0.03431,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.448,
+            "all_seeds_delta": -0.552,
             "all_seeds_mean_a": 0.144,
-            "all_seeds_mean_b": 0.592,
-            "ci_high": -0.386,
-            "ci_low": -0.508,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.448,
+            "all_seeds_mean_b": 0.696,
+            "ci_high": -0.488,
+            "ci_low": -0.616,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.752,
+              "ci_low": 0.64,
+              "mean": 0.696,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 174,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.029181,
+              "wilson_ci_high": 0.749697,
+              "wilson_ci_low": 0.63637
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 130.340278,
+              "n00_both_wrong": 73,
+              "n01_b_only": 141,
+              "n10_a_only": 3,
+              "n11_both_correct": 33,
+              "n_discordant": 144,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.552,
             "mean_a": 0.144,
-            "mean_b": 0.592,
+            "mean_b": 0.696,
+            "mean_from_matched": 0.696,
+            "mean_to": 0.144,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -709,18 +1659,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.031125
+            "std": 0.033315,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.448
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.552,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "gsm8k": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.233333,
             "all_seeds_mean_a": 0.52,
             "all_seeds_mean_b": 0.753333,
             "ci_high": -0.17,
             "ci_low": -0.296667,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.8,
+              "ci_low": 0.703333,
+              "mean": 0.753333,
+              "n": 300,
+              "n_resamples": 10000,
+              "num_correct": 226,
+              "num_examples": 300,
+              "seed": 42,
+              "std": 0.02518,
+              "wilson_ci_high": 0.798706,
+              "wilson_ci_low": 0.701555
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 300,
             "mcnemar": {
               "chi2_cc": 43.281818,
               "n00_both_wrong": 54,
@@ -735,6 +1709,8 @@
             "mean": -0.233333,
             "mean_a": 0.52,
             "mean_b": 0.753333,
+            "mean_from_matched": 0.753333,
+            "mean_to": 0.52,
             "n": 300,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -742,6 +1718,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -749,25 +1726,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.03271
+            "std": 0.03271,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.586666,
+            "all_seeds_delta": -0.626667,
             "all_seeds_mean_a": 0.166667,
-            "all_seeds_mean_b": 0.753333,
-            "ci_high": -0.506667,
-            "ci_low": -0.663333,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.586667,
+            "all_seeds_mean_b": 0.793333,
+            "ci_high": -0.54,
+            "ci_low": -0.706667,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.853333,
+              "ci_low": 0.726667,
+              "mean": 0.793333,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 119,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.032789,
+              "wilson_ci_high": 0.850411,
+              "wilson_ci_low": 0.721606
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 86.49,
+              "n00_both_wrong": 28,
+              "n01_b_only": 97,
+              "n10_a_only": 3,
+              "n11_both_correct": 22,
+              "n_discordant": 100,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.626667,
             "mean_a": 0.166667,
-            "mean_b": 0.753333,
+            "mean_b": 0.793333,
+            "mean_from_matched": 0.793333,
+            "mean_to": 0.166667,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -775,25 +1785,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.039777
+            "std": 0.042729,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.526666,
+            "all_seeds_delta": -0.58,
             "all_seeds_mean_a": 0.166667,
-            "all_seeds_mean_b": 0.693333,
-            "ci_high": -0.443333,
-            "ci_low": -0.603333,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.526667,
+            "all_seeds_mean_b": 0.746667,
+            "ci_high": -0.493333,
+            "ci_low": -0.666667,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.813333,
+              "ci_low": 0.673333,
+              "mean": 0.746667,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 112,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.035691,
+              "wilson_ci_high": 0.809509,
+              "wilson_ci_low": 0.671506
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 79.526882,
+              "n00_both_wrong": 35,
+              "n01_b_only": 90,
+              "n10_a_only": 3,
+              "n11_both_correct": 22,
+              "n_discordant": 93,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.58,
             "mean_a": 0.166667,
-            "mean_b": 0.693333,
+            "mean_b": 0.746667,
+            "mean_from_matched": 0.746667,
+            "mean_to": 0.166667,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -801,18 +1844,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.040646
+            "std": 0.04317,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.526666
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.58,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "math500": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.145,
             "all_seeds_mean_a": 0.32,
             "all_seeds_mean_b": 0.465,
             "ci_high": -0.07,
             "ci_low": -0.22,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.535,
+              "ci_low": 0.4,
+              "mean": 0.465,
+              "n": 200,
+              "n_resamples": 10000,
+              "num_correct": 93,
+              "num_examples": 200,
+              "seed": 42,
+              "std": 0.03505,
+              "wilson_ci_high": 0.534134,
+              "wilson_ci_low": 0.397186
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 200,
             "mcnemar": {
               "chi2_cc": 12.444444,
               "n00_both_wrong": 90,
@@ -827,6 +1894,8 @@
             "mean": -0.145,
             "mean_a": 0.32,
             "mean_b": 0.465,
+            "mean_from_matched": 0.465,
+            "mean_to": 0.32,
             "n": 200,
             "n_resamples": 10000,
             "p_value": 0.0002,
@@ -834,6 +1903,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -841,25 +1911,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.038687
+            "std": 0.038687,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.355,
+            "all_seeds_delta": -0.51,
             "all_seeds_mean_a": 0.11,
-            "all_seeds_mean_b": 0.465,
-            "ci_high": -0.265,
-            "ci_low": -0.445,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.355,
+            "all_seeds_mean_b": 0.62,
+            "ci_high": -0.4,
+            "ci_low": -0.62,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.71,
+              "ci_low": 0.52,
+              "mean": 0.62,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 62,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.048706,
+              "wilson_ci_high": 0.709024,
+              "wilson_ci_low": 0.522098
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 43.859649,
+              "n00_both_wrong": 35,
+              "n01_b_only": 54,
+              "n10_a_only": 3,
+              "n11_both_correct": 8,
+              "n_discordant": 57,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.51,
             "mean_a": 0.11,
-            "mean_b": 0.465,
+            "mean_b": 0.62,
+            "mean_from_matched": 0.62,
+            "mean_to": 0.11,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -867,25 +1970,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.047145
+            "std": 0.05638,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.33,
+            "all_seeds_delta": -0.51,
             "all_seeds_mean_a": 0.11,
-            "all_seeds_mean_b": 0.44,
-            "ci_high": -0.235,
-            "ci_low": -0.42,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.33,
+            "all_seeds_mean_b": 0.62,
+            "ci_high": -0.41,
+            "ci_low": -0.61,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.71,
+              "ci_low": 0.52,
+              "mean": 0.62,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 62,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.048698,
+              "wilson_ci_high": 0.709024,
+              "wilson_ci_low": 0.522098
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 49.019608,
+              "n00_both_wrong": 38,
+              "n01_b_only": 51,
+              "n10_a_only": 0,
+              "n11_both_correct": 11,
+              "n_discordant": 51,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.51,
             "mean_a": 0.11,
-            "mean_b": 0.44,
+            "mean_b": 0.62,
+            "mean_from_matched": 0.62,
+            "mean_to": 0.11,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -893,20 +2029,44 @@
             "seeds_b": [
               42
             ],
-            "std": 0.047464
+            "std": 0.050232,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.33
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.51,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         }
       },
       "synaploop_token_local": {
         "combined": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.37,
             "all_seeds_mean_a": 0.258,
             "all_seeds_mean_b": 0.628,
             "ci_high": -0.32,
             "ci_low": -0.42,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.67,
+              "ci_low": 0.586,
+              "mean": 0.628,
+              "n": 500,
+              "n_resamples": 10000,
+              "num_correct": 314,
+              "num_examples": 500,
+              "seed": 42,
+              "std": 0.02192,
+              "wilson_ci_high": 0.669239,
+              "wilson_ci_low": 0.584809
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 500,
             "mcnemar": {
               "chi2_cc": 149.145374,
               "n00_both_wrong": 165,
@@ -921,6 +2081,8 @@
             "mean": -0.37,
             "mean_a": 0.258,
             "mean_b": 0.628,
+            "mean_from_matched": 0.628,
+            "mean_to": 0.258,
             "n": 500,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -928,6 +2090,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -935,25 +2098,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.02526
+            "std": 0.02526,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.624,
+            "all_seeds_delta": -0.72,
             "all_seeds_mean_a": 0.004,
-            "all_seeds_mean_b": 0.628,
-            "ci_high": -0.582,
-            "ci_low": -0.668,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.624,
+            "all_seeds_mean_b": 0.724,
+            "ci_high": -0.664,
+            "ci_low": -0.776,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.78,
+              "ci_low": 0.668,
+              "mean": 0.724,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 181,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.027988,
+              "wilson_ci_high": 0.775705,
+              "wilson_ci_low": 0.665515
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 178.005556,
+              "n00_both_wrong": 69,
+              "n01_b_only": 180,
+              "n10_a_only": 0,
+              "n11_both_correct": 1,
+              "n_discordant": 180,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.72,
             "mean_a": 0.004,
-            "mean_b": 0.628,
+            "mean_b": 0.724,
+            "mean_from_matched": 0.724,
+            "mean_to": 0.004,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -961,25 +2157,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.022219
+            "std": 0.028053,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.584,
+            "all_seeds_delta": -0.672,
             "all_seeds_mean_a": 0.004,
-            "all_seeds_mean_b": 0.588,
-            "ci_high": -0.54,
-            "ci_low": -0.62805,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.584,
+            "all_seeds_mean_b": 0.676,
+            "ci_high": -0.612,
+            "ci_low": -0.728,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.732,
+              "ci_low": 0.616,
+              "mean": 0.676,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 169,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.029555,
+              "wilson_ci_high": 0.73097,
+              "wilson_ci_low": 0.615703
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 166.005952,
+              "n00_both_wrong": 81,
+              "n01_b_only": 168,
+              "n10_a_only": 0,
+              "n11_both_correct": 1,
+              "n_discordant": 168,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.672,
             "mean_a": 0.004,
-            "mean_b": 0.588,
+            "mean_b": 0.676,
+            "mean_from_matched": 0.676,
+            "mean_to": 0.004,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -987,18 +2216,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.022479
+            "std": 0.029595,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.584
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.672,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "gsm8k": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.46,
             "all_seeds_mean_a": 0.27,
             "all_seeds_mean_b": 0.73,
             "ci_high": -0.396667,
             "ci_low": -0.523333,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.78,
+              "ci_low": 0.68,
+              "mean": 0.73,
+              "n": 300,
+              "n_resamples": 10000,
+              "num_correct": 219,
+              "num_examples": 300,
+              "seed": 42,
+              "std": 0.025787,
+              "wilson_ci_high": 0.777096,
+              "wilson_ci_low": 0.677088
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 300,
             "mcnemar": {
               "chi2_cc": 118.791139,
               "n00_both_wrong": 71,
@@ -1013,6 +2266,8 @@
             "mean": -0.46,
             "mean_a": 0.27,
             "mean_b": 0.73,
+            "mean_from_matched": 0.73,
+            "mean_to": 0.27,
             "n": 300,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -1020,6 +2275,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -1027,25 +2283,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.032429
+            "std": 0.032429,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.73,
+            "all_seeds_delta": -0.793333,
             "all_seeds_mean_a": 0.0,
-            "all_seeds_mean_b": 0.73,
-            "ci_high": -0.68,
-            "ci_low": -0.78,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.73,
+            "all_seeds_mean_b": 0.793333,
+            "ci_high": -0.726667,
+            "ci_low": -0.853333,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.853333,
+              "ci_low": 0.726667,
+              "mean": 0.793333,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 119,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.033185,
+              "wilson_ci_high": 0.850411,
+              "wilson_ci_low": 0.721606
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 117.008403,
+              "n00_both_wrong": 31,
+              "n01_b_only": 119,
+              "n10_a_only": 0,
+              "n11_both_correct": 0,
+              "n_discordant": 119,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.793333,
             "mean_a": 0.0,
-            "mean_b": 0.73,
+            "mean_b": 0.793333,
+            "mean_from_matched": 0.793333,
+            "mean_to": 0.0,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -1053,25 +2342,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.025632
+            "std": 0.033185,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.686667,
+            "all_seeds_delta": -0.726667,
             "all_seeds_mean_a": 0.0,
-            "all_seeds_mean_b": 0.686667,
-            "ci_high": -0.633333,
-            "ci_low": -0.74,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.686667,
+            "all_seeds_mean_b": 0.726667,
+            "ci_high": -0.653333,
+            "ci_low": -0.793333,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.793333,
+              "ci_low": 0.653333,
+              "mean": 0.726667,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 109,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.03626,
+              "wilson_ci_high": 0.791659,
+              "wilson_ci_low": 0.650355
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 107.009174,
+              "n00_both_wrong": 41,
+              "n01_b_only": 109,
+              "n10_a_only": 0,
+              "n11_both_correct": 0,
+              "n_discordant": 109,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.726667,
             "mean_a": 0.0,
-            "mean_b": 0.686667,
+            "mean_b": 0.726667,
+            "mean_from_matched": 0.726667,
+            "mean_to": 0.0,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -1079,18 +2401,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.026525
+            "std": 0.03626,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.686667
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.726667,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "math500": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.235,
             "all_seeds_mean_a": 0.24,
             "all_seeds_mean_b": 0.475,
             "ci_high": -0.16,
             "ci_low": -0.31,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.545,
+              "ci_low": 0.405,
+              "mean": 0.475,
+              "n": 200,
+              "n_resamples": 10000,
+              "num_correct": 95,
+              "num_examples": 200,
+              "seed": 42,
+              "std": 0.035795,
+              "wilson_ci_high": 0.544026,
+              "wilson_ci_low": 0.406916
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 200,
             "mcnemar": {
               "chi2_cc": 30.666667,
               "n00_both_wrong": 94,
@@ -1105,6 +2451,8 @@
             "mean": -0.235,
             "mean_a": 0.24,
             "mean_b": 0.475,
+            "mean_from_matched": 0.475,
+            "mean_to": 0.24,
             "n": 200,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -1112,6 +2460,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -1119,25 +2468,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.038438
+            "std": 0.038438,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.465,
+            "all_seeds_delta": -0.61,
             "all_seeds_mean_a": 0.01,
-            "all_seeds_mean_b": 0.475,
-            "ci_high": -0.394875,
-            "ci_low": -0.535,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.465,
+            "all_seeds_mean_b": 0.62,
+            "ci_high": -0.51,
+            "ci_low": -0.7,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.71,
+              "ci_low": 0.52,
+              "mean": 0.62,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 62,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.048453,
+              "wilson_ci_high": 0.709024,
+              "wilson_ci_low": 0.522098
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 59.016393,
+              "n00_both_wrong": 38,
+              "n01_b_only": 61,
+              "n10_a_only": 0,
+              "n11_both_correct": 1,
+              "n_discordant": 61,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.61,
             "mean_a": 0.01,
-            "mean_b": 0.475,
+            "mean_b": 0.62,
+            "mean_from_matched": 0.62,
+            "mean_to": 0.01,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1145,25 +2527,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.036802
+            "std": 0.048758,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.43,
+            "all_seeds_delta": -0.59,
             "all_seeds_mean_a": 0.01,
-            "all_seeds_mean_b": 0.44,
-            "ci_high": -0.355,
-            "ci_low": -0.5,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.43,
+            "all_seeds_mean_b": 0.6,
+            "ci_high": -0.49,
+            "ci_low": -0.68,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.7,
+              "ci_low": 0.5,
+              "mean": 0.6,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 60,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.049146,
+              "wilson_ci_high": 0.690599,
+              "wilson_ci_low": 0.502003
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 57.016949,
+              "n00_both_wrong": 40,
+              "n01_b_only": 59,
+              "n10_a_only": 0,
+              "n11_both_correct": 1,
+              "n_discordant": 59,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.59,
             "mean_a": 0.01,
-            "mean_b": 0.44,
+            "mean_b": 0.6,
+            "mean_from_matched": 0.6,
+            "mean_to": 0.01,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1171,20 +2586,44 @@
             "seeds_b": [
               42
             ],
-            "std": 0.036767
+            "std": 0.049374,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.43
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.59,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         }
       },
       "vanilla": {
         "combined": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.37,
             "all_seeds_mean_a": 0.244,
             "all_seeds_mean_b": 0.614,
             "ci_high": -0.322,
             "ci_low": -0.418,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.656,
+              "ci_low": 0.57,
+              "mean": 0.614,
+              "n": 500,
+              "n_resamples": 10000,
+              "num_correct": 307,
+              "num_examples": 500,
+              "seed": 42,
+              "std": 0.021745,
+              "wilson_ci_high": 0.655649,
+              "wilson_ci_low": 0.570613
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 500,
             "mcnemar": {
               "chi2_cc": 154.593607,
               "n00_both_wrong": 176,
@@ -1199,6 +2638,8 @@
             "mean": -0.37,
             "mean_a": 0.244,
             "mean_b": 0.614,
+            "mean_from_matched": 0.614,
+            "mean_to": 0.244,
             "n": 500,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -1206,6 +2647,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -1213,25 +2655,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.024513
+            "std": 0.024513,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.59,
+            "all_seeds_delta": -0.684,
             "all_seeds_mean_a": 0.024,
-            "all_seeds_mean_b": 0.614,
-            "ci_high": -0.542,
-            "ci_low": -0.636,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.59,
+            "all_seeds_mean_b": 0.708,
+            "ci_high": -0.628,
+            "ci_low": -0.7401,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.764,
+              "ci_low": 0.652,
+              "mean": 0.708,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 177,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.028801,
+              "wilson_ci_high": 0.760875,
+              "wilson_ci_low": 0.64883
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 169.005848,
+              "n00_both_wrong": 73,
+              "n01_b_only": 171,
+              "n10_a_only": 0,
+              "n11_both_correct": 6,
+              "n_discordant": 171,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.684,
             "mean_a": 0.024,
-            "mean_b": 0.614,
+            "mean_b": 0.708,
+            "mean_from_matched": 0.708,
+            "mean_to": 0.024,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1239,25 +2714,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.023676
+            "std": 0.029434,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.548,
+            "all_seeds_delta": -0.628,
             "all_seeds_mean_a": 0.024,
-            "all_seeds_mean_b": 0.572,
-            "ci_high": -0.5,
-            "ci_low": -0.594,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.548,
+            "all_seeds_mean_b": 0.652,
+            "ci_high": -0.564,
+            "ci_low": -0.688,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.712,
+              "ci_low": 0.592,
+              "mean": 0.652,
+              "n": 250,
+              "n_resamples": 10000,
+              "num_correct": 163,
+              "num_examples": 250,
+              "seed": 42,
+              "std": 0.03015,
+              "wilson_ci_high": 0.708343,
+              "wilson_ci_low": 0.591057
+            },
+            "full_n_from": 500,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 250,
+            "mcnemar": {
+              "chi2_cc": 151.15528,
+              "n00_both_wrong": 85,
+              "n01_b_only": 159,
+              "n10_a_only": 2,
+              "n11_both_correct": 4,
+              "n_discordant": 161,
+              "n_paired": 250,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.628,
             "mean_a": 0.024,
-            "mean_b": 0.572,
+            "mean_b": 0.652,
+            "mean_from_matched": 0.652,
+            "mean_to": 0.024,
             "n": 250,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1265,18 +2773,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.02412
+            "std": 0.031686,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.548
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.628,
+          "prefix_limits": "Restricted easy prefix (first 150/300 GSM8K + first 100/200 MATH-500 (level-ordered: Levels 1-3 only \u2014 40 L1, 40 L2, 20 L3; excludes Levels 4-5)). Descriptive matched-prefix comparison from archived per-item bits only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "gsm8k": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.54,
             "all_seeds_mean_a": 0.273333,
             "all_seeds_mean_b": 0.813333,
             "ci_high": -0.473333,
             "ci_low": -0.603333,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.856667,
+              "ci_low": 0.766667,
+              "mean": 0.813333,
+              "n": 300,
+              "n_resamples": 10000,
+              "num_correct": 244,
+              "num_examples": 300,
+              "seed": 42,
+              "std": 0.022387,
+              "wilson_ci_high": 0.853363,
+              "wilson_ci_low": 0.765381
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 300,
             "mcnemar": {
               "chi2_cc": 140.875,
               "n00_both_wrong": 45,
@@ -1291,6 +2823,8 @@
             "mean": -0.54,
             "mean_a": 0.273333,
             "mean_b": 0.813333,
+            "mean_from_matched": 0.813333,
+            "mean_to": 0.273333,
             "n": 300,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -1298,6 +2832,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -1305,25 +2840,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.032649
+            "std": 0.032649,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.78,
+            "all_seeds_delta": -0.806667,
             "all_seeds_mean_a": 0.033333,
-            "all_seeds_mean_b": 0.813333,
-            "ci_high": -0.726667,
-            "ci_low": -0.83,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.78,
+            "all_seeds_mean_b": 0.84,
+            "ci_high": -0.74,
+            "ci_low": -0.866667,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.893333,
+              "ci_low": 0.78,
+              "mean": 0.84,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 126,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.02969,
+              "wilson_ci_high": 0.89006,
+              "wilson_ci_low": 0.77296
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 119.008264,
+              "n00_both_wrong": 24,
+              "n01_b_only": 121,
+              "n10_a_only": 0,
+              "n11_both_correct": 5,
+              "n_discordant": 121,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.806667,
             "mean_a": 0.033333,
-            "mean_b": 0.813333,
+            "mean_b": 0.84,
+            "mean_from_matched": 0.84,
+            "mean_to": 0.033333,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -1331,25 +2899,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.026512
+            "std": 0.032152,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.746667,
+            "all_seeds_delta": -0.76,
             "all_seeds_mean_a": 0.033333,
-            "all_seeds_mean_b": 0.78,
-            "ci_high": -0.69,
-            "ci_low": -0.8,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.746667,
+            "all_seeds_mean_b": 0.793333,
+            "ci_high": -0.686667,
+            "ci_low": -0.826667,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.853333,
+              "ci_low": 0.726667,
+              "mean": 0.793333,
+              "n": 150,
+              "n_resamples": 10000,
+              "num_correct": 119,
+              "num_examples": 150,
+              "seed": 42,
+              "std": 0.033226,
+              "wilson_ci_high": 0.850411,
+              "wilson_ci_low": 0.721606
+            },
+            "full_n_from": 300,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 150,
+            "mcnemar": {
+              "chi2_cc": 110.077586,
+              "n00_both_wrong": 30,
+              "n01_b_only": 115,
+              "n10_a_only": 1,
+              "n11_both_correct": 4,
+              "n_discordant": 116,
+              "n_paired": 150,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.76,
             "mean_a": 0.033333,
-            "mean_b": 0.78,
+            "mean_b": 0.793333,
+            "mean_from_matched": 0.793333,
+            "mean_to": 0.033333,
             "n": 150,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
             "seed": 42,
             "seeds_a": [
               42
@@ -1357,18 +2958,42 @@
             "seeds_b": [
               42
             ],
-            "std": 0.027688
+            "std": 0.036235,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.746667
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.76,
+          "prefix_limits": "Descriptive matched-prefix comparison on first 150/300 GSM8K items (not full-test equivalence).",
+          "verifiable": true,
+          "withheld_reason": null
         },
         "math500": {
+          "comparison_scope": "matched_prefix",
           "delta_k12_vs_k4": {
             "all_seeds_delta": -0.115,
             "all_seeds_mean_a": 0.2,
             "all_seeds_mean_b": 0.315,
             "ci_high": -0.06,
             "ci_low": -0.17,
+            "comparison_scope": "full_matched",
+            "from_matched_stats": {
+              "ci_high": 0.38,
+              "ci_low": 0.25,
+              "mean": 0.315,
+              "n": 200,
+              "n_resamples": 10000,
+              "num_correct": 63,
+              "num_examples": 200,
+              "seed": 42,
+              "std": 0.03264,
+              "wilson_ci_high": 0.38235,
+              "wilson_ci_low": 0.254623
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": false,
             "level": "per_example_paired",
+            "matched_n": 200,
             "mcnemar": {
               "chi2_cc": 13.828571,
               "n00_both_wrong": 131,
@@ -1383,6 +3008,8 @@
             "mean": -0.115,
             "mean_a": 0.2,
             "mean_b": 0.315,
+            "mean_from_matched": 0.315,
+            "mean_to": 0.2,
             "n": 200,
             "n_resamples": 10000,
             "p_value": 0.0,
@@ -1390,6 +3017,7 @@
             "paired_seeds": [
               42
             ],
+            "prefix_limits": null,
             "seed": 42,
             "seeds_a": [
               42
@@ -1397,25 +3025,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.028326
+            "std": 0.028326,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k4": {
-            "all_seeds_delta": -0.305,
+            "all_seeds_delta": -0.5,
             "all_seeds_mean_a": 0.01,
-            "all_seeds_mean_b": 0.315,
-            "ci_high": -0.24,
-            "ci_low": -0.37,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.305,
+            "all_seeds_mean_b": 0.51,
+            "ci_high": -0.4,
+            "ci_low": -0.6,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.61,
+              "ci_low": 0.41,
+              "mean": 0.51,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 51,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.050229,
+              "wilson_ci_high": 0.60578,
+              "wilson_ci_low": 0.41348
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 48.02,
+              "n00_both_wrong": 49,
+              "n01_b_only": 50,
+              "n10_a_only": 0,
+              "n11_both_correct": 1,
+              "n_discordant": 50,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.5,
             "mean_a": 0.01,
-            "mean_b": 0.315,
+            "mean_b": 0.51,
+            "mean_from_matched": 0.51,
+            "mean_to": 0.01,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1423,25 +3084,58 @@
             "seeds_b": [
               42
             ],
-            "std": 0.034301
+            "std": 0.050208,
+            "verifiable": true,
+            "withheld_reason": null
           },
           "delta_k16_vs_k8": {
-            "all_seeds_delta": -0.25,
+            "all_seeds_delta": -0.43,
             "all_seeds_mean_a": 0.01,
-            "all_seeds_mean_b": 0.26,
-            "ci_high": -0.185,
-            "ci_low": -0.315,
-            "level": "per_example_unpaired",
-            "mcnemar": null,
-            "mcnemar_p_value": null,
-            "mean": -0.25,
+            "all_seeds_mean_b": 0.44,
+            "ci_high": -0.33,
+            "ci_low": -0.53,
+            "comparison_scope": "matched_prefix",
+            "from_matched_stats": {
+              "ci_high": 0.54,
+              "ci_low": 0.34,
+              "mean": 0.44,
+              "n": 100,
+              "n_resamples": 10000,
+              "num_correct": 44,
+              "num_examples": 100,
+              "seed": 42,
+              "std": 0.04941,
+              "wilson_ci_high": 0.537719,
+              "wilson_ci_low": 0.34672
+            },
+            "full_n_from": 200,
+            "is_descriptive_only": true,
+            "level": "per_example_matched_prefix",
+            "matched_n": 100,
+            "mcnemar": {
+              "chi2_cc": 39.2,
+              "n00_both_wrong": 55,
+              "n01_b_only": 44,
+              "n10_a_only": 1,
+              "n11_both_correct": 0,
+              "n_discordant": 45,
+              "n_paired": 100,
+              "p_value": 0.0
+            },
+            "mcnemar_p_value": 0.0,
+            "mean": -0.43,
             "mean_a": 0.01,
-            "mean_b": 0.26,
+            "mean_b": 0.44,
+            "mean_from_matched": 0.44,
+            "mean_to": 0.01,
             "n": 100,
             "n_resamples": 10000,
             "p_value": 0.0,
-            "paired": false,
-            "paired_seeds": [],
+            "paired": true,
+            "paired_seeds": [
+              42
+            ],
+            "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
             "seed": 42,
             "seeds_a": [
               42
@@ -1449,9 +3143,15 @@
             "seeds_b": [
               42
             ],
-            "std": 0.032883
+            "std": 0.051351,
+            "verifiable": true,
+            "withheld_reason": null
           },
-          "overthinking_drop_k8_to_k16": 0.25
+          "is_descriptive_only": true,
+          "overthinking_drop_k8_to_k16": 0.43,
+          "prefix_limits": "Restricted easy prefix: MATH-500 eval split is ordered by difficulty level (Levels 1-5, 40/level), so the first 100/200 prefix covers only Levels 1-3 (40 L1 + 40 L2 + 20 L3) and excludes Levels 4-5. Descriptive matched-prefix comparison only; not full-test equivalence.",
+          "verifiable": true,
+          "withheld_reason": null
         }
       }
     },
@@ -3308,43 +5008,93 @@
   },
   "kill_criteria": {
     "compute_gpu_hours": {
+      "auditable_lower_bound_gpu_hours": 27.3259,
+      "auditable_lower_bound_wall_seconds": 98373.26,
       "by_gpu_tier": {
         "A100": {
-          "gpu_hours": 0.9463,
-          "run_count": 2,
-          "wall_seconds": 3406.69
+          "auditable_lower_bound_gpu_hours": 0.9463,
+          "auditable_lower_bound_wall_seconds": 3406.69,
+          "eval_dataset_wall_seconds": 0.0,
+          "final_burst_wall_seconds": 3406.69,
+          "run_count": 2
         },
         "G4": {
-          "gpu_hours": 0.9347,
-          "run_count": 3,
-          "wall_seconds": 3364.89
+          "auditable_lower_bound_gpu_hours": 6.2233,
+          "auditable_lower_bound_wall_seconds": 22403.77,
+          "eval_dataset_wall_seconds": 21634.96,
+          "final_burst_wall_seconds": 3364.89,
+          "run_count": 3
         },
         "T4": {
-          "gpu_hours": 1.0617,
-          "run_count": 4,
-          "wall_seconds": 3822.04
+          "auditable_lower_bound_gpu_hours": 20.1563,
+          "auditable_lower_bound_wall_seconds": 72562.8,
+          "eval_dataset_wall_seconds": 71332.21,
+          "final_burst_wall_seconds": 3822.04,
+          "run_count": 4
         }
       },
       "by_stage": {
         "a1": {
-          "gpu_hours": 1.2881,
-          "run_count": 3,
-          "wall_seconds": 4637.28
+          "auditable_lower_bound_gpu_hours": 1.2881,
+          "auditable_lower_bound_wall_seconds": 4637.28,
+          "eval_dataset_wall_seconds": 0.0,
+          "final_burst_wall_seconds": 4637.28,
+          "run_count": 3
         },
         "a1_retry": {
-          "gpu_hours": 0.2136,
-          "run_count": 1,
-          "wall_seconds": 768.81
+          "auditable_lower_bound_gpu_hours": 0.2136,
+          "auditable_lower_bound_wall_seconds": 768.81,
+          "eval_dataset_wall_seconds": 0.0,
+          "final_burst_wall_seconds": 768.81,
+          "run_count": 1
         },
         "a3": {
-          "gpu_hours": 1.441,
-          "run_count": 5,
-          "wall_seconds": 5187.53
+          "auditable_lower_bound_gpu_hours": 25.8242,
+          "auditable_lower_bound_wall_seconds": 92967.17,
+          "eval_dataset_wall_seconds": 92967.17,
+          "final_burst_wall_seconds": 5187.53,
+          "run_count": 5
         }
       },
-      "total_gpu_hours": 2.9427,
-      "total_runs": 9,
-      "total_wall_seconds": 10593.62
+      "by_track": {
+        "track1": {
+          "auditable_lower_bound_gpu_hours": 1.5017,
+          "auditable_lower_bound_wall_seconds": 5406.09,
+          "eval_dataset_wall_seconds": 0.0,
+          "final_burst_wall_seconds": 5406.09,
+          "run_count": 4
+        },
+        "track2": {
+          "auditable_lower_bound_gpu_hours": 25.8242,
+          "auditable_lower_bound_wall_seconds": 92967.17,
+          "eval_dataset_wall_seconds": 92967.17,
+          "final_burst_wall_seconds": 5187.53,
+          "run_count": 5
+        }
+      },
+      "double_counting_prevention": "per_run_max_of_final_burst_and_eval_dataset_wall_seconds",
+      "eval_dataset_gpu_hours": 25.8242,
+      "eval_dataset_wall_seconds": 92967.17,
+      "final_burst_gpu_hours": 2.9427,
+      "final_burst_wall_seconds": 10593.62,
+      "hardware_attribution": "final_burst_manifest_hardware_only",
+      "metric_kind": "auditable_lower_bound",
+      "missing_provenance": [
+        "Top-level manifest wall_seconds records only the final process burst because run_track1.py and run_track2_ouro.py reset monotonic timers on checkpoint resume without persisting prior burst durations.",
+        "Track-1 manifests omit per-K evaluation wall_seconds and pre-resume training burst durations.",
+        "Track-2 manifests cumulatively record disjoint per-(K, dataset) evaluation wall_seconds across mid-dataset resumes, but omit adapter training durations (750 steps on trained arms) and burst startup/tokenization overhead.",
+        "Hardware, GPU-tier, and precision breakdowns attribute each run to its final-burst manifest hardware because per-burst hardware provenance is not recorded across resumes.",
+        "Standalone Stage-A4 probe artifacts (stage_a4_probes.json) are tracked separately under probes and omit hardware metadata."
+      ],
+      "multi_burst_proven_runs": 8,
+      "probes": {
+        "artifact_count": 1,
+        "auditable_lower_bound_gpu_hours": 0.0782,
+        "auditable_lower_bound_wall_seconds": 281.59,
+        "hardware_provenance": "unrecorded",
+        "probe_count": 2
+      },
+      "total_runs": 9
     },
     "early_gate_a1": {
       "batch_shuffle_drop_k64": 0.0,
@@ -3434,7 +5184,7 @@
       "wf_frob_max": 0.971474,
       "zero_nan_inf": true
     },
-    "evaluated_at_utc": "2026-12-08T17:17:03.404208+00:00",
+    "evaluated_at_utc": "2026-12-15T23:54:28.309990+00:00",
     "kc1_autonomous_clock": {
       "evaluated_tasks": 0,
       "passed_tasks": 0,
@@ -3658,7 +5408,10 @@
           }
         }
       },
-      "overthinking_drop_k8_to_k16": 0.448,
+      "overthinking_drop_k8_to_k16": 0.552,
+      "overthinking_drop_matched_n": 250,
+      "overthinking_drop_scope": "matched_prefix",
+      "overthinking_drop_withheld_reason": null,
       "thresholds": {
         "max_overthinking_drop_k8_to_k16": 0.03,
         "min_delta_vs_vanilla_and_rld": 0.02
@@ -4923,6 +6676,7 @@
           "wilson_ci_high": 0.501826,
           "wilson_ci_low": 0.414815
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.6,
           "ci_low": 0.486667,
@@ -4936,6 +6690,7 @@
           "wilson_ci_high": 0.598797,
           "wilson_ci_low": 0.486774
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.395,
           "ci_low": 0.265,
@@ -4950,6 +6705,7 @@
           "wilson_ci_low": 0.268574
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -4968,6 +6724,7 @@
           "wilson_ci_high": 0.14802,
           "wilson_ci_low": 0.071965
         },
+        "eval_scope": "restricted_prefix",
         "gsm8k": {
           "ci_high": 0.153333,
           "ci_low": 0.053333,
@@ -4981,6 +6738,7 @@
           "wilson_ci_high": 0.158435,
           "wilson_ci_low": 0.061541
         },
+        "is_cliff_probe": true,
         "math500": {
           "ci_high": 0.17,
           "ci_low": 0.05,
@@ -4995,6 +6753,7 @@
           "wilson_ci_low": 0.062542
         },
         "n_seeds": 1,
+        "scope_note": "Restricted leading prefix (150 GSM8K + 100 MATH-500 vs full 300 + 200; level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)",
         "seeds": [
           42
         ]
@@ -5013,6 +6772,7 @@
           "wilson_ci_high": 0.7213,
           "wilson_ci_low": 0.639925
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.836667,
           "ci_low": 0.743333,
@@ -5026,6 +6786,7 @@
           "wilson_ci_high": 0.832278,
           "wilson_ci_low": 0.740389
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.59,
           "ci_low": 0.45,
@@ -5040,6 +6801,7 @@
           "wilson_ci_low": 0.451038
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5058,6 +6820,7 @@
           "wilson_ci_high": 0.647866,
           "wilson_ci_low": 0.562518
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.786667,
           "ci_low": 0.686667,
@@ -5071,6 +6834,7 @@
           "wilson_ci_high": 0.783288,
           "wilson_ci_low": 0.68406
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.48,
           "ci_low": 0.345,
@@ -5085,6 +6849,7 @@
           "wilson_ci_low": 0.344157
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5105,6 +6870,7 @@
           "wilson_ci_high": 0.485808,
           "wilson_ci_low": 0.399076
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.563333,
           "ci_low": 0.45,
@@ -5118,6 +6884,7 @@
           "wilson_ci_high": 0.562798,
           "wilson_ci_low": 0.450367
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.41,
           "ci_low": 0.28,
@@ -5132,6 +6899,7 @@
           "wilson_ci_low": 0.282598
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5150,6 +6918,7 @@
           "wilson_ci_high": 0.143452,
           "wilson_ci_low": 0.068655
         },
+        "eval_scope": "restricted_prefix",
         "gsm8k": {
           "ci_high": 0.08,
           "ci_low": 0.013333,
@@ -5163,6 +6932,7 @@
           "wilson_ci_high": 0.093186,
           "wilson_ci_low": 0.022787
         },
+        "is_cliff_probe": true,
         "math500": {
           "ci_high": 0.26,
           "ci_low": 0.11,
@@ -5177,6 +6947,7 @@
           "wilson_ci_low": 0.117002
         },
         "n_seeds": 1,
+        "scope_note": "Restricted leading prefix (150 GSM8K + 100 MATH-500 vs full 300 + 200; level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)",
         "seeds": [
           42
         ]
@@ -5195,6 +6966,7 @@
           "wilson_ci_high": 0.678924,
           "wilson_ci_low": 0.594972
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.796667,
           "ci_low": 0.7,
@@ -5208,6 +6980,7 @@
           "wilson_ci_high": 0.79563,
           "wilson_ci_low": 0.698048
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.54,
           "ci_low": 0.4,
@@ -5222,6 +6995,7 @@
           "wilson_ci_low": 0.402048
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5240,6 +7014,7 @@
           "wilson_ci_high": 0.66536,
           "wilson_ci_low": 0.580749
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.776667,
           "ci_low": 0.673333,
@@ -5253,6 +7028,7 @@
           "wilson_ci_high": 0.773994,
           "wilson_ci_low": 0.673607
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.54,
           "ci_low": 0.4,
@@ -5267,6 +7043,7 @@
           "wilson_ci_low": 0.402048
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5287,6 +7064,7 @@
           "wilson_ci_high": 0.483803,
           "wilson_ci_low": 0.397112
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.576667,
           "ci_low": 0.463333,
@@ -5300,6 +7078,7 @@
           "wilson_ci_high": 0.575923,
           "wilson_ci_low": 0.463571
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.385,
           "ci_low": 0.255,
@@ -5314,6 +7093,7 @@
           "wilson_ci_low": 0.259265
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5332,6 +7112,7 @@
           "wilson_ci_high": 0.192912,
           "wilson_ci_low": 0.105863
         },
+        "eval_scope": "restricted_prefix",
         "gsm8k": {
           "ci_high": 0.226667,
           "ci_low": 0.113333,
@@ -5345,6 +7126,7 @@
           "wilson_ci_high": 0.234466,
           "wilson_ci_low": 0.115514
         },
+        "is_cliff_probe": true,
         "math500": {
           "ci_high": 0.18,
           "ci_low": 0.05,
@@ -5359,6 +7141,7 @@
           "wilson_ci_low": 0.062542
         },
         "n_seeds": 1,
+        "scope_note": "Restricted leading prefix (150 GSM8K + 100 MATH-500 vs full 300 + 200; level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)",
         "seeds": [
           42
         ]
@@ -5377,6 +7160,7 @@
           "wilson_ci_high": 0.678924,
           "wilson_ci_low": 0.594972
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.8,
           "ci_low": 0.703333,
@@ -5390,6 +7174,7 @@
           "wilson_ci_high": 0.798706,
           "wilson_ci_low": 0.701555
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.535,
           "ci_low": 0.4,
@@ -5404,6 +7189,7 @@
           "wilson_ci_low": 0.397186
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5422,6 +7208,7 @@
           "wilson_ci_high": 0.634218,
           "wilson_ci_low": 0.54838
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.746667,
           "ci_low": 0.64,
@@ -5435,6 +7222,7 @@
           "wilson_ci_high": 0.742794,
           "wilson_ci_low": 0.638984
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.51,
           "ci_low": 0.37,
@@ -5449,6 +7237,7 @@
           "wilson_ci_low": 0.372978
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5469,6 +7258,7 @@
           "wilson_ci_high": 0.298094,
           "wilson_ci_low": 0.221596
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.32,
           "ci_low": 0.22,
@@ -5482,6 +7272,7 @@
           "wilson_ci_high": 0.322912,
           "wilson_ci_low": 0.222904
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.3,
           "ci_low": 0.185,
@@ -5496,6 +7287,7 @@
           "wilson_ci_low": 0.186066
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5514,6 +7306,7 @@
           "wilson_ci_high": 0.022306,
           "wilson_ci_low": 0.000706
         },
+        "eval_scope": "restricted_prefix",
         "gsm8k": {
           "ci_high": 0.0,
           "ci_low": 0.0,
@@ -5527,6 +7320,7 @@
           "wilson_ci_high": 0.02497,
           "wilson_ci_low": 0.0
         },
+        "is_cliff_probe": true,
         "math500": {
           "ci_high": 0.03,
           "ci_low": 0.0,
@@ -5541,6 +7335,7 @@
           "wilson_ci_low": 0.001767
         },
         "n_seeds": 1,
+        "scope_note": "Restricted leading prefix (150 GSM8K + 100 MATH-500 vs full 300 + 200; level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)",
         "seeds": [
           42
         ]
@@ -5559,6 +7354,7 @@
           "wilson_ci_high": 0.669239,
           "wilson_ci_low": 0.584809
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.78,
           "ci_low": 0.68,
@@ -5572,6 +7368,7 @@
           "wilson_ci_high": 0.777096,
           "wilson_ci_low": 0.677088
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.545,
           "ci_low": 0.405,
@@ -5586,6 +7383,7 @@
           "wilson_ci_low": 0.406916
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5604,6 +7402,7 @@
           "wilson_ci_high": 0.630312,
           "wilson_ci_low": 0.544347
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.74,
           "ci_low": 0.633333,
@@ -5617,6 +7416,7 @@
           "wilson_ci_high": 0.736516,
           "wilson_ci_low": 0.632098
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.51,
           "ci_low": 0.37,
@@ -5631,6 +7431,7 @@
           "wilson_ci_low": 0.372978
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5651,6 +7452,7 @@
           "wilson_ci_high": 0.283505,
           "wilson_ci_low": 0.208399
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.323333,
           "ci_low": 0.223333,
@@ -5664,6 +7466,7 @@
           "wilson_ci_high": 0.326393,
           "wilson_ci_low": 0.226006
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.255,
           "ci_low": 0.145,
@@ -5678,6 +7481,7 @@
           "wilson_ci_low": 0.150452
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5696,6 +7500,7 @@
           "wilson_ci_high": 0.051362,
           "wilson_ci_low": 0.011045
         },
+        "eval_scope": "restricted_prefix",
         "gsm8k": {
           "ci_high": 0.066667,
           "ci_low": 0.006667,
@@ -5709,6 +7514,7 @@
           "wilson_ci_high": 0.075652,
           "wilson_ci_low": 0.01432
         },
+        "is_cliff_probe": true,
         "math500": {
           "ci_high": 0.03,
           "ci_low": 0.0,
@@ -5723,6 +7529,7 @@
           "wilson_ci_low": 0.001767
         },
         "n_seeds": 1,
+        "scope_note": "Restricted leading prefix (150 GSM8K + 100 MATH-500 vs full 300 + 200; level-ordered MATH-500 prefix covers easier Levels 1-3 only and excludes Levels 4-5)",
         "seeds": [
           42
         ]
@@ -5741,6 +7548,7 @@
           "wilson_ci_high": 0.655649,
           "wilson_ci_low": 0.570613
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.856667,
           "ci_low": 0.766667,
@@ -5754,6 +7562,7 @@
           "wilson_ci_high": 0.853363,
           "wilson_ci_low": 0.765381
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.38,
           "ci_low": 0.25,
@@ -5768,6 +7577,7 @@
           "wilson_ci_low": 0.254623
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]
@@ -5786,6 +7596,7 @@
           "wilson_ci_high": 0.614658,
           "wilson_ci_low": 0.528244
         },
+        "eval_scope": "full",
         "gsm8k": {
           "ci_high": 0.826667,
           "ci_low": 0.733333,
@@ -5799,6 +7610,7 @@
           "wilson_ci_high": 0.823173,
           "wilson_ci_low": 0.729747
         },
+        "is_cliff_probe": false,
         "math500": {
           "ci_high": 0.32,
           "ci_low": 0.2,
@@ -5813,6 +7625,7 @@
           "wilson_ci_low": 0.204138
         },
         "n_seeds": 1,
+        "scope_note": "Full evaluation split (300 GSM8K + 200 MATH-500)",
         "seeds": [
           42
         ]

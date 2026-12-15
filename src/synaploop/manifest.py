@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -225,6 +226,19 @@ def write_run_manifest(path: str | Path, payload: Dict[str, Any]) -> Path:
     return out_path
 
 
+def _is_scratch_probe_path(fpath: Path, root: Optional[Path] = None) -> bool:
+    """Return True if fpath lies under a runs/probes/scratch (or probes/scratch) diagnostic directory."""
+    if root is not None:
+        try:
+            rel_parts = fpath.relative_to(root).parts
+            if any(rel_parts[i : i + 2] == ("probes", "scratch") for i in range(len(rel_parts) - 1)):
+                return True
+        except ValueError:
+            pass
+    parts = fpath.parts
+    return any(parts[i : i + 3] == ("runs", "probes", "scratch") for i in range(max(0, len(parts) - 2)))
+
+
 def load_all_manifests(results_dir: str | Path) -> List[Dict[str, Any]]:
     """Recursively load all run manifest JSON files under results_dir."""
     root = Path(results_dir)
@@ -244,6 +258,8 @@ def load_all_manifests(results_dir: str | Path) -> List[Dict[str, Any]]:
         if fpath.name in skip_names:
             continue
         if fpath.name.endswith(".partial.json") or fpath.name.endswith(".tmp"):
+            continue
+        if _is_scratch_probe_path(fpath, root):
             continue
         try:
             data = json.loads(fpath.read_text(encoding="utf-8"))
@@ -273,6 +289,7 @@ def generate_sha256_manifest(
                 or fpath.name == "cu_budget_ledger.jsonl"
                 or fpath.name.endswith(".partial.json")
                 or fpath.name.endswith(".tmp")
+                or _is_scratch_probe_path(fpath, root)
             ):
                 continue
             rel = fpath.relative_to(root).as_posix()
@@ -305,40 +322,99 @@ def _normalize_gpu_tier_label(raw: Any) -> str:
     return "OTHER"
 
 
+def _nonneg_wall(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    val = float(value)
+    return val if (math.isfinite(val) and val >= 0.0) else 0.0
+
+
+def _extract_eval_dataset_wall_seconds(manifest: Dict[str, Any]) -> float:
+    """Sum disjoint per-(K, dataset) evaluation wall_seconds without double-counting."""
+    metrics = manifest.get("metrics")
+    by_k = metrics.get("by_k") if isinstance(metrics, dict) else None
+    if not isinstance(by_k, dict):
+        return 0.0
+    total = 0.0
+    for ent in by_k.values():
+        if not isinstance(ent, dict):
+            continue
+        sub_sum = 0.0
+        has_sub_wall = False
+        for sub in ent.values():
+            if isinstance(sub, dict) and "wall_seconds" in sub:
+                has_sub_wall = True
+                sub_sum += _nonneg_wall(sub.get("wall_seconds"))
+        if has_sub_wall:
+            total += sub_sum
+        elif "wall_seconds" in ent:
+            total += _nonneg_wall(ent.get("wall_seconds"))
+    return round(total, 2)
+
+
 def summarize_compute_gpu_hours(manifests: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute neutral wall-time and GPU-hour totals strictly from run manifests (zero CU/lease telemetry)."""
-    total_wall = 0.0
-    by_stage: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"run_count": 0, "wall_seconds": 0.0})
-    by_gpu: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"run_count": 0, "wall_seconds": 0.0})
+    """Compute auditable lower-bound wall-time and GPU-hour summaries strictly from run manifests.
+
+    Top-level manifest ``wall_seconds`` can reflect only the final resumed burst, so this
+    summary never labels values as complete totals; each run contributes
+    ``max(final_burst_wall_seconds, eval_dataset_wall_seconds)`` to prevent double-counting.
+    """
+    total_final_burst = 0.0
+    total_eval_ds = 0.0
+    total_lower_bound = 0.0
+
+    def _new_bucket() -> Dict[str, Any]:
+        return {
+            "run_count": 0,
+            "final_burst_wall_seconds": 0.0,
+            "eval_dataset_wall_seconds": 0.0,
+            "auditable_lower_bound_wall_seconds": 0.0,
+        }
+
+    by_stage: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+    by_gpu: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
 
     for m in manifests:
-        raw_wall = m.get("wall_seconds", 0.0)
-        wall = float(raw_wall) if isinstance(raw_wall, (int, float)) and not isinstance(raw_wall, bool) and raw_wall >= 0 else 0.0
+        fb_wall = round(_nonneg_wall(m.get("wall_seconds")), 2)
+        ed_wall = _extract_eval_dataset_wall_seconds(m)
+        lb_wall = round(max(fb_wall, ed_wall), 2)
         stage = str(m.get("stage", "unknown") or "unknown").strip().lower() or "unknown"
         hw = m.get("hardware") if isinstance(m.get("hardware"), dict) else {}
         gpu_raw = hw.get("gpu_name") or hw.get("device_name") or hw.get("gpu") or hw.get("device")
         gpu_tier = _normalize_gpu_tier_label(gpu_raw)
 
-        total_wall += wall
-        by_stage[stage]["run_count"] += 1
-        by_stage[stage]["wall_seconds"] += wall
-        by_gpu[gpu_tier]["run_count"] += 1
-        by_gpu[gpu_tier]["wall_seconds"] += wall
+        total_final_burst += fb_wall
+        total_eval_ds += ed_wall
+        total_lower_bound += lb_wall
+        for bucket in (by_stage[stage], by_gpu[gpu_tier]):
+            bucket["run_count"] += 1
+            bucket["final_burst_wall_seconds"] += fb_wall
+            bucket["eval_dataset_wall_seconds"] += ed_wall
+            bucket["auditable_lower_bound_wall_seconds"] += lb_wall
 
     def _finalize(buckets: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         return {
             k: {
                 "run_count": int(v["run_count"]),
-                "wall_seconds": round(float(v["wall_seconds"]), 2),
-                "gpu_hours": round(float(v["wall_seconds"]) / 3600.0, 4),
+                "auditable_lower_bound_wall_seconds": round(float(v["auditable_lower_bound_wall_seconds"]), 2),
+                "auditable_lower_bound_gpu_hours": round(float(v["auditable_lower_bound_wall_seconds"]) / 3600.0, 4),
+                "final_burst_wall_seconds": round(float(v["final_burst_wall_seconds"]), 2),
+                "eval_dataset_wall_seconds": round(float(v["eval_dataset_wall_seconds"]), 2),
             }
             for k, v in sorted(buckets.items())
         }
 
     return {
+        "metric_kind": "auditable_lower_bound",
+        "double_counting_prevention": "per_run_max_of_final_burst_and_eval_dataset_wall_seconds",
+        "hardware_attribution": "final_burst_manifest_hardware_only",
         "total_runs": len(manifests),
-        "total_wall_seconds": round(total_wall, 2),
-        "total_gpu_hours": round(total_wall / 3600.0, 4),
+        "auditable_lower_bound_wall_seconds": round(total_lower_bound, 2),
+        "auditable_lower_bound_gpu_hours": round(total_lower_bound / 3600.0, 4),
+        "final_burst_wall_seconds": round(total_final_burst, 2),
+        "final_burst_gpu_hours": round(total_final_burst / 3600.0, 4),
+        "eval_dataset_wall_seconds": round(total_eval_ds, 2),
+        "eval_dataset_gpu_hours": round(total_eval_ds / 3600.0, 4),
         "by_stage": _finalize(by_stage),
         "by_gpu_tier": _finalize(by_gpu),
     }
@@ -799,8 +875,10 @@ def evaluate_kill_criteria(
     if probe_path.is_file():
         try:
             pdata = json.loads(probe_path.read_text(encoding="utf-8"))
+            if isinstance(pdata, dict) and pdata.get("mode") == "scratch_probe":
+                pdata = {}
             for item in pdata.get("probes", []):
-                if not isinstance(item, dict):
+                if not isinstance(item, dict) or item.get("scratch_diagnostic") is True:
                     continue
                 p_task = str(item.get("task", "unknown") or "unknown").strip().lower()
                 p_arm = str(item.get("arm", "unknown") or "unknown").strip().lower()
