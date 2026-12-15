@@ -15,19 +15,21 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import hashlib
 import inspect
 import json
 import math
+import os
 from pathlib import Path
 import random
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import ConcatDataset, DataLoader
+from torch.utils.data import ConcatDataset, DataLoader, Sampler
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
@@ -40,6 +42,491 @@ from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # no
 
 
 GPU_CU_PER_HOUR = {"H100": 18.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
+RESUME_CHECKPOINT_FORMAT_VERSION = 2
+
+
+class CheckpointResumeError(RuntimeError):
+    """Raised when a Track 1 checkpoint is corrupt, incompatible, or lacks exact resume state."""
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _derive_uint63_seed(namespace: str, *parts: Any) -> int:
+    key = ":".join([namespace, *(str(p) for p in parts)]).encode("utf-8")
+    digest = hashlib.sha256(key).digest()
+    return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
+
+
+class _ResumableShuffledBatchSampler(Sampler[List[int]]):
+    """Deterministic per-epoch shuffled batch sampler supporting exact mid-epoch resume.
+
+    Generates each epoch's uniform permutation without replacement using a dedicated
+    per-epoch ``torch.Generator`` seeded from ``(seed, epoch)`` with ``drop_last=True``.
+    Tracking resume position from completed optimizer steps avoids drift from
+    ``DataLoader`` worker prefetching when ``num_workers > 0``.
+    """
+
+    SAMPLER_ID = "resumable_shuffled_v1"
+
+    def __init__(
+        self,
+        dataset_size: int,
+        batch_size: int,
+        seed: int,
+        *,
+        epoch: int = 0,
+        batch_in_epoch: int = 0,
+        drop_last: bool = True,
+    ) -> None:
+        if not _is_strict_int(dataset_size) or dataset_size <= 0:
+            raise ValueError(f"dataset_size must be a positive int, got {dataset_size!r}")
+        if not _is_strict_int(batch_size) or batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive int, got {batch_size!r}")
+        if not drop_last:
+            raise ValueError("_ResumableShuffledBatchSampler requires drop_last=True")
+        self.dataset_size = int(dataset_size)
+        self.batch_size = int(batch_size)
+        self.seed = int(seed)
+        self.drop_last = True
+        self.batches_per_epoch = self.dataset_size // self.batch_size
+        if self.batches_per_epoch <= 0:
+            raise ValueError(
+                f"Training dataset size ({self.dataset_size}) must be >= batch_size ({self.batch_size}) "
+                f"when drop_last=True."
+            )
+        self._next_epoch = 0
+        self._next_batch_in_epoch = 0
+        self.set_position(epoch=epoch, batch_in_epoch=batch_in_epoch)
+
+    def epoch_permutation(self, epoch: int) -> List[int]:
+        if not _is_strict_int(epoch) or epoch < 0:
+            raise ValueError(f"epoch must be a non-negative int, got {epoch!r}")
+        gen = torch.Generator()
+        gen.manual_seed(_derive_uint63_seed("synaploop-track1-shuffle-v1", self.seed, epoch))
+        return torch.randperm(self.dataset_size, generator=gen).tolist()
+
+    def set_position(self, *, epoch: int, batch_in_epoch: int) -> None:
+        if not _is_strict_int(epoch) or epoch < 0:
+            raise ValueError(f"epoch must be a non-negative int, got {epoch!r}")
+        if not _is_strict_int(batch_in_epoch) or not (0 <= batch_in_epoch < self.batches_per_epoch):
+            raise ValueError(
+                f"batch_in_epoch must be in [0, {self.batches_per_epoch}), got {batch_in_epoch!r}"
+            )
+        self._next_epoch = int(epoch)
+        self._next_batch_in_epoch = int(batch_in_epoch)
+
+    def state_for_completed_steps(self, completed_steps: int) -> Dict[str, Any]:
+        if not _is_strict_int(completed_steps) or completed_steps < 0:
+            raise ValueError(f"completed_steps must be a non-negative int, got {completed_steps!r}")
+        epoch, batch_in_epoch = divmod(int(completed_steps), self.batches_per_epoch)
+        return {
+            "sampler": self.SAMPLER_ID,
+            "seed": self.seed,
+            "dataset_size": self.dataset_size,
+            "batch_size": self.batch_size,
+            "drop_last": True,
+            "batches_per_epoch": self.batches_per_epoch,
+            "epoch": epoch,
+            "batch_in_epoch": batch_in_epoch,
+            "consumed_batches": int(completed_steps),
+        }
+
+    def validate_state_dict(self, state: Any, *, expected_step: int) -> Tuple[int, int]:
+        if not isinstance(state, Mapping):
+            raise CheckpointResumeError(
+                f"Invalid data_iter_state: expected mapping, got {type(state).__name__}"
+            )
+        if state.get("sampler") != self.SAMPLER_ID:
+            raise CheckpointResumeError(
+                f"Unsupported data_iter_state sampler={state.get('sampler')!r} (expected {self.SAMPLER_ID!r})"
+            )
+        if state.get("drop_last") is not True:
+            raise CheckpointResumeError(
+                f"Incompatible data_iter_state drop_last={state.get('drop_last')!r} (expected True)"
+            )
+        for field_name, expected_val in (
+            ("seed", self.seed),
+            ("dataset_size", self.dataset_size),
+            ("batch_size", self.batch_size),
+            ("batches_per_epoch", self.batches_per_epoch),
+        ):
+            val = state.get(field_name)
+            if not _is_strict_int(val) or int(val) != expected_val:
+                raise CheckpointResumeError(
+                    f"Incompatible data_iter_state {field_name}={val!r} (expected {expected_val})"
+                )
+        epoch = state.get("epoch")
+        batch_in_epoch = state.get("batch_in_epoch")
+        consumed = state.get("consumed_batches")
+        if not _is_strict_int(epoch) or epoch < 0:
+            raise CheckpointResumeError(f"Invalid data_iter_state epoch={epoch!r}")
+        if not _is_strict_int(batch_in_epoch) or not (0 <= batch_in_epoch < self.batches_per_epoch):
+            raise CheckpointResumeError(
+                f"Invalid data_iter_state batch_in_epoch={batch_in_epoch!r} "
+                f"(expected 0 <= batch_in_epoch < {self.batches_per_epoch})"
+            )
+        if not _is_strict_int(consumed) or int(consumed) != expected_step:
+            raise CheckpointResumeError(
+                f"Inconsistent data_iter_state consumed_batches={consumed!r} (expected {expected_step})"
+            )
+        if epoch * self.batches_per_epoch + batch_in_epoch != expected_step:
+            raise CheckpointResumeError(
+                f"Inconsistent data_iter_state position: epoch={epoch} * batches_per_epoch={self.batches_per_epoch} "
+                f"+ batch_in_epoch={batch_in_epoch} != step={expected_step}"
+            )
+        return int(epoch), int(batch_in_epoch)
+
+    def load_state_dict(self, state: Any, *, expected_step: int) -> None:
+        epoch, batch_in_epoch = self.validate_state_dict(state, expected_step=expected_step)
+        self.set_position(epoch=epoch, batch_in_epoch=batch_in_epoch)
+
+    def __iter__(self) -> Iterator[List[int]]:
+        epoch = self._next_epoch
+        start_batch = self._next_batch_in_epoch
+        self._next_epoch = epoch + 1
+        self._next_batch_in_epoch = 0
+        perm = self.epoch_permutation(epoch)
+        for b in range(start_batch, self.batches_per_epoch):
+            lo = b * self.batch_size
+            yield perm[lo : lo + self.batch_size]
+
+    def __len__(self) -> int:
+        return self.batches_per_epoch - self._next_batch_in_epoch
+
+
+def _make_train_dataloader(
+    train_ds: Any,
+    *,
+    batch_size: int,
+    seed: int,
+    num_workers: int,
+    pin_memory: bool,
+) -> Tuple[DataLoader, _ResumableShuffledBatchSampler]:
+    batch_sampler = _ResumableShuffledBatchSampler(
+        dataset_size=len(train_ds),
+        batch_size=batch_size,
+        seed=seed,
+        drop_last=True,
+    )
+    loader_generator = torch.Generator()
+    loader_generator.manual_seed(_derive_uint63_seed("synaploop-track1-loader-v1", seed))
+    loader = DataLoader(
+        train_ds,
+        batch_sampler=batch_sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        generator=loader_generator,
+    )
+    return loader, batch_sampler
+
+
+def _capture_rng_state(device: torch.device) -> Dict[str, Any]:
+    cuda_states = (
+        [s.detach().to(device="cpu", dtype=torch.uint8).clone() for s in torch.cuda.get_rng_state_all()]
+        if device.type == "cuda" and torch.cuda.is_available()
+        else None
+    )
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch_cpu": torch.get_rng_state().detach().to(device="cpu", dtype=torch.uint8).clone(),
+        "torch_cuda_all": cuda_states,
+    }
+
+
+def _validate_uint8_1d_tensor(val: Any, label: str) -> torch.Tensor:
+    if not isinstance(val, torch.Tensor) or val.dtype != torch.uint8 or val.ndim != 1:
+        extra = f" (dtype={val.dtype}, ndim={val.ndim})" if isinstance(val, torch.Tensor) else ""
+        raise CheckpointResumeError(
+            f"Corrupt {label}: expected 1D uint8 torch.Tensor, got {type(val).__name__}{extra}"
+        )
+    return val.detach().to(device="cpu", dtype=torch.uint8)
+
+
+def _validate_and_normalize_rng_state(
+    rng_state: Any,
+    device: torch.device,
+    *,
+    require_cuda_rng: bool = True,
+) -> Tuple[Any, Any, torch.Tensor, Optional[List[torch.Tensor]]]:
+    if not isinstance(rng_state, Mapping):
+        raise CheckpointResumeError(
+            f"Corrupt rng_state: expected mapping, got {type(rng_state).__name__}"
+        )
+    for key in ("python", "numpy", "torch_cpu"):
+        if key not in rng_state or rng_state[key] is None:
+            raise CheckpointResumeError(f"Corrupt rng_state: missing {key!r}")
+
+    py_state = rng_state["python"]
+    try:
+        random.Random().setstate(py_state)
+    except Exception as exc:
+        raise CheckpointResumeError(f"Corrupt rng_state['python']: {exc}") from exc
+
+    np_state = rng_state["numpy"]
+    try:
+        np.random.RandomState().set_state(np_state)
+    except Exception as exc:
+        raise CheckpointResumeError(f"Corrupt rng_state['numpy']: {exc}") from exc
+
+    torch_cpu = _validate_uint8_1d_tensor(rng_state["torch_cpu"], "rng_state['torch_cpu']")
+    expected_cpu_len = torch.get_rng_state().numel()
+    if torch_cpu.numel() != expected_cpu_len:
+        raise CheckpointResumeError(
+            f"Corrupt rng_state['torch_cpu']: length {torch_cpu.numel()} != expected {expected_cpu_len}"
+        )
+
+    cuda_states: Optional[List[torch.Tensor]] = None
+    if device.type == "cuda" and torch.cuda.is_available():
+        raw_cuda = rng_state.get("torch_cuda_all")
+        if raw_cuda is None and not require_cuda_rng:
+            cuda_states = None
+        elif not isinstance(raw_cuda, (list, tuple)) or len(raw_cuda) != torch.cuda.device_count():
+            raise CheckpointResumeError(
+                f"Checkpoint lacks matching CUDA RNG state for exact CUDA resume "
+                f"(expected {torch.cuda.device_count()} device state(s), got {type(raw_cuda).__name__})"
+            )
+        else:
+            cuda_states = [
+                _validate_uint8_1d_tensor(st, f"rng_state['torch_cuda_all'][{idx}]")
+                for idx, st in enumerate(raw_cuda)
+            ]
+    return py_state, np_state, torch_cpu, cuda_states
+
+
+def _apply_validated_rng_state(
+    validated: Tuple[Any, Any, torch.Tensor, Optional[List[torch.Tensor]]],
+) -> None:
+    py_state, np_state, torch_cpu, cuda_states = validated
+    try:
+        random.setstate(py_state)
+        np.random.set_state(np_state)
+        torch.set_rng_state(torch_cpu)
+        if cuda_states is not None:
+            torch.cuda.set_rng_state_all(cuda_states)
+    except Exception as exc:
+        raise CheckpointResumeError(f"Failed to restore RNG state: {exc}") from exc
+
+
+def _restore_rng_state(rng_state: Any, device: torch.device, *, require_cuda_rng: bool = True) -> None:
+    validated = _validate_and_normalize_rng_state(rng_state, device, require_cuda_rng=require_cuda_rng)
+    _apply_validated_rng_state(validated)
+
+
+def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        torch.save(payload, tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _build_midrun_checkpoint(
+    *,
+    completed_steps: int,
+    arm: str,
+    task: str,
+    seed: int,
+    cfg: Any,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    scheduler: Any,
+    scaler: Any,
+    use_scaler: bool,
+    depth_rng: random.Random,
+    batch_sampler: _ResumableShuffledBatchSampler,
+    device: torch.device,
+    amp_dtype: torch.dtype,
+    train_loss_history: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    return {
+        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
+        "step": int(completed_steps),
+        "arm": arm,
+        "task": task,
+        "seed": int(seed),
+        "device_type": device.type,
+        "amp_dtype": str(amp_dtype).replace("torch.", ""),
+        "use_scaler": bool(use_scaler),
+        "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict(),
+        "scaler_state_dict": scaler.state_dict() if use_scaler else None,
+        "depth_rng_state": depth_rng.getstate(),
+        "data_iter_state": batch_sampler.state_for_completed_steps(completed_steps),
+        "rng_state": _capture_rng_state(device),
+        "train_loss_history": list(train_loss_history),
+    }
+
+
+def _load_resume_checkpoint(
+    ckpt_path: Path,
+    *,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    scheduler: Any,
+    scaler: Any,
+    use_scaler: bool,
+    depth_rng: random.Random,
+    batch_sampler: _ResumableShuffledBatchSampler,
+    device: torch.device,
+    amp_dtype: torch.dtype,
+    expected_arm: str,
+    expected_task: str,
+    expected_seed: int,
+    total_steps: int,
+) -> Tuple[int, List[Dict[str, Any]]]:
+    try:
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise CheckpointResumeError(f"Corrupt or unreadable checkpoint {ckpt_path}: {exc}") from exc
+
+    if not isinstance(ckpt, Mapping):
+        raise CheckpointResumeError(
+            f"Corrupt checkpoint {ckpt_path}: expected dict, got {type(ckpt).__name__}"
+        )
+    if "model_state_dict" not in ckpt or not isinstance(ckpt["model_state_dict"], Mapping):
+        raise CheckpointResumeError(f"Corrupt checkpoint {ckpt_path}: missing valid 'model_state_dict'")
+    raw_step = ckpt.get("step")
+    if not _is_strict_int(raw_step):
+        raise CheckpointResumeError(f"Corrupt checkpoint {ckpt_path}: invalid 'step'={raw_step!r}")
+    start_step = int(raw_step)
+    if start_step < 0 or start_step > total_steps or (total_steps > 0 and start_step == 0):
+        raise CheckpointResumeError(
+            f"Corrupt or incompatible checkpoint {ckpt_path}: step={start_step} out of valid range for total_steps={total_steps}"
+        )
+
+    if "arm" in ckpt and ckpt["arm"] != expected_arm:
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} arm mismatch: checkpoint arm={ckpt['arm']!r}, expected {expected_arm!r}"
+        )
+    if "task" in ckpt and ckpt["task"] != expected_task:
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} task mismatch: checkpoint task={ckpt['task']!r}, expected {expected_task!r}"
+        )
+    if "seed" in ckpt and (not _is_strict_int(ckpt["seed"]) or int(ckpt["seed"]) != expected_seed):
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} seed mismatch: checkpoint seed={ckpt['seed']!r}, expected {expected_seed}"
+        )
+
+    raw_history = ckpt.get("train_loss_history", [])
+    if not isinstance(raw_history, list):
+        raise CheckpointResumeError(
+            f"Corrupt checkpoint {ckpt_path}: 'train_loss_history' must be a list, got {type(raw_history).__name__}"
+        )
+    train_loss_history = list(raw_history)
+
+    # Completed-training checkpoint (eval-burst resume): 0 training steps remain.
+    if start_step == total_steps:
+        validated_rng = None
+        if ckpt.get("rng_state") is not None:
+            validated_rng = _validate_and_normalize_rng_state(
+                ckpt["rng_state"], device, require_cuda_rng=False
+            )
+        try:
+            model.load_state_dict(ckpt["model_state_dict"])
+        except Exception as exc:
+            raise CheckpointResumeError(
+                f"Corrupt or incompatible model_state_dict in {ckpt_path}: {exc}"
+            ) from exc
+        if validated_rng is not None:
+            _apply_validated_rng_state(validated_rng)
+        return start_step, train_loss_history
+
+    # Mid-run training checkpoint: fail closed unless exact resume state is complete and consistent.
+    fmt_ver = ckpt.get("checkpoint_format_version")
+    required_keys = [
+        "optimizer_state_dict",
+        "scheduler_state_dict",
+        "depth_rng_state",
+        "data_iter_state",
+        "rng_state",
+    ]
+    if use_scaler:
+        required_keys.append("scaler_state_dict")
+    missing = [k for k in required_keys if k not in ckpt or ckpt[k] is None]
+
+    if fmt_ver is None or (_is_strict_int(fmt_ver) and int(fmt_ver) < RESUME_CHECKPOINT_FORMAT_VERSION):
+        detail = ", ".join(missing) if missing else f"checkpoint_format_version={fmt_ver!r}"
+        raise CheckpointResumeError(
+            f"Refusing to resume legacy/partial mid-run checkpoint {ckpt_path} at step "
+            f"{start_step}/{total_steps}: missing exact resume state ({detail})."
+        )
+    if not _is_strict_int(fmt_ver) or int(fmt_ver) != RESUME_CHECKPOINT_FORMAT_VERSION:
+        raise CheckpointResumeError(
+            f"Unsupported checkpoint_format_version={fmt_ver!r} in {ckpt_path} "
+            f"(expected {RESUME_CHECKPOINT_FORMAT_VERSION})."
+        )
+    if missing:
+        raise CheckpointResumeError(
+            f"Corrupt or partial v{RESUME_CHECKPOINT_FORMAT_VERSION} mid-run checkpoint {ckpt_path} "
+            f"at step {start_step}/{total_steps}: missing required state ({', '.join(missing)})."
+        )
+
+    ckpt_use_scaler = ckpt.get("use_scaler")
+    if not isinstance(ckpt_use_scaler, bool) or ckpt_use_scaler != bool(use_scaler):
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} scaler regime mismatch: checkpoint use_scaler={ckpt_use_scaler!r}, "
+            f"current use_scaler={bool(use_scaler)!r}."
+        )
+    if "device_type" in ckpt and ckpt["device_type"] != device.type:
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} device mismatch: checkpoint device_type={ckpt['device_type']!r}, "
+            f"current device_type={device.type!r}."
+        )
+    expected_amp = str(amp_dtype).replace("torch.", "")
+    if "amp_dtype" in ckpt and ckpt["amp_dtype"] != expected_amp:
+        raise CheckpointResumeError(
+            f"Checkpoint {ckpt_path} AMP dtype mismatch: checkpoint amp_dtype={ckpt['amp_dtype']!r}, "
+            f"current amp_dtype={expected_amp!r}."
+        )
+
+    # Pre-validate all replay/RNG/scaler payloads before mutating live training state.
+    epoch, batch_in_epoch = batch_sampler.validate_state_dict(ckpt["data_iter_state"], expected_step=start_step)
+    try:
+        random.Random().setstate(ckpt["depth_rng_state"])
+    except Exception as exc:
+        raise CheckpointResumeError(f"Corrupt depth_rng_state in {ckpt_path}: {exc}") from exc
+    validated_rng = _validate_and_normalize_rng_state(
+        ckpt["rng_state"], device, require_cuda_rng=True
+    )
+
+    if use_scaler:
+        scaler_sd = ckpt["scaler_state_dict"]
+        if not isinstance(scaler_sd, Mapping) or not scaler_sd:
+            raise CheckpointResumeError(
+                f"Corrupt or missing scaler_state_dict in {ckpt_path} while GradScaler is enabled."
+            )
+        try:
+            probe_scaler = torch.amp.GradScaler("cpu", enabled=True)
+            probe_scaler.load_state_dict(dict(scaler_sd))
+        except Exception as exc:
+            raise CheckpointResumeError(f"Corrupt scaler_state_dict in {ckpt_path}: {exc}") from exc
+
+    try:
+        model.load_state_dict(ckpt["model_state_dict"])
+        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+        if use_scaler:
+            scaler.load_state_dict(dict(ckpt["scaler_state_dict"]))
+    except Exception as exc:
+        raise CheckpointResumeError(f"Failed to restore model/optimizer/scheduler/scaler from {ckpt_path}: {exc}") from exc
+
+    batch_sampler.set_position(epoch=epoch, batch_in_epoch=batch_in_epoch)
+    depth_rng.setstate(ckpt["depth_rng_state"])
+    _apply_validated_rng_state(validated_rng)
+
+    return start_step, train_loss_history
 
 
 def _set_seed(seed: int) -> None:
@@ -507,45 +994,48 @@ def main(argv: Optional[List[str]] = None) -> int:
                 lr_lambda=lambda st: _lr_multiplier(st, args.steps, warmup_frac=0.05),
             )
 
-            # Optional resume from mid-run checkpoint
-            run_ckpt_path = ckpt_dir / f"{args.stage}_{args.task}_{arm}_seed{seed}.pt"
-            start_step = 0
-            train_loss_history: List[Dict[str, Any]] = []
-            if run_ckpt_path.is_file():
-                try:
-                    ckpt = torch.load(run_ckpt_path, map_location=device, weights_only=False)
-                    model.load_state_dict(ckpt["model_state_dict"])
-                    if "optimizer_state_dict" in ckpt:
-                        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-                    if "scheduler_state_dict" in ckpt:
-                        scheduler.load_state_dict(ckpt["scheduler_state_dict"])
-                    start_step = int(ckpt.get("step", 0))
-                    train_loss_history = list(ckpt.get("train_loss_history", []))
-                    print(f"[run_track1] Resumed {run_ckpt_path.name} at step {start_step}", flush=True)
-                except Exception as exc:
-                    print(f"[run_track1] Warning: failed to resume {run_ckpt_path.name}: {exc}", flush=True)
-                    start_step = 0
-
             train_model: torch.nn.Module = model
             if args.compile and device.type == "cuda":
                 # Eager SDPA FlashAttention + per-loop activation checkpointing is proven 1.42 s/step on A100
                 # with zero TorchDynamo dynamic-K recompilation stalls.
                 print("[run_track1] Using eager SDPA FlashAttention (skipping torch.compile for dynamic K).", flush=True)
 
-            train_loader = DataLoader(
+            train_loader, train_batch_sampler = _make_train_dataloader(
                 train_ds,
                 batch_size=args.batch_size,
-                shuffle=True,
-                drop_last=True,
+                seed=seed,
                 num_workers=args.num_workers if device.type == "cuda" else 0,
                 pin_memory=(device.type == "cuda"),
             )
-            train_iter = iter(train_loader)
             rng = random.Random(seed + 10007)
-
-            train_model.train()
             use_scaler = amp_enabled and amp_dtype == torch.float16
             scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+
+            # Optional resume from mid-run or completed checkpoint (fail closed on legacy/partial/corrupt mid-run ckpts)
+            run_ckpt_path = ckpt_dir / f"{args.stage}_{args.task}_{arm}_seed{seed}.pt"
+            start_step = 0
+            train_loss_history: List[Dict[str, Any]] = []
+            if run_ckpt_path.is_file():
+                start_step, train_loss_history = _load_resume_checkpoint(
+                    run_ckpt_path,
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    scaler=scaler,
+                    use_scaler=use_scaler,
+                    depth_rng=rng,
+                    batch_sampler=train_batch_sampler,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    expected_arm=arm,
+                    expected_task=args.task,
+                    expected_seed=seed,
+                    total_steps=args.steps,
+                )
+                print(f"[run_track1] Resumed {run_ckpt_path.name} at step {start_step}", flush=True)
+
+            train_iter: Optional[Any] = iter(train_loader) if start_step < args.steps else None
+            train_model.train()
             stopped_early_budget = False
             for step in range(start_step, args.steps):
                 try:
@@ -606,10 +1096,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     optimizer.step()
                 scheduler.step()
 
-                if (step + 1) % 50 == 0 or step == start_step or (step + 1) == args.steps:
+                record_loss = (step + 1) % 50 == 0 or step == 0 or (step + 1) == args.steps
+                if record_loss or step == start_step:
                     lr_now = float(scheduler.get_last_lr()[0])
                     loss_val = float(loss.item())
-                    train_loss_history.append({"step": step + 1, "loss": round(loss_val, 5), "lr": round(lr_now, 7)})
+                    if record_loss:
+                        train_loss_history.append({"step": step + 1, "loss": round(loss_val, 5), "lr": round(lr_now, 7)})
                     print(
                         f"  [{arm}/s{seed}] step {step+1}/{args.steps} loss={loss_val:.4f} lr={lr_now:.2e} "
                         f"elapsed={time.monotonic()-run_t0:.1f}s",
@@ -618,18 +1110,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
                 hit_budget = (step + 1) < args.steps and ((time.monotonic() - t_global) >= args.time_budget_sec)
                 if (args.ckpt_every > 0 and (step + 1) % args.ckpt_every == 0 and (step + 1) < args.steps) or hit_budget:
-                    torch.save(
-                        {
-                            "step": step + 1,
-                            "arm": arm,
-                            "task": args.task,
-                            "seed": seed,
-                            "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
-                            "model_state_dict": model.state_dict(),
-                            "optimizer_state_dict": optimizer.state_dict(),
-                            "scheduler_state_dict": scheduler.state_dict(),
-                            "train_loss_history": train_loss_history,
-                        },
+                    _atomic_torch_save(
+                        _build_midrun_checkpoint(
+                            completed_steps=step + 1,
+                            arm=arm,
+                            task=args.task,
+                            seed=seed,
+                            cfg=cfg,
+                            model=model,
+                            optimizer=optimizer,
+                            scheduler=scheduler,
+                            scaler=scaler,
+                            use_scaler=use_scaler,
+                            depth_rng=rng,
+                            batch_sampler=train_batch_sampler,
+                            device=device,
+                            amp_dtype=amp_dtype,
+                            train_loss_history=train_loss_history,
+                        ),
                         run_ckpt_path,
                     )
                     if hit_budget or (time.monotonic() - t_global) >= args.time_budget_sec:
@@ -645,14 +1143,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             # Always persist final trained weights before multi-K eval (in case eval exceeds remaining burst budget)
             if args.save_ckpt and start_step < args.steps:
-                torch.save(
+                _atomic_torch_save(
                     {
+                        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
                         "step": args.steps,
                         "arm": arm,
                         "task": args.task,
                         "seed": seed,
                         "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
                         "model_state_dict": model.state_dict(),
+                        "rng_state": _capture_rng_state(device),
                         "train_loss_history": train_loss_history,
                     },
                     run_ckpt_path,
@@ -665,7 +1165,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     return 0
 
             # Free training-only optimizer/compiled state before multi-K eval (prevents InfiLoop OOM on 16GB T4)
-            del optimizer, scheduler, train_model, train_loader, train_iter
+            del optimizer, scheduler, scaler, train_model, train_loader, train_batch_sampler, train_iter
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
@@ -730,8 +1230,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             est_cu = round(hw["cu_per_hour"] * (wall_sec / 3600.0), 4)
 
             if args.save_ckpt:
-                torch.save(
+                _atomic_torch_save(
                     {
+                        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
                         "step": args.steps,
                         "arm": arm,
                         "task": args.task,
