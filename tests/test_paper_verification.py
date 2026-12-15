@@ -1038,6 +1038,11 @@ def test_hardened_gfm_math_links_and_privacy_linter(tmp_path: Path) -> None:
         ("local_users_bare", "Path prefix /" + "Users/ is forbidden.\n"),
         ("gh_fine_pat", "Token " + "github_pat_" + "1234567890abcdef1234567890\n"),
         ("jwt", "Header " + "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".sig\n"),
+        ("audit_r2", "Hardened in " + "R" + "2 pass.\n"),
+        ("audit_council", "Checked by " + "R" + "2 Council.\n"),
+        ("audit_ticket_a", "Mitigates " + "P0" + "-A5 starvation.\n"),
+        ("audit_ticket_num", "Fixed per " + "P1" + "-3 review.\n"),
+        ("broker_file", "Loaded from " + "colab" + "_lease.py.\n"),
     ]
     for kind, content in priv_samples:
         errs = verify_mod.check_privacy_and_hygiene(content, f"{kind}.md")

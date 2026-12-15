@@ -616,7 +616,10 @@ def test_stage_a1_attempt1_and_retry1_coexist_with_stage_a4_taboo_by_bucket(
         assert "SYNAPLOOP (Attempt 1)" in svg, f"Missing Attempt 1 label in {stem}.svg"
         assert "SYNAPLOOP (Retry 1)" in svg, f"Missing Retry 1 label in {stem}.svg"
     fig4_svg = (figures_dir / "fig4_mechanistic_wf_phase.svg").read_text(encoding="utf-8")
-    assert "0 BT" in fig4_svg and "1–4 BT" in fig4_svg
+    assert "0 BT (Retry 1)" in fig4_svg and "1–4 BT (Retry 1)" in fig4_svg
+    fig1_svg = (figures_dir / "fig1_track1_depth_extrapolation.svg").read_text(encoding="utf-8")
+    assert "95% Bootstrap CIs" in fig1_svg
+    assert "95% Paired Bootstrap CIs" not in fig1_svg
 
     for stem, issues in overlap_reports.items():
         assert issues == [], f"Layout overlaps detected in {stem} (Attempt 1 + Retry 1 + probes): {issues}"
@@ -1022,6 +1025,8 @@ def test_fig1_panels_b_c_halted_by_early_kill_gate_when_both_attempts_fail(
     fig1_svg = (figures_dir / "fig1_track1_depth_extrapolation.svg").read_text(encoding="utf-8")
     assert fig1_svg.count("Halted by Pre-Registered Early Kill-Gate (Stage A1)") == 2
     assert "Pending Stage A2 Runs" not in fig1_svg
+    assert "95% Bootstrap CIs" in fig1_svg
+    assert "95% Paired Bootstrap CIs" not in fig1_svg
 
     fig2_svg = (figures_dir / "fig2_ablation_and_backtracking.svg").read_text(encoding="utf-8")
     assert "halted by Stage A1 Early Kill-Gate" in fig2_svg

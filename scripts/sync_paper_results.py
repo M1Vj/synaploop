@@ -94,7 +94,7 @@ FIGURE_SPECS: Dict[str, Tuple[str, str, str]] = {
         (
             "**Figure 1:** Track 1 out-of-distribution test-time depth extrapolation "
             "($K_{\\text{test}} \\in \\lbrace 4, 8, 16, 32, 64, 128 \\rbrace$ vs. $K_{\\text{train,max}} = 16$) "
-            "with 10,000-resample paired bootstrap 95% confidence bands. Panel (a) plots Stage A1 Sudoku-Extreme "
+            "with 10,000-resample bootstrap 95% confidence bands. Panel (a) plots Stage A1 Sudoku-Extreme "
             "(`seed=42`); Panels (b)–(c) report Random 3-SAT and $S_5$ status. "
             "Compiled deterministically from `results/runs/track1/*.json`."
         ),
@@ -1062,7 +1062,7 @@ def _build_backtrack_table(state: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_track2_table(state: Dict[str, Any]) -> str:
+def _build_track2_table(state: Dict[str, Any], *, paper_mode: bool = True) -> str:
     t2 = state["track2"]
     lines = [
         "| Arm (`4.20M` Params) | Seeds (Obs/Plan) | K=4 (GSM8K / MATH-500 / Comb) | "
@@ -1071,6 +1071,7 @@ def _build_track2_table(state: Dict[str, Any]) -> str:
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for arm_key, label, planned_seeds in TRACK2_ARMS:
+        display_label = label if paper_mode else re.sub(r"\s*\[\d+\]", "", label)
         k_map = t2.get(arm_key) or {}
         obs_seeds = max((int(v.get("n_seeds", 0)) for v in k_map.values() if isinstance(v, dict)), default=0)
         seed_str = f"{obs_seeds}/{planned_seeds}"
@@ -1093,7 +1094,7 @@ def _build_track2_table(state: Dict[str, Any]) -> str:
             delta_str = _fmt_pct(c16 - c8, signed=True)
         else:
             delta_str = "PENDING"
-        row_cells = [label, seed_str, *k_cells, delta_str]
+        row_cells = [display_label, seed_str, *k_cells, delta_str]
         lines.append("| " + " | ".join(_escape_table_cell(c) for c in row_cells) + " |")
     return "\n".join(lines)
 
@@ -1307,7 +1308,13 @@ def _build_mechanistic_probes_block(state: Dict[str, Any]) -> str:
 
 def _build_figure_block(block_id: str, state: Dict[str, Any]) -> str:
     fname, alt, caption = FIGURE_SPECS[block_id]
-    if block_id == "PAPER_FIG4":
+    if block_id == "PAPER_FIG2" and bool(state.get("stage_a2_halted", False)):
+        caption = (
+            "**Figure 2:** Panel (a) — Sudoku-Extreme accuracy at K=64 stratified by exact DLX backtrack count "
+            "(`0`, `1–4`, `≥5`). Panel (b) — Sudoku-Extreme arm comparison across $K \\in \\lbrace 16, 64, 128 \\rbrace$ "
+            "(Random 3-SAT $\\alpha_c = 4.26$ Anti-Hebbian Taboo ablations halted by Stage A1 Early Kill-Gate)."
+        )
+    elif block_id == "PAPER_FIG4":
         probes_file = state.get("probes") or {}
         has_bucket_taboo = any(
             isinstance(r, dict) and bool(r.get("taboo_by_bucket"))
@@ -1316,9 +1323,16 @@ def _build_figure_block(block_id: str, state: Dict[str, Any]) -> str:
         has_retry = RETRY_ARM_KEY in state["stage_a1"]
         extras: List[str] = []
         if has_retry:
-            extras.append("Overlays Stage A1 Attempt 1 and Bounded Diagnostic Retry 1 side-by-side without averaging.")
+            extras.append(
+                "Panels (b) and (d) overlay Stage A1 Attempt 1 and Bounded Diagnostic Retry 1 side-by-side without averaging; "
+                "Panels (a) and (c) plot Bounded Diagnostic Retry 1 trajectories (with Attempt 1's off-diagonal cosine scalar annotated in Panel (a))."
+            )
         if has_bucket_taboo:
-            extras.append("Panel (c) displays difficulty-stratified `taboo_by_bucket` curves (`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`.")
+            stage_note = "Retry 1 " if has_retry else ""
+            extras.append(
+                f"Panel (c) displays {stage_note}difficulty-stratified `taboo_by_bucket` curves "
+                "(`backtrack_0`, `backtrack_1_4`, `backtrack_ge5`) from `results/runs/probes/stage_a4_probes.json`."
+            )
         if extras:
             caption = caption + " " + " ".join(extras)
     if state["existing_figures"].get(fname, False):
@@ -1524,13 +1538,13 @@ def render_blocks(state: Dict[str, Any]) -> Dict[str, str]:
         "README_STATUS_BANNER": _build_status_banner(state, paper_mode=False),
         "README_STAGE_A1": _build_stage_a1_tables(state, include_titles=False),
         "README_KILL_CRITERIA": _build_kill_criteria_table(state, paper_mode=False),
-        "README_TRACK2_SUMMARY": _build_track2_table(state),
+        "README_TRACK2_SUMMARY": _build_track2_table(state, paper_mode=False),
         "PAPER_ABSTRACT_RESULTS": _build_paper_abstract_results(state),
         "PAPER_RESULTS_STATUS": _build_status_banner(state, paper_mode=True),
         "PAPER_STAGE_A1": _build_stage_a1_tables(state, include_titles=True),
         "PAPER_TRACK1_TABLE": _build_track1_multi_table(state),
         "PAPER_BACKTRACK_TABLE": _build_backtrack_table(state),
-        "PAPER_TRACK2_TABLE": _build_track2_table(state),
+        "PAPER_TRACK2_TABLE": _build_track2_table(state, paper_mode=True),
         "PAPER_MECHANISTIC_PROBES": _build_mechanistic_probes_block(state),
         "PAPER_KILL_CRITERIA": _build_kill_criteria_table(state, paper_mode=True),
         "PAPER_COMPUTE_SUMMARY": _build_compute_summary_table(state),

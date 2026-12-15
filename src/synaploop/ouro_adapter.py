@@ -465,20 +465,21 @@ class OuroSynapLoopWrapper(nn.Module):
         chunk_len: Optional[int] = None,
         use_weighted_exit: bool = False,
     ) -> Dict[str, Any]:
-        """Strictly causal Ouro forward with P0-A5, P1-A5, and P1-A6 guarantees.
+        """Strictly causal Ouro forward with late-step supervision, left-padded batch invariance, and chunked prefill.
 
-        - P0-A5: Bypasses OuroForCausalLM.compute_expected_logits() starvation; computes
-          answer-only shifted CE loss directly on last_hidden_state (or uniform average over
-          late UT steps k in {K-2, K-1} when late_step_supervision=True). Locks
-          use_weighted_exit=False at eval across K in {4, 8, 12, 16}.
-        - P1-A5: Passes attention_mask into UnifiedSynapLoopPlasticity.update() so left-padded
-          eval batches never pollute prefix sums, denominators, or W_f.
-        - P1-A6: Checkpoints plasticity.update() during training and chunks 5D causal_prefix
-          updates during eval prefill to cap VRAM < 1 GiB.
+        - Late-step direct supervision: Bypasses OuroForCausalLM.compute_expected_logits()
+          starvation; computes answer-only shifted CE loss directly on last_hidden_state (or
+          uniform average over late UT steps k in {K-2, K-1} when late_step_supervision=True).
+          Locks use_weighted_exit=False at eval across K in {4, 8, 12, 16}.
+        - Left-padded batch invariance: Passes attention_mask into
+          UnifiedSynapLoopPlasticity.update() so left-padded eval batches never pollute prefix
+          sums, denominators, or W_f.
+        - Memory-bounded chunked prefill: Checkpoints plasticity.update() during training and
+          chunks 5D causal_prefix updates during eval prefill to cap VRAM < 1 GiB.
         """
         if use_weighted_exit:
             raise ValueError(
-                "use_weighted_exit=True is forbidden by P0-A5 (starves late UT steps k>=4)."
+                "use_weighted_exit=True is forbidden (starves late UT steps k>=4)."
             )
 
         inner = self._get_inner_model()

@@ -1749,7 +1749,7 @@ def _plot_fig1_track1(
         )
 
     fig.suptitle(
-        "SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Paired Bootstrap CIs)",
+        "SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Bootstrap CIs)",
         fontsize=12.0,
         fontweight="bold",
     )
@@ -2187,7 +2187,7 @@ def _plot_fig3_track2_ouro(track2: Dict[str, Any], out_base: Path) -> Tuple[Path
             drop = v8 - v16
             if drop >= 3.0 and s16 > v16:
                 ax.annotate(
-                    f"Vanilla drop: −{drop:.1f} pp",
+                    f"Vanilla drop (K=8→16): −{drop:.1f} pp",
                     xy=(16, v16),
                     xytext=(12.2, max(y_lo + 4.5, v16 - 0.14 * (y_hi - y_lo))),
                     fontsize=7.5,
@@ -2439,8 +2439,15 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
         isinstance(v, dict) and bool(v.get("taboo_rate_by_step"))
         for v in bucket_taboo.values()
     )
+    taboo_lbl = _probe_arm_label(taboo_probe) if taboo_probe is not None else primary_lbl
     if has_bucket_curves:
-        ax_rank.set_title("(c) SVD Effective Rank & Bucketed Taboo Gate $s^{(k)}$", pad=9)
+        if taboo_lbl == primary_lbl:
+            ax_rank.set_title(f"(c) SVD Effective Rank & Bucketed Taboo Gate $s^{{(k)}}$ — {primary_lbl}", pad=9)
+        else:
+            ax_rank.set_title(
+                f"(c) SVD Effective Rank ({primary_lbl}) & Bucketed Taboo $s^{{(k)}}$ ({taboo_lbl})",
+                pad=9,
+            )
     else:
         ax_rank.set_title(f"(c) SVD Effective Rank & Taboo Gate $s^{{(k)}}$ — {primary_lbl}", pad=9)
 
@@ -2491,12 +2498,22 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             ax_t.spines["top"].set_visible(False)
             ax_t.spines["right"].set_color(OKABE_ITO["vermilion"])
             ax_t.spines["right"].set_linewidth(0.9)
+            taboo_stage_tag = (
+                "Retry 1"
+                if has_both_a1 and taboo_probe is retry_probe
+                else taboo_lbl.replace("SYNAPLOOP ", "").strip("()")
+            )
+            t_suffix = (
+                f" ({taboo_stage_tag})"
+                if taboo_stage_tag and taboo_stage_tag != "SYNAPLOOP"
+                else ""
+            )
             bucket_style_specs = [
-                ("backtrack_0", "Taboo $s^{(k)}$: 0 BT", OKABE_ITO["sky_blue"], ":", "o"),
-                ("backtrack_1_4", "Taboo $s^{(k)}$: 1–4 BT", OKABE_ITO["orange"], "--", "s"),
-                ("backtrack_ge5", "Taboo $s^{(k)}$: $\\geq$5 BT", OKABE_ITO["vermilion"], "-", "D"),
-                ("alpha_low", "Taboo $s^{(k)}$: $\\alpha$ low", OKABE_ITO["sky_blue"], ":", "o"),
-                ("alpha_critical", "Taboo $s^{(k)}$: $\\alpha_c$", OKABE_ITO["vermilion"], "--", "D"),
+                ("backtrack_0", f"Taboo $s^{{(k)}}$: 0 BT{t_suffix}", OKABE_ITO["sky_blue"], ":", "o"),
+                ("backtrack_1_4", f"Taboo $s^{{(k)}}$: 1–4 BT{t_suffix}", OKABE_ITO["orange"], "--", "s"),
+                ("backtrack_ge5", f"Taboo $s^{{(k)}}$: $\\geq$5 BT{t_suffix}", OKABE_ITO["vermilion"], "-", "D"),
+                ("alpha_low", f"Taboo $s^{{(k)}}$: $\\alpha$ low{t_suffix}", OKABE_ITO["sky_blue"], ":", "o"),
+                ("alpha_critical", f"Taboo $s^{{(k)}}$: $\\alpha_c${t_suffix}", OKABE_ITO["vermilion"], "--", "D"),
             ]
             t_max = 0.0
             for bkey, blbl, bcol, bls, bmk in bucket_style_specs:
@@ -2526,6 +2543,11 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             ax_t.spines["top"].set_visible(False)
             ax_t.spines["right"].set_color(OKABE_ITO["orange"])
             ax_t.spines["right"].set_linewidth(0.9)
+            t_label = (
+                f"Taboo Gate $s^{{(k)}}$ ({stage_tag})"
+                if stage_tag and stage_tag != "SYNAPLOOP"
+                else "Taboo Gate $s^{(k)}$"
+            )
             l2 = ax_t.plot(
                 np.arange(len(taboo)),
                 taboo,
@@ -2535,7 +2557,7 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 marker="s",
                 markersize=3.6,
                 markevery=max(1, len(taboo) // 16),
-                label="Taboo Gate $s^{(k)}$",
+                label=t_label,
                 zorder=3,
             )
             ax_t.set_ylabel("Mean Taboo Trigger $s^{(k)}$", color=OKABE_ITO["orange"])

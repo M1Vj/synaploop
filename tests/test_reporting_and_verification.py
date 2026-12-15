@@ -1,4 +1,4 @@
-"""Unit tests for GitHub Chromium MathJax P0 gates in sync_paper_results.py and verify_paper_numbers.py.
+"""Unit tests for GitHub Chromium MathJax and hygiene gates in sync_paper_results.py and verify_paper_numbers.py.
 
 Uses isolated tmp_path fixtures only (never modifies live repo docs/, README.md, PREREGISTRATION.md, or results/).
 """
@@ -93,7 +93,7 @@ def _make_clean_prereg_template() -> str:
         "```math\n"
         "\\lVert W_{f,g}^{(k)} \\rVert_F < \\rho_{\\max}\n"
         "```\n\n"
-        "Planned historical budget envelope: `240.4 CU` across 45-minute GPU leases.\n"
+        "Planned historical compute envelope: ~20 GPU-hours across resumable compute sessions.\n"
     )
 
 
@@ -320,13 +320,13 @@ def test_mathjax_gate_rejects_double_dollar_and_accepts_fenced_math() -> None:
     # 1. Standalone $$...$$ block must fail with actionable ```math guidance
     bad_block = "Intro text.\n\n$$\ny = x + 1\n$$\n"
     errs, _ = verify_mod.check_github_mathjax_gates(bad_block, "paper.md")
-    assert errs, "Expected standalone $$ display block to fail MathJax P0 gate"
+    assert errs, "Expected standalone $$ display block to fail MathJax gate"
     assert any("$$" in e and "```math" in e for e in errs)
 
     # 2. Inline $$...$$ token must fail with actionable ```math guidance
     bad_inline = "Equation $$y = x + 1$$ inline.\n"
     errs_inline, _ = verify_mod.check_github_mathjax_gates(bad_inline, "paper.md")
-    assert errs_inline, "Expected inline $$ token to fail MathJax P0 gate"
+    assert errs_inline, "Expected inline $$ token to fail MathJax gate"
     assert any("$$" in e and "```math" in e for e in errs_inline)
 
     # 3. Fenced ```math ... ``` block passes both MathJax gate and LaTeX check (1 span)
@@ -545,6 +545,26 @@ def test_sync_paper_results_emits_zero_dd_zero_operatorname_and_passes_mathjax_g
     assert bad_prereg["passed"] is False
     assert any("PREREGISTRATION.md" in e and "$$" in e for e in bad_prereg["errors"]), bad_prereg["errors"]
     assert any("PREREGISTRATION.md" in e and "\\operatorname" in e for e in bad_prereg["errors"]), bad_prereg["errors"]
+
+    # PREREGISTRATION.md must also fail on proprietary CU/GPU-lease wording and internal audit jargon
+    prereg_path.write_text(
+        orig_prereg
+        + "\nPlanned: `240.4 " + "CU` across 45-minute " + "GPU leases.\n"
+        + "Hardened via " + "R" + "2 " + "P0" + "-A5.\n",
+        encoding="utf-8",
+    )
+    bad_prereg_hygiene = verify_mod.verify_repository(
+        paper_path=paper_path,
+        readme_path=readme_path,
+        results_dir=results_dir,
+        figures_dir=figures_dir,
+        strict=True,
+        n_resamples=200,
+    )
+    assert bad_prereg_hygiene["passed"] is False
+    assert any("PREREGISTRATION.md" in e and "CU" in e for e in bad_prereg_hygiene["errors"]), bad_prereg_hygiene["errors"]
+    assert any("PREREGISTRATION.md" in e and "GPU lease" in e for e in bad_prereg_hygiene["errors"]), bad_prereg_hygiene["errors"]
+    assert any("PREREGISTRATION.md" in e and "internal audit/council" in e for e in bad_prereg_hygiene["errors"]), bad_prereg_hygiene["errors"]
 
     # When PREREGISTRATION.md is absent, verifier skips it cleanly
     prereg_path.unlink()

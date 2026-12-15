@@ -1,4 +1,4 @@
-"""Mandatory Property Tests #6-#8 + R2 Council Gates (P0-A5, P1-A5, P1-A6): Causal Track 2."""
+"""Mandatory Property Tests #6-#8 and Causal Track-2 Invariance & Memory Gates."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _activate_adapter_g_out(wrapper: OuroSynapLoopWrapper, seed: int = 123) -> N
 
 
 # ---------------------------------------------------------------------------
-# Property Test 6: Strict Causal No-Future-Leakage Across All Cutoffs (P0-A1)
+# Property Test 6: Strict Causal No-Future-Leakage Across All Cutoffs
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -54,7 +54,7 @@ def test_causal_no_future_leakage(adapter_type: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Property Test 7: Teacher-Forced vs Prefill + seq_len=1 Decode Equivalence (P0-A1)
+# Property Test 7: Teacher-Forced vs Prefill + seq_len=1 Decode Equivalence
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("adapter_type", ["synaploop_causal", "synaploop_token_local", "rld", "loop_film"])
@@ -100,7 +100,7 @@ def test_prefill_decode_equivalence(adapter_type: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Property Test 8: Zero-Init Step-0 Identity & Monotone Uncertainty (P0-A4)
+# Property Test 8: Zero-Init Step-0 Identity & Monotone Uncertainty
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("adapter_type", ["synaploop_causal", "synaploop_token_local", "rld", "loop_film"])
@@ -151,7 +151,7 @@ def test_zero_init_and_uncertainty_monotonicity(adapter_type: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# R2 Council P0-A5: Late UT Step k=7 (K=8) Non-Zero Gradient Despite Saturated Exit Gate
+# Late-Step Supervision Gate: Late UT Step k=7 (K=8) Non-Zero Gradient Despite Saturated Exit Gate
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("use_checkpointing", [True, False])
@@ -196,7 +196,7 @@ def test_ouro_late_step_k7_nonzero_gradient(adapter_type: str, use_checkpointing
 
 
 # ---------------------------------------------------------------------------
-# R2 Council P1-A5: Left-Padded Batch Invariance for Track-2 Causal Prefix
+# Left-Padded Batch Invariance Gate for Track-2 Causal Prefix
 # ---------------------------------------------------------------------------
 
 def test_left_padded_batch_invariance() -> None:
@@ -266,7 +266,7 @@ def test_left_padded_batch_invariance() -> None:
 
 
 # ---------------------------------------------------------------------------
-# R2 Council P1-A6: Chunked 5D causal_prefix Parity (chunk_len=4 == unchunked)
+# Chunked 5D causal_prefix Prefill Parity Gate (chunk_len=4 == unchunked)
 # ---------------------------------------------------------------------------
 
 def test_chunked_causal_prefix_equivalence() -> None:

@@ -293,7 +293,7 @@ def _build_wrapped_ouro(
     use_checkpointing: bool = True,
     late_step_supervision: bool = True,
 ) -> OuroSynapLoopWrapper:
-    """Wrap frozen Ouro-1.4B identically for ALL arms (including vanilla) to enforce P0-A5/P1-A5/P1-A6."""
+    """Wrap frozen Ouro-1.4B identically for ALL arms (including vanilla) to enforce late-step supervision, left-padded batch invariance, and chunked prefill."""
     _set_seed(seed)
     cfg = _call_with_supported_kwargs(
         OuroAdapterConfig,
@@ -321,7 +321,7 @@ def _forward_causal_lm(
     *,
     late_step_supervision: bool = True,
 ) -> torch.Tensor:
-    """P0-A5 / P1-A6: Direct lm_head late-step CE via OuroSynapLoopWrapper (never compute_expected_logits)."""
+    """Direct lm_head late-step CE via OuroSynapLoopWrapper (never compute_expected_logits)."""
     sig = inspect.signature(model.forward)
     params = sig.parameters
     kwargs: Dict[str, Any] = {
@@ -370,7 +370,7 @@ def _generate_batch(
     *,
     prefill_chunk_len: int = 64,
 ) -> List[str]:
-    """P0-A5 / P1-A5 / P1-A6: Left-padded batched greedy decoding via OuroSynapLoopWrapper.
+    """Left-padded batched greedy decoding via OuroSynapLoopWrapper.
 
     Always sets tokenizer.padding_side='left', passes attention_mask through to
     OuroSynapLoopWrapper.generate_greedy(...) (so SynapLoopCacheState masks left-padding
@@ -573,7 +573,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--math500-eval-n", type=int, default=200)
     p.add_argument("--cliff-gsm8k-n", type=int, default=150)
     p.add_argument("--cliff-math500-n", type=int, default=100)
-    p.add_argument("--prefill-chunk-len", type=int, default=64, help="P1-A6: chunk length for 5D causal_prefix eval prefill.")
+    p.add_argument("--prefill-chunk-len", type=int, default=64, help="Chunk length for 5D causal_prefix eval prefill.")
     p.add_argument("--model-id", default=OURO_MODEL_ID)
     p.add_argument("--data-dir", default="data_cache")
     p.add_argument("--results-dir", default="results")

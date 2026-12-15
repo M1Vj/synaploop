@@ -4,7 +4,7 @@
 Verifies:
 1. Numeric fidelity against committed JSON manifests under results/runs/**/*.json
    and results/summary.json (fails on any discrepancy > 0.01% or missing manifest).
-2. GFM, LaTeX, and GitHub Chromium MathJax P0 hygiene across documents:
+2. GFM, LaTeX, and GitHub Chromium MathJax hygiene across documents:
    (a) 0 broken Markdown tables (every row matches header column count)
    (b) 0 unescaped `|` inside code or math spans in table cells
    (c) 0 mismatched `$` and 0 bare unescaped `%` inside `$...$`, `` $`...`$ ``, or fenced ```math blocks
@@ -118,6 +118,14 @@ PRIVACY_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
             r"|\b(?:acct|account)[_-]\d+\b",
             re.IGNORECASE,
         ),
+    ),
+    (
+        "internal audit/council ticket reference",
+        re.compile(r"\b(?:[R]2\s+Council|[R]2\b|[P][012]-A\d+|[P][012]-\d+)\b"),
+    ),
+    (
+        "internal broker/tooling reference",
+        re.compile(r"\b(?:[c]olab_lease\.py|[c]olab_api)\b"),
     ),
 )
 
@@ -596,7 +604,7 @@ def check_github_mathjax_gates(
     *,
     max_math_spans: int = MAX_MATHJAX_SPANS,
 ) -> Tuple[List[str], int]:
-    """Enforce GitHub Chromium MathJax P0 gates on a Markdown document.
+    """Enforce GitHub Chromium MathJax gates on a Markdown document.
 
     Gates:
       (a) ZERO `$$` display math blocks/tokens outside non-math code fences/inline code
@@ -654,26 +662,26 @@ def check_github_mathjax_gates(
                     in_dd_block = True
                     errors.append(
                         f"{filename}:{lineno}: forbidden '$$' display math block "
-                        "(GitHub Chromium MathJax P0 gate); use a fenced ```math ... ``` block instead"
+                        "(GitHub Chromium MathJax gate); use a fenced ```math ... ``` block instead"
                     )
                 else:
                     in_dd_block = False
             else:
                 errors.append(
                     f"{filename}:{lineno}: forbidden '$$' display math token "
-                    "(GitHub Chromium MathJax P0 gate); use a fenced ```math ... ``` block instead"
+                    "(GitHub Chromium MathJax gate); use a fenced ```math ... ``` block instead"
                 )
             if OPERATORNAME_RE.search(scanned["non_code_text"]):
                 errors.append(
                     f"{filename}:{lineno}: forbidden '\\operatorname' command "
-                    "(GitHub Chromium MathJax P0 gate); use '\\mathrm{...}' instead"
+                    "(GitHub Chromium MathJax gate); use '\\mathrm{...}' instead"
                 )
             continue
 
         if OPERATORNAME_RE.search(scanned["non_code_text"]):
             errors.append(
                 f"{filename}:{lineno}: forbidden '\\operatorname' command "
-                "(GitHub Chromium MathJax P0 gate); use '\\mathrm{...}' instead"
+                "(GitHub Chromium MathJax gate); use '\\mathrm{...}' instead"
             )
 
         if not in_dd_block:
@@ -1881,7 +1889,7 @@ def verify_repository(
     errors.extend(e_pm)
     errors.extend(e_rm)
 
-    # 3. GFM, LaTeX, GitHub Chromium MathJax P0, Link/Figure, and Privacy/Hygiene checks
+    # 3. GFM, LaTeX, GitHub Chromium MathJax, Link/Figure, and Privacy/Hygiene checks
     math_spans_by_file: Dict[str, int] = {}
     for path, text, is_paper in (
         (paper_path, paper_text, True),
@@ -1909,6 +1917,7 @@ def verify_repository(
         )
         errors.extend(mj_errs)
         math_spans_by_file[resolved_prereg.name] = span_count
+        errors.extend(check_privacy_and_hygiene(prereg_text, resolved_prereg.name))
 
     # 4. Cross-check every auto-synced block against JSON manifests
     if "PAPER_STAGE_A1" in paper_blocks:

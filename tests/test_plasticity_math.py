@@ -43,7 +43,7 @@ def _exact_unclamped_step(
 
 
 # ---------------------------------------------------------------------------
-# Property Test 1: Transpose Consistency & Exact Rank-1 Overwriting (P0-A2)
+# Property Test 1: Transpose Consistency & Exact Rank-1 Overwriting
 # ---------------------------------------------------------------------------
 
 def test_transpose_and_rank1_overwrite() -> None:
@@ -81,7 +81,7 @@ def test_transpose_and_rank1_overwrite() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Property Test 2: Non-Commutativity & Exact Proposition 1 Duality (P1-A1)
+# Property Test 2: Non-Commutativity & Exact Proposition 1 Duality
 # ---------------------------------------------------------------------------
 
 def test_non_commutativity_and_duality() -> None:
@@ -343,7 +343,7 @@ def test_bibo_frobenius_stability_1024_steps() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Property Test 5: Full-BPTT K=16 Early Gate Gradients (P1-A2)
+# Property Test 5: Full-BPTT K=16 Early Gate Gradients
 # ---------------------------------------------------------------------------
 
 def test_full_bptt_k16_early_gate_gradients() -> None:

@@ -25,7 +25,7 @@ Standard looped / recurrent-depth transformers execute a time-homogeneous autono
 3. **Basin-Anchor Anti-Hebbian Taboo in $V \otimes K^{\ast}$:** $\hat{b}\_{i,g}^{(k)} = b\_{i,g}^{(k)} / \sqrt{\lVert b\_{i,g}^{(k)} \rVert\_2^2 + \varepsilon^2}$ with $b\_{i,g}^{(k)} = \mathrm{RMSNorm}(h\_i^{(k)}) W\_{V,g}$, eliminating cold-start singularity and sign-flip oscillation (Lemma 1).
 4. **Global BIBO Stability (Theorem 1):** α<sub>max</sub> = 0.99, $\max(\beta, \gamma_{\text{erase}}) \le 1$, and direct quartic (p = 4) smooth recurrent clamp $\mathcal{C}\_{\rho\_{\max}}^{(4)}$ on `fp32` master state W<sub>f</sub>, guaranteeing $\lVert W\_{f,g}^{(k)} \rVert\_F < \rho\_{\max}$ strictly for all k → ∞ in `fp32`, `bf16`, and mixed precision.
 5. **Track 1 Full BPTT:** 25.40M core (`4L, d=640, 10 heads, SwiGLU d_ff=2304`, plasticity `G=4, d_f=64`) trained with Full BPTT across K<sub>train</sub> ~ Uniform{4, …, 16} using per-loop activation checkpointing; all baseline arms parameter-matched within ±0.5% (`d_ff=2384` adjusted per arm) and FLOP-matched within ±3%.
-6. **Track 2 Strictly Causal Autoregressive Retrofit (with R2 P0-A5 / P1-A5 / P1-A6):** Frozen `ByteDance/Ouro-1.4B` (`transformers==4.55.0`), `4.20M` trainable adapter parameters (`G=16, d_f=32`, exact match to published `RLD`), `g_out = 0` zero-initialized with Kaiming-initialized `P_out`, monotone continuation uncertainty $u\_t^{(k)} = 1 - \sigma(\mathrm{early\\_exit\\_gate}(\tilde{h}\_t^{(k+1)}))$, strictly causal-prefix cumulative-mean `SynapLoopCacheState` gated by `attention_mask` (`seen_valid_tokens: (B,)` for left-padded batched eval invariance), per-UT activation checkpointing in training + `chunk_len=64` prefill chunking in eval (`<1 GiB` plasticity overhead), direct answer-only CE on `lm_head(last_hidden_state)` / late steps `{K-2, K-1}` bypassing `OuroForCausalLM.compute_expected_logits()` starvation, and `use_weighted_exit=False` locked at eval across K ∈ {4, 8, 12, 16}.
+6. **Track 2 Strictly Causal Autoregressive Retrofit:** Frozen `ByteDance/Ouro-1.4B` (`transformers==4.55.0`), `4.20M` trainable adapter parameters (`G=16, d_f=32`, exact match to published `RLD`), `g_out = 0` zero-initialized with Kaiming-initialized `P_out`, monotone continuation uncertainty $u\_t^{(k)} = 1 - \sigma(\mathrm{early\\_exit\\_gate}(\tilde{h}\_t^{(k+1)}))$, strictly causal-prefix cumulative-mean `SynapLoopCacheState` gated by `attention_mask` (`seen_valid_tokens: (B,)` for left-padded batched eval invariance), per-UT activation checkpointing in training + `chunk_len=64` prefill chunking in eval (`<1 GiB` plasticity overhead), direct answer-only CE on `lm_head(last_hidden_state)` / late steps `{K-2, K-1}` bypassing `OuroForCausalLM.compute_expected_logits()` starvation, and `use_weighted_exit=False` locked at eval across K ∈ {4, 8, 12, 16}.
 
 ---
 
@@ -49,7 +49,7 @@ Standard looped / recurrent-depth transformers execute a time-homogeneous autono
 
 All claims are evaluated deterministically from committed JSON manifests with 10,000-resample paired bootstrap 95% CIs. Negative results are reported verbatim without moving goalposts.
 
-- **Early Kill-Gate (Stage A1, 18 CU):** Single-seed 25.4M Sudoku-Extreme (`FlatLoop`, `Loop-FiLM`, `SYNAPLOOP`), K<sub>train</sub> ≤ 16, evaluated to K<sub>test</sub> = 128:
+- **Early Kill-Gate (Stage A1, 1.00 GPU-hour planned):** Single-seed 25.4M Sudoku-Extreme (`FlatLoop`, `Loop-FiLM`, `SYNAPLOOP`), K<sub>train</sub> ≤ 16, evaluated to K<sub>test</sub> = 128:
   1. Zero `NaN`/`Inf` and $\lVert W\_f^{(k)} \rVert\_F < \rho\_{\max}$ strictly through K<sub>test</sub> = 128;
   2. `SYNAPLOOP` beats BOTH `FlatLoop` and `Loop-FiLM` by ≥ +2.5% exact-match at K<sub>test</sub> = 64; AND
   3. Batch-shuffle counterfactual at k = K/2 causes ≥ 5.0% absolute accuracy drop.
@@ -64,5 +64,5 @@ All claims are evaluated deterministically from committed JSON manifests with 10
 
 ## 5. Compute Budget Envelope
 
-- **Planned:** `240.4 CU` (A100 primary Track 2) / `264.7 CU` (H100 fallback Track 2) across resumable ≤ 45-minute GPU leases.
-- **Hard Cap:** `340.0 CU`.
+- **Planned:** `19.67 GPU-hours` (A100 primary Track 2; `28` resumable ≤ 45-minute checkpointed GPU segments) / `17.42 GPU-hours` (H100 fallback Track 2; `25` resumable ≤ 45-minute checkpointed GPU segments), including a `1.50 GPU-hour` diagnostic contingency reserve.
+- **Hard cap.** The original cumulative budget was 340 provider credits across all stages. The primary and fallback plans used 70.7% and 77.9% of that ceiling, respectively. Hardware rates differ, so the ceiling has no single GPU-hour equivalent. The Stage A1 stopping rule applies independently of this budget.

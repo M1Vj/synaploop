@@ -802,7 +802,7 @@ L 1033.92 50.368938
    </g>
   </g>
   <g id="text_27">
-   <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle" x="521.28" y="17.758125" transform="rotate(-0 521.28 17.758125)">SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Paired Bootstrap CIs)</text>
+   <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle" x="521.28" y="17.758125" transform="rotate(-0 521.28 17.758125)">SYNAPLOOP Track 1: Out-of-Distribution Depth Extrapolation (95% Bootstrap CIs)</text>
   </g>
   <g id="legend_1">
    <g id="line2d_36">

@@ -50,6 +50,13 @@ jobs:
         run: |
           pytest -v tests/
 
+      - name: Strict manuscript number, MathJax, and sync verification
+        env:
+          PYTHONPATH: src
+        run: |
+          python scripts/verify_paper_numbers.py --strict
+          python scripts/sync_paper_results.py --check
+
       - name: Verify sanitized compute summary schema and privacy
         run: |
           python scripts/sanitize_compute_summary.py --check
@@ -90,6 +97,10 @@ jobs:
                   r"(?:[c]olab\.dev|[c]olab\.research\.google\.com/tun|google[u]sercontent\.com|\bm-s-[a-z0-9]{6,}\b)"
               ),
               "embedded_ledger_entry": re.compile(r'"cumulative_cu_after"\s*:\s*[0-9]'),
+              "internal_audit_jargon": re.compile(
+                  r"\b(?:[R]2\s+Council|[R]2\b|[P][012]-A\d+|[P][012]-\d+)\b"
+              ),
+              "internal_broker_ref": re.compile(r"\b(?:[c]olab_lease\.py|[c]olab_api)\b"),
           }
 
           violations = []

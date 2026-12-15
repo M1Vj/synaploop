@@ -394,8 +394,8 @@ def _run_detached_with_polling(
 ) -> Tuple[bool, int]:
     """Run target script detached and poll non-hidden log/outcome via pure HTTP GET /files/.
 
-    Avoids both long-lived WebSocket drops (stream_exec) and colab_api.poll_detached()
-    job-id reuse bugs while keeping the Jupyter kernel 100% idle for sync_down.
+    Avoids both long-lived WebSocket drops (stream_exec) and remote detached job-id
+    reuse issues while keeping the Jupyter kernel 100% idle for sync_down.
     """
     root_clean = remote_root.rstrip("/")
     script_abs = f"{root_clean}/{remote_script_rel.lstrip('/')}"
@@ -604,7 +604,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--remote-dir", default="/content/synaploop", help="Remote workspace root.")
     p.add_argument("--timeout", type=float, default=2600.0, help="Lease execution timeout (strictly <= 2700s).")
     p.add_argument("--cu-hard-cap", type=float, default=DEFAULT_CU_HARD_CAP, help="Cumulative CU stop threshold.")
-    p.add_argument("--lease-broker", default=None, help="Path to external colab_lease.py broker.")
+    p.add_argument("--lease-broker", default=None, help="Path to external remote GPU session broker module.")
     p.add_argument("--session-name", default=None, help="Optional session label.")
     p.add_argument("--sync-data-up", action="store_true", help="Sync local data_cache/ up before running.")
     p.add_argument("--sync-data-down", action="store_true", help="Sync remote data_cache/ down in finally.")

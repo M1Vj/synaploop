@@ -18,6 +18,7 @@ build/
 .mypy_cache/
 .venv/
 venv/
+uv.lock
 
 # Local compute lease ledgers & partial run artifacts (NEVER commit)
 results/cu_budget_ledger.jsonl

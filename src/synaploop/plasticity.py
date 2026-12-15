@@ -51,7 +51,7 @@ class SynapLoopCacheState:
     """Running causal-prefix sums for a single recurrent depth step (seq_len=1 decode parity).
 
     Tracks per-batch `seen_valid_tokens` of shape [B] so left-padded batches never pollute
-    prefix means or fast-weight state (P1-A5).
+    prefix means or fast-weight state (left-padded batch invariance).
     """
 
     seen_valid_tokens: Optional[torch.Tensor] = None
@@ -457,7 +457,7 @@ class UnifiedSynapLoopPlasticity(nn.Module):
         """Update fp32 master fast weights W_f -> W_new under the selected mode and variant.
 
         When `mode == "causal_prefix"` and `chunk_len` is set with `L > chunk_len`, executes
-        block-by-block through `SynapLoopCacheState` (P1-A6) to keep 5D VRAM < 1 GiB while
+        block-by-block through `SynapLoopCacheState` (chunked causal-prefix prefill) to keep 5D VRAM < 1 GiB while
         matching unchunked cumsum to floating-point precision (< 1e-5).
         """
         B, L, _ = H_prev.shape

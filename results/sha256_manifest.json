@@ -2,12 +2,12 @@
   "file_count": 21,
   "files": {
     "docs/figures/fig1_track1_depth_extrapolation.png": {
-      "sha256": "03ea038932aa55fb470b548b1555c4257818ae5f8eb5be6857549069e501fe79",
-      "size_bytes": 370187
+      "sha256": "c599db8d5d571c0812e495e2316f059c26a7181015be5b871e5caf9462a3c0a7",
+      "size_bytes": 366020
     },
     "docs/figures/fig1_track1_depth_extrapolation.svg": {
-      "sha256": "b7d2dafffc551cfa2fe07f98f72b8f1dbedb24a8a5d354409c530785ae720ce3",
-      "size_bytes": 49370
+      "sha256": "bf458c720edcf5c413bbdf667e592dd1aab31f59670c78bd2bb0dff52fd0f553",
+      "size_bytes": 49363
     },
     "docs/figures/fig2_ablation_and_backtracking.png": {
       "sha256": "6a4374d36c8f8723c4314729793524047ff8c5371b5b2c462903bc3f1c687521",
@@ -18,20 +18,20 @@
       "size_bytes": 137430
     },
     "docs/figures/fig3_track2_ouro_causal.png": {
-      "sha256": "3ae1566db4a636916b7b99721b483bb3d1bb4ea6f3461a77403c92650bd0045d",
-      "size_bytes": 574854
+      "sha256": "aef42eb519aaa83c9b61e53541d27f502443eba5d5fbd71b69b1c3a3f06a09fe",
+      "size_bytes": 581622
     },
     "docs/figures/fig3_track2_ouro_causal.svg": {
-      "sha256": "d01af5063b8f6c25f3fbd2dc79a343a7e1bbc90cfb4282fa85fa8a4a662c6ee3",
-      "size_bytes": 75448
+      "sha256": "7fe4a4d00b0ae686e04de15e28ac815c8a31907d0874ddf0c5488c23a87a6658",
+      "size_bytes": 75470
     },
     "docs/figures/fig4_mechanistic_wf_phase.png": {
-      "sha256": "c930bd3fb8c07f1741874e0a8f594e86d237e0dfd69f85f512ad81dd36694baf",
-      "size_bytes": 559801
+      "sha256": "a976de64a7bc89b42fd15938e25d8c7da13cd3d300f816b723a46a06a8e807c0",
+      "size_bytes": 576014
     },
     "docs/figures/fig4_mechanistic_wf_phase.svg": {
-      "sha256": "7a62e611b62f991d355cbcc76a3629aa1d009be16d159ce1ae3552eb02481899",
-      "size_bytes": 222903
+      "sha256": "5ea869db727666f784a1ae984d962f421a677fbe82a658e1365a90e132ddaab3",
+      "size_bytes": 228994
     },
     "results/compute_summary.json": {
       "sha256": "1d5a723ae3b180c4e960557098849831648ddb1b5db63b78e5882c904df8d587",
@@ -86,7 +86,7 @@
       "size_bytes": 5623
     }
   },
-  "generated_at_utc": "2026-12-08T17:17:17.683875+00:00",
-  "git_sha": "1cdf727359f57d7036d04b6b8d7f973813646186",
+  "generated_at_utc": "2026-12-15T23:24:08.061810+00:00",
+  "git_sha": "5936dd9bb1da25387f5b955ed7d0a780b86f5656",
   "root": "."
 }

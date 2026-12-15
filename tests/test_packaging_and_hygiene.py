@@ -134,11 +134,15 @@ def test_ci_workflow_valid_yaml_and_gates() -> None:
     run_blocks = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert "pytest -v tests/" in run_blocks
     assert "py_compile" in run_blocks
+    assert "verify_paper_numbers.py --strict" in run_blocks
+    assert "sync_paper_results.py --check" in run_blocks
     assert "sanitize_compute_summary.py --check" in run_blocks
     assert "download.pytorch.org/whl/cpu" in run_blocks
     assert "cu_budget_ledger.jsonl" in run_blocks
     assert "git" in run_blocks and "ls-files" in run_blocks
     assert "codex_task_context" in run_blocks
+    assert "internal_audit_jargon" in run_blocks
+    assert "internal_broker_ref" in run_blocks
     # Privacy gate must scan all tracked non-binary files (never skip scripts/ or results/compute_summary.json)
     assert 'roots = (' not in run_blocks
 
@@ -154,6 +158,7 @@ def test_gitignore_protects_sensitive_and_heavy_artifacts() -> None:
         "data_cache/",
         ".pytest_cache/",
         "__pycache__/",
+        "uv.lock",
     )
     for entry in required_entries:
         assert entry in gitignore, f"Missing required .gitignore pattern: {entry}"
@@ -178,7 +183,7 @@ def test_sanitize_compute_summary_strips_sensitive_fields_and_validates_schema(t
 
     # Construct synthetic sensitive strings dynamically so this test file itself stays clean.
     fake_email = "owner.private" + "@" + "example.org"
-    fake_local_path = "/" + "U" + "sers/alice/private/colab_lease.py"
+    fake_local_path = "/" + "U" + "sers/alice/private/remote_broker.py"
     fake_home_path = "/" + "h" + "ome/bob/.secrets"
     fake_oauth = "ya" + "29.a0SyntheticSecretToken1234567890"
     fake_gh = "gh" + "p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234"
@@ -377,7 +382,7 @@ def test_committed_compute_summary_and_manifest_regeneration(tmp_path: Path) -> 
 def test_manifest_kc4_dedup_partial_filter_and_git_sha_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # P1-3: SYNAPLOOP_GIT_SHA env fallback works when outside a git repo
+    # SYNAPLOOP_GIT_SHA env fallback works when outside a git repo
     monkeypatch.setenv("SYNAPLOOP_GIT_SHA", "deadbeef1234")
     assert get_git_sha(tmp_path) == "deadbeef1234"
     monkeypatch.delenv("SYNAPLOOP_GIT_SHA", raising=False)
@@ -387,7 +392,7 @@ def test_manifest_kc4_dedup_partial_filter_and_git_sha_env(
     runs_t1 = results_dir / "runs" / "track1"
     runs_t1.mkdir(parents=True, exist_ok=True)
 
-    # P2-2: .partial.json and .tmp files MUST be skipped by load_all_manifests even if valid JSON
+    # .partial.json and .tmp files MUST be skipped by load_all_manifests even if valid JSON
     (runs_t1 / "a1_sudoku_partial.partial.json").write_text(
         json.dumps({"arm": "synaploop", "metrics": {"by_k": {}}, "stage": "a1"}),
         encoding="utf-8",
@@ -397,7 +402,7 @@ def test_manifest_kc4_dedup_partial_filter_and_git_sha_env(
         encoding="utf-8",
     )
 
-    # P1-1: Write Track-1 manifest (N=2560) and stage_a4_probes.json (N=1024) for the exact same checkpoint
+    # Write Track-1 manifest (N=2560) and stage_a4_probes.json (N=1024) for the exact same checkpoint
     write_run_manifest(
         runs_t1 / "a1_sudoku_synaploop_seed42.json",
         {
@@ -560,6 +565,10 @@ def test_repo_privacy_and_hygiene() -> None:
             r"(?:[c]olab\.dev|[c]olab\.research\.google\.com/tun|google[u]sercontent\.com|\bm-s-[a-z0-9]{6,}\b)"
         ),
         "embedded_ledger_entry": re.compile(r'"cumulative_cu_after"\s*:\s*[0-9]'),
+        "internal_audit_jargon": re.compile(
+            r"\b(?:[R]2\s+Council|[R]2\b|[P][012]-A\d+|[P][012]-\d+)\b"
+        ),
+        "internal_broker_ref": re.compile(r"\b(?:[c]olab_lease\.py|[c]olab_api)\b"),
     }
 
     violations: List[str] = []
