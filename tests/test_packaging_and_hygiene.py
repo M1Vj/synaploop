@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tomllib
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 from types import ModuleType
 from typing import Any, Dict, List
 
@@ -63,6 +67,33 @@ def _collect_all_keys(obj: Any) -> set[str]:
         for item in obj:
             keys |= _collect_all_keys(item)
     return keys
+
+
+def test_committed_artifact_hashes_and_coverage() -> None:
+    inventory = json.loads((REPO_ROOT / "results/sha256_manifest.json").read_text())
+    expected = {"results/compute_summary.json", "results/summary.json", "results/tables.md"}
+    for pattern in ("results/runs/*/*.json", "docs/figures/fig*.png", "docs/figures/fig*.svg"):
+        expected.update(path.relative_to(REPO_ROOT).as_posix() for path in REPO_ROOT.glob(pattern))
+    assert inventory["file_count"] == len(expected)
+    assert inventory["files"].keys() == expected
+    for name, entry in inventory["files"].items():
+        data = (REPO_ROOT / name).read_bytes()
+        assert len(data) == entry["size_bytes"], name
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"], name
+
+
+def test_cliff_drop_uses_separate_prefixes_within_seed() -> None:
+    from synaploop.manifest import _matched_cliff_drop
+
+    base = {"gsm8k": {"correct_bits": "1000"}, "math500": {"correct_bits": "1100"}}
+    probe = {"gsm8k": {"correct_bits": "10"}, "math500": {"correct_bits": "00"}}
+    run = {"track": "track2", "arm": "synaploop_causal", "seed": 42,
+           "metrics": {"by_k": {"8": base, "16": probe}}}
+    assert _matched_cliff_drop([run]) == 0.5
+    probe["math500"]["num_examples"] = 3
+    assert _matched_cliff_drop([run]) is None
+    del probe["math500"]
+    assert _matched_cliff_drop([run]) is None
 
 
 def test_pyproject_toml_valid_and_hardened() -> None:
@@ -128,6 +159,7 @@ def test_ci_workflow_valid_yaml_and_gates() -> None:
 
     job = wf["jobs"]["test"]
     py_versions = [str(v) for v in job["strategy"]["matrix"]["python-version"]]
+    assert "3.10" in py_versions
     assert "3.11" in py_versions
     assert "3.12" in py_versions
 

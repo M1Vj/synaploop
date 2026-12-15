@@ -513,6 +513,31 @@ def _extract_track2_arm_scores(
     return pooled, seed_means, seeds
 
 
+def _matched_cliff_drop(manifests: List[Dict[str, Any]]) -> Optional[float]:
+    """Compare each K=16 probe to its own dataset prefix at K=8, within seed."""
+    by_seed = {}
+    for run in sorted(manifests, key=lambda item: item.get("timestamp_utc", "")):
+        if run.get("track") == "track2" and run.get("arm") == "synaploop_causal":
+            by_seed[int(run.get("seed", 0))] = run
+    drops = []
+    for run in by_seed.values():
+        base, probe = _get_k_entry(run, 8), _get_k_entry(run, 16)
+        if not base or not probe:
+            return None
+        diffs = []
+        for name in ("gsm8k", "math500"):
+            before = _decode_correct_mask(base.get(name) or {})
+            after = _decode_correct_mask(probe.get(name) or {})
+            if before is None or after is None or not 0 < after.size <= before.size:
+                return None
+            if any(entry[name].get("num_examples", mask.size) != mask.size
+                   for entry, mask in ((base, before), (probe, after))):
+                return None
+            diffs.append(before[:after.size] - after)
+        drops.append(float(np.concatenate(diffs).mean()))
+    return round(float(np.mean(drops)), 6) if drops else None
+
+
 def evaluate_kill_criteria(
     results_dir: str | Path,
     *,
@@ -636,8 +661,6 @@ def evaluate_kill_criteria(
     kc2_evaluated_tasks = 0
     for task in kc1_tasks:
         k_results: Dict[str, Any] = {}
-        task_any_k_pass = False
-        task_any_k_eval = False
         for K in (32, 64):
             syn_sc, syn_m, _ = _extract_arm_scores_track1(manifests, task, "synaploop", K)
             comps: Dict[str, Any] = {}
@@ -652,20 +675,17 @@ def evaluate_kill_criteria(
                     all_pass = False
                 elif cmp["mean"] < 0.03:
                     all_pass = False
-            if all_present:
-                task_any_k_eval = True
-                if all_pass:
-                    task_any_k_pass = True
             k_results[f"K={K}"] = {
                 "status": ("PASS" if all_pass else "FAIL") if all_present else "PENDING",
                 "comparisons": comps,
             }
-        if task_any_k_eval:
+        statuses = {cell["status"] for cell in k_results.values()}
+        if "PENDING" not in statuses:
             kc2_evaluated_tasks += 1
-            if task_any_k_pass:
+            if statuses == {"PASS"}:
                 kc2_passed_tasks += 1
         kc2_detail[task] = {
-            "status": ("PASS" if task_any_k_pass else "FAIL") if task_any_k_eval else "PENDING",
+            "status": "PENDING" if "PENDING" in statuses else ("FAIL" if "FAIL" in statuses else "PASS"),
             "by_k": k_results,
         }
     if kc2_passed_tasks >= 2:
@@ -888,8 +908,6 @@ def evaluate_kill_criteria(
     #   Beats BOTH vanilla and rld by >= +2.0% at K in {12, 16} AND K=8->16 drop <= 3.0%
     # ------------------------------------------------------------------
     kc5_by_k: Dict[str, Any] = {}
-    kc5_any_eval = False
-    kc5_any_pass = False
     for K in (12, 16):
         syn_sc, syn_m, _ = _extract_track2_arm_scores(manifests, "synaploop_causal", K)
         van_sc, van_m, _ = _extract_track2_arm_scores(manifests, "vanilla", K)
@@ -898,10 +916,6 @@ def evaluate_kill_criteria(
         vs_rld = _compare_arms(syn_sc, syn_m, rld_sc, rld_m, n_resamples=n_resamples)
         present = vs_van is not None and vs_rld is not None
         passed = present and (vs_van["mean"] >= 0.02) and (vs_rld["mean"] >= 0.02)
-        if present:
-            kc5_any_eval = True
-            if passed:
-                kc5_any_pass = True
         kc5_by_k[f"K={K}"] = {
             "status": ("PASS" if passed else "FAIL") if present else "PENDING",
             "vs_vanilla": vs_van,
@@ -909,17 +923,12 @@ def evaluate_kill_criteria(
         }
 
     # Overthinking cliff check: K=8 -> K=16 degradation <= 0.03
-    _, syn_k8_means, _ = _extract_track2_arm_scores(manifests, "synaploop_causal", 8)
-    _, syn_k16_means, _ = _extract_track2_arm_scores(manifests, "synaploop_causal", 16)
-    cliff_drop = (
-        round(float(np.mean(syn_k8_means) - np.mean(syn_k16_means)), 6)
-        if (syn_k8_means and syn_k16_means)
-        else None
-    )
-    if not kc5_any_eval or cliff_drop is None:
+    cliff_drop = _matched_cliff_drop(manifests)
+    statuses = {cell["status"] for cell in kc5_by_k.values()}
+    if "PENDING" in statuses or cliff_drop is None:
         kc5_verdict = "PENDING"
     else:
-        kc5_verdict = "PASS" if (kc5_any_pass and cliff_drop <= 0.03) else "FAIL"
+        kc5_verdict = "PASS" if statuses == {"PASS"} and cliff_drop <= 0.03 else "FAIL"
     kc5 = {
         "verdict": kc5_verdict,
         "thresholds": {

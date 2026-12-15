@@ -420,6 +420,23 @@ def test_kill_criteria_all_kc1_to_kc5_schema_pass(tmp_path: Path) -> None:
     assert "SYNAPLOOP Causal (4.2M)" in tables_md
     assert "**PASS**" in tables_md
 
+    # Winning at just one of the two required depths cannot satisfy either gate.
+    for task in ("sudoku", "sat3"):
+        path = results_dir / "runs" / "track1" / f"a2_{task}_infiloop_seed42.json"
+        run = json.loads(path.read_text())
+        run["metrics"]["by_k"]["32"] = _t1_k_entry(32, 19, task_bucket[task], 9)
+        write_run_manifest(path, run)
+    path = results_dir / "runs" / "track2" / "ouro_rld_seed42.json"
+    run = json.loads(path.read_text())
+    k12 = run["metrics"]["by_k"]["12"]
+    k12["combined_acc"] = 1.0
+    for dataset in ("gsm8k", "math500"):
+        k12[dataset].update(accuracy=1.0, correct_bits="1" * 20)
+    write_run_manifest(path, run)
+    changed = evaluate_kill_criteria(results_dir, n_resamples=100)
+    assert changed["kc2_non_commutative"]["verdict"] == "FAIL"
+    assert changed["kc5_ouro_causal_transfer"]["verdict"] == "FAIL"
+
 
 class _ToyBatchEncoding(dict):
     """Minimal HuggingFace BatchEncoding substitute supporting .to(device)."""

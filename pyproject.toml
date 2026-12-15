@@ -47,10 +47,12 @@ ouro = [
     "sentencepiece>=0.2",
 ]
 test = [
+    "tomli>=2; python_version < '3.11'",
     "pytest>=8.0",
     "pyyaml>=6.0",
 ]
 dev = [
+    "tomli>=2; python_version < '3.11'",
     "pytest>=8.0",
     "pyyaml>=6.0",
     "ruff>=0.6",
