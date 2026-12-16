@@ -2,7 +2,7 @@
 
 **Project:** **SYNAPLOOP** (*Synaptic-Plasticity Looped Transformers: Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking*)
 **Repository:** `M1Vj/synaploop`
-**Pre-Registration Date:** 2026-12-04 (Committed prior to GPU experiment execution)
+**Original protocol date:** 2026-12-04 (commit `f074010`, before the first archived results). See the amendment history below.
 **License:** Apache-2.0
 
 ---
@@ -62,7 +62,15 @@ All claims are evaluated deterministically from committed JSON manifests with 10
 
 ---
 
-## 5. Compute Budget Envelope
+## 5. Compute budget and later accounting
+
+The [original protocol](https://github.com/M1Vj/synaploop/blob/f074010abbc4b425a3e3fbdada1365e028696b09/PREREGISTRATION.md) expressed the plan in provider credits. It allocated 18 credits to Stage A1 and projected 240.4 credits for the primary plan or 264.7 for the fallback. The time estimates below were added to this file after the experiments.
 
 - **Planned:** `19.67 GPU-hours` (A100 primary Track 2; `28` resumable ≤ 45-minute checkpointed GPU segments) / `17.42 GPU-hours` (H100 fallback Track 2; `25` resumable ≤ 45-minute checkpointed GPU segments), including a `1.50 GPU-hour` diagnostic contingency reserve.
 - **Hard cap.** The original cumulative budget was 340 provider credits across all stages. The primary and fallback plans used 70.7% and 77.9% of that ceiling, respectively. Hardware rates differ, so the ceiling has no single GPU-hour equivalent. The Stage A1 stopping rule applies independently of this budget.
+
+## 6. Amendment history
+
+- **2026-12-06 (`4f4eb02`).** Mathematical notation and formatting changed for GitHub rendering.
+- **2026-12-16 (`7d1074c`).** The Track 2 description lost internal review labels. The budget section added GPU-hour estimates from the planning worksheet and restated the credit ceiling. The first results were already in the repository by December 5.
+- **2026-12-16 (retrospective accounting).** The nine archived runs account for at least 98,373.26 seconds (27.33 GPU-hours rounded), exceeding both time estimates. This lower bound uses the larger of the final session duration and the sum of dataset evaluation times for each run, then sums across runs. Earlier training time and hardware rates are incomplete. These records cannot establish whether the credit ceiling was met. The original decision thresholds remain unchanged.

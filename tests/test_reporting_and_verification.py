@@ -461,6 +461,9 @@ def test_sync_paper_results_emits_zero_dd_zero_operatorname_and_passes_mathjax_g
     assert "K=128" in blocks["PAPER_TRACK1_TABLE"]
     assert "K=4" in blocks["PAPER_TRACK2_TABLE"]
     assert "K=16" in blocks["PAPER_ABSTRACT_RESULTS"]
+    for halted in (True, False):
+        abstract = sync_mod._build_paper_abstract_results({**state, "stage_a2_halted": halted})
+        assert ("Random 3-SAT and S5 experiments did not run" in abstract) == halted
 
     # 2. Sync documents into tmp_path and confirm idempotency
     res1 = sync_mod.sync_documents(

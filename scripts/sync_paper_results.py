@@ -1877,13 +1877,17 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
     else:
         t2_summary = "[PENDING_GPU_RESULTS]"
 
+    scope = (
+        "Track 1 stopped after Sudoku-Extreme. The planned Random 3-SAT and S5 experiments did not run. "
+        if stage_a2_halted else ""
+    )
     return (
-        f"{baseline_clause}"
-        "Across our pre-registered Track-1 combinatorial benchmarks (`sudoku-extreme`, Random 3-SAT at $\\alpha_c = 4.26$, "
-        "and non-solvable $S_5$ group composition at 25.4M nominal parameters) and Track-2 causal retrofitting of frozen "
-        "`ByteDance/Ouro-1.4B` (`4.20M` trainable parameters matching `RLD` on GSM8K and MATH-500), empirical GPU measurements "
-        f"currently report {a1_verdict_note}{retry_clause}, "
-        f"{taboo_gain} on Anti-Hebbian Taboo high-backtrack traps (KC-3), and {t2_summary} on `Ouro-1.4B` at $K \\in \\lbrace 12, 16 \\rbrace$ (KC-5)."
+        f"{baseline_clause}{scope}"
+        f"On Sudoku-Extreme we measured {a1_verdict_note}{retry_clause}. "
+        f"The high-backtrack comparison (KC-3) has {taboo_gain}. "
+        "Track 2 evaluated frozen `ByteDance/Ouro-1.4B` on GSM8K and MATH-500 with "
+        "`4.20M` trainable parameters for both the causal adapter and `RLD`. "
+        f"The transfer test at K=12 and K=16 (KC-5) has {t2_summary}."
     )
 
 
