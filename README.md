@@ -311,6 +311,10 @@ PYTHONPATH=src python3 scripts/run_track2_ouro.py \
   --skip-existing --save-ckpt
 ```
 
+**Resuming Track 2.** After a budget stop, rerun the same command with the same model, data, evaluation settings and replay directories. Keep the original training-step target even if training has finished. New adapter checkpoints and partial evaluations record `train_config`. While training is incomplete, the effective microbatch size and gradient accumulation must also match. Once training finishes, evaluation can resume on another GPU. Use either `--skip-existing` or `--overwrite`, never both.
+
+Older checkpoints may lack enough information to verify the original settings. Check `train_config_resume.notes` in the new manifest for those limitations. Interrupted training requires optimizer and scheduler state. If recovery fails, preserve the checkpoint and partial evaluation together and use separate directories for a fresh run. Configuration checks do not establish model or dataset identity.
+
 #### 3d. Fresh Stage A4 Mechanistic Probing & Replay Compilation
 
 Stage A4 accepts trusted, completed Track 1 checkpoints in format v3 with an embedded stage, matching identity and positive `step == total_steps`. It records the checkpoint digest with each probe. Older files without stage and completion metadata cannot establish the origin of a new probe. The archived probe results retain their original metadata. New Track 1 evaluations record fast-weight peaks across all loop steps. Historical per-depth maxima cover terminal states only.

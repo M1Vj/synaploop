@@ -56,6 +56,17 @@ OURO_MODEL_ID = "ByteDance/Ouro-1.4B"
 GPU_CU_PER_HOUR = {"H100": 18.0, "G4": 10.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
 BUDGET_STOP_EXIT_CODE = 75  # EX_TEMPFAIL: clean resumable stop; distinct from 0/1/2/3/124
 
+# Trajectory-critical training settings bound into resumable checkpoints and partial eval caches.
+TRAIN_CONFIG_VERSION = 1
+TRAIN_WEIGHT_DECAY = 0.01
+TRAIN_GRAD_CLIP_NORM = 1.0
+TRAIN_K_CHOICES = (4, 8)
+TRAIN_LR_SCHEDULE = "linear_warmup_5pct_cosine_floor_0.05"
+# Microbatch/accumulation regime only matters while training steps remain (eval-only recovery may change it).
+TRAIN_REGIME_KEYS = ("effective_micro_batch", "effective_grad_accum")
+MID_TRAIN_STATUSES = ("in_progress", "incomplete_time_budget")
+TRAIN_DONE_STATUSES = ("train_completed", "completed")
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -95,12 +106,270 @@ def _atomic_torch_save(obj: Any, path: Path) -> None:
     _fsync_best_effort(path.parent)
 
 
-def _check_resume_identity(source: str, state: Dict[str, Any], arm: str, seed: int) -> None:
+def _check_resume_identity(source: str, state: Dict[str, Any], arm: str, seed: int, *, required: bool = False) -> None:
+    """Legacy files may omit arm/seed; new-format files (with train_config) must carry both explicitly."""
     for key, expected in (("arm", arm), ("seed", seed)):
-        if key in state and state[key] != expected:
+        if key not in state:
+            if required:
+                raise RuntimeError(f"{source} lacks explicit {key}; refusing to resume")
+            continue
+        value = state[key]
+        if type(value) is not type(expected) or value != expected:
             raise RuntimeError(
-                f"{source} belongs to {key}={state[key]!r}, expected {key}={expected!r}; refusing to resume"
+                f"{source} belongs to {key}={value!r}, expected {key}={expected!r}; refusing to resume"
             )
+
+
+def _lr_multiplier(st: int, train_steps: int) -> float:
+    warmup = max(1, int(0.05 * train_steps))
+    if st < warmup:
+        return float(st + 1) / float(warmup)
+    prog = min(1.0, float(st - warmup) / float(max(1, train_steps - warmup)))
+    return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+
+def _train_config(args: argparse.Namespace, eff_bs: int, eff_grad_accum: int, n_train: int) -> Dict[str, Any]:
+    return {
+        "version": TRAIN_CONFIG_VERSION,
+        "train_steps": int(args.train_steps),
+        "lr": float(args.lr),
+        "lr_schedule": TRAIN_LR_SCHEDULE,
+        "warmup_steps": max(1, int(0.05 * args.train_steps)),
+        "weight_decay": TRAIN_WEIGHT_DECAY,
+        "grad_clip_norm": TRAIN_GRAD_CLIP_NORM,
+        "k_train_choices": list(TRAIN_K_CHOICES),
+        "requested_batch_size": int(args.batch_size),
+        "requested_grad_accum": int(args.grad_accum),
+        "effective_micro_batch": int(eff_bs),
+        "effective_grad_accum": int(eff_grad_accum),
+        "max_len": int(args.max_len),
+        "train_examples": int(n_train),
+    }
+
+
+def _config_mismatches(saved: Dict[str, Any], current: Dict[str, Any], *, include_regime: bool) -> List[str]:
+    # Evaluation can use other hardware, but the training record must still be complete.
+    for key in TRAIN_REGIME_KEYS:
+        value = saved.get(key)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"missing or invalid {key} in saved train_config; refusing to resume")
+    keys = set(saved) | set(current)
+    if not include_regime:
+        keys -= set(TRAIN_REGIME_KEYS)
+    return [f"{k}: saved={saved.get(k)!r} current={current.get(k)!r}" for k in sorted(keys) if saved.get(k) != current.get(k)]
+
+
+def _close(a: Any, b: float) -> bool:
+    return isinstance(a, (int, float)) and not isinstance(a, bool) and math.isclose(float(a), b, rel_tol=1e-6, abs_tol=1e-12)
+
+
+def _validate_schedule(sched: Any, step: int, lr: float, train_steps: int) -> float:
+    """Replay the LambdaLR schedule to ``step``; return the expected current LR or raise on any mismatch."""
+    if not isinstance(sched, dict):
+        raise ValueError("missing scheduler_state_dict; refusing to resume")
+    base = sched.get("base_lrs")
+    if not isinstance(base, list) or not base or not all(_close(b, lr) for b in base):
+        raise ValueError(f"scheduler base_lrs={base!r} differ from --lr={lr}; refusing to resume")
+    if sched.get("last_epoch") != step:
+        raise ValueError(f"scheduler last_epoch={sched.get('last_epoch')!r} != step {step}; refusing to resume")
+    expected = lr * _lr_multiplier(step, train_steps)
+    last_lr = sched.get("_last_lr")
+    if not isinstance(last_lr, list) or len(last_lr) != len(base) or not all(_close(v, expected) for v in last_lr):
+        raise ValueError(
+            f"scheduler lr={last_lr!r} at step {step} is inconsistent with --train-steps={train_steps} "
+            f"(expected {expected:.6g}); refusing to resume"
+        )
+    return expected
+
+
+def _validate_adamw(opt: Any, step: int, lr: float, expected_lr: float, n_groups: int) -> None:
+    """Fail closed unless AdamW groups and moments can actually continue the interrupted trajectory.
+
+    Parameters that never received a gradient may legitimately lack moments, but at least one must exist.
+    """
+    if not isinstance(opt, dict):
+        raise ValueError("missing optimizer_state_dict; refusing to resume")
+    groups, state = opt.get("param_groups"), opt.get("state")
+    if not isinstance(groups, list) or len(groups) != n_groups or not all(isinstance(g, dict) for g in groups):
+        raise ValueError(f"AdamW param_groups malformed or not matching {n_groups} scheduler group(s); refusing to resume")
+    ids: set = set()
+    for g in groups:
+        params = g.get("params")
+        if not isinstance(params, list) or not params or not all(isinstance(i, int) and not isinstance(i, bool) for i in params):
+            raise ValueError("AdamW param_group lacks parameter ids; refusing to resume")
+        ids.update(params)
+        if not _close(g.get("weight_decay"), TRAIN_WEIGHT_DECAY) or not _close(g.get("initial_lr"), lr):
+            raise ValueError(
+                f"AdamW group weight_decay={g.get('weight_decay')!r} initial_lr={g.get('initial_lr')!r} "
+                f"differ from {TRAIN_WEIGHT_DECAY}/{lr}; refusing to resume"
+            )
+        if not _close(g.get("lr"), expected_lr):
+            raise ValueError(f"AdamW group lr={g.get('lr')!r} != replayed schedule lr {expected_lr:.6g}; refusing to resume")
+    if not isinstance(state, dict) or not state:
+        raise ValueError("AdamW moment state is missing or empty; refusing to resume")
+    for pid, m in state.items():
+        if pid not in ids or not isinstance(m, dict):
+            raise ValueError(f"AdamW state entry {pid!r} is not bound to a parameter group; refusing to resume")
+        avg, sq, n = m.get("exp_avg"), m.get("exp_avg_sq"), m.get("step")
+        if not (isinstance(avg, torch.Tensor) and isinstance(sq, torch.Tensor) and avg.shape == sq.shape):
+            raise ValueError(f"AdamW moments for parameter {pid} are missing or mis-shaped; refusing to resume")
+        if not (bool(torch.isfinite(avg).all()) and bool(torch.isfinite(sq).all()) and bool((sq >= 0).all())):
+            raise ValueError(f"AdamW moments for parameter {pid} are non-finite or negative; refusing to resume")
+        try:
+            n_val = float(torch.as_tensor(n).item())
+        except Exception:
+            n_val = float("nan")
+        if not 1 <= n_val <= step:  # GradScaler may skip steps, so moments can lag but never lead
+            raise ValueError(f"AdamW step {n!r} for parameter {pid} is inconsistent with step {step}; refusing to resume")
+
+
+def _validate_recovery_state(ck: Dict[str, Any], step: int, lr: float, train_steps: int) -> None:
+    sched = ck.get("scheduler_state_dict")
+    expected_lr = _validate_schedule(sched, step, lr, train_steps)
+    _validate_adamw(ck.get("optimizer_state_dict"), step, lr, expected_lr, len(sched["base_lrs"]))
+
+
+def _validate_ckpt_progress(ck: Dict[str, Any], cfg: Dict[str, Any], partial_exists: bool) -> List[str]:
+    total = int(cfg["train_steps"])
+    step = ck.get("step", 0)
+    if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+        raise ValueError(f"invalid step {step!r}; refusing to resume")
+    if "adapter_state_dict" not in ck:
+        raise ValueError("missing adapter_state_dict; refusing to resume")
+    status = ck.get("status")
+    if status is not None and status not in MID_TRAIN_STATUSES + TRAIN_DONE_STATUSES:
+        raise ValueError(f"unknown checkpoint status {status!r}; refusing to resume")
+    notes: List[str] = []
+    if "train_config" in ck:
+        saved = ck["train_config"]
+        mid = status in MID_TRAIN_STATUSES
+        if not isinstance(saved, dict) or status is None:
+            raise ValueError("malformed train_config/status; refusing to resume")
+        mism = _config_mismatches(saved, cfg, include_regime=mid)
+        if mism:
+            raise ValueError("training configuration changed (" + "; ".join(mism) + "); refusing to resume")
+        if mid and not 0 < step < total:
+            raise ValueError(f"interrupted checkpoint at impossible step {step}/{total}; refusing to resume")
+        if not mid and step != total:
+            raise ValueError(f"status={status!r} at step {step} but train_steps={total}; refusing to resume")
+        if mid:
+            missing = [k for k in ("optimizer_state_dict", "scheduler_state_dict", "train_rng_state") if not isinstance(ck.get(k), dict)]
+            if not missing and not {"python_batch_rng", "torch_cpu"} <= set(ck["train_rng_state"]):
+                missing = ["train_rng_state"]
+            if missing:
+                raise ValueError(f"interrupted checkpoint lacks recovery state {missing}; refusing to resume")
+            _validate_recovery_state(ck, step, float(cfg["lr"]), total)
+        notes.extend(str(n) for n in ck.get("train_config_notes") or [])
+    else:
+        if status is None and ("optimizer_state_dict" in ck or "scheduler_state_dict" in ck):
+            status = "in_progress"  # legacy builds only saved optimizer/scheduler state mid-training
+        if step > total:
+            raise ValueError(f"legacy checkpoint step {step} exceeds --train-steps={total}; refusing to resume")
+        if status in MID_TRAIN_STATUSES and step >= total:
+            raise ValueError(
+                f"legacy checkpoint status={status!r} at step {step} would look complete with --train-steps={total}; "
+                "refusing to resume"
+            )
+        if status in TRAIN_DONE_STATUSES and step != total:
+            raise ValueError(f"legacy status={status!r} at step {step} but --train-steps={total}; refusing to resume")
+        if step < total:
+            missing = [k for k in ("optimizer_state_dict", "scheduler_state_dict") if not isinstance(ck.get(k), dict)]
+            if missing:
+                raise ValueError(f"legacy checkpoint lacks recovery state {missing} for remaining steps; refusing to resume")
+            _validate_recovery_state(ck, step, float(cfg["lr"]), total)
+        verified = isinstance(ck.get("scheduler_state_dict"), dict)
+        if verified and step >= total:
+            _validate_schedule(ck["scheduler_state_dict"], step, float(cfg["lr"]), total)
+        notes.append(
+            "legacy_checkpoint_train_config_partially_verified" if verified else "legacy_checkpoint_train_config_unverified"
+        )
+    for rec in ck.get("train_loss_history") or []:
+        if isinstance(rec, dict) and int(rec.get("step", 0)) > step:
+            raise ValueError(f"train_loss_history reaches step {rec.get('step')} beyond checkpoint step {step}; refusing to resume")
+    if partial_exists and step < total:
+        raise ValueError(f"partial eval cache exists but training stopped at step {step}/{total}; refusing to resume")
+    return notes
+
+
+def _inspect_resume_state(
+    *,
+    arm: str,
+    seed: int,
+    adapter_ckpt: Path,
+    partial_path: Path,
+    train_config: Optional[Dict[str, Any]],
+    map_location: Any,
+) -> Dict[str, Any]:
+    """Validate one target's resume files against the current run WITHOUT mutating them.
+
+    ``train_config`` is None when this run does not train (vanilla or --train-steps <= 0).
+    """
+    trains = train_config is not None
+    notes: List[str] = []
+    if trains and partial_path.is_file() and not adapter_ckpt.is_file():
+        raise RuntimeError(
+            f"Refusing to retrain {arm}/seed{seed} from scratch while partial eval cache "
+            f"{partial_path} exists without matching adapter checkpoint {adapter_ckpt}. "
+            "Restore the checkpoint or remove the stale partial cache explicitly."
+        )
+    if not trains and arm != "vanilla" and adapter_ckpt.is_file():
+        raise RuntimeError(
+            f"Adapter checkpoint {adapter_ckpt} exists but this run would neither train nor load it "
+            "(--train-steps <= 0); refusing to resume an untrained adapter over saved training state. "
+            "Restore --train-steps or move the checkpoint aside explicitly."
+        )
+    cached: Optional[Dict[str, Any]] = None
+    if partial_path.is_file():
+        try:
+            cached = json.loads(partial_path.read_text(encoding="utf-8"))
+            if not isinstance(cached, dict):
+                raise ValueError("partial eval cache root must be a JSON object")
+            _check_resume_identity("partial eval cache", cached, arm, seed, required="train_config" in cached)
+            if "train_config" in cached:
+                saved = cached["train_config"]
+                if (saved is None) != (train_config is None) or (saved is not None and not isinstance(saved, dict)):
+                    raise ValueError(
+                        f"partial was produced with train_config={saved!r} but this run uses {train_config!r}; "
+                        "refusing to resume"
+                    )
+                if saved is not None and train_config is not None:
+                    mism = _config_mismatches(saved, train_config, include_regime=False)
+                    if mism:
+                        raise ValueError("training configuration changed (" + "; ".join(mism) + "); refusing to resume")
+                notes.extend(str(n) for n in cached.get("train_config_notes") or [])
+            elif trains:
+                notes.append("legacy_partial_train_config_unverified")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to load partial eval cache {partial_path} (refusing to silently "
+                f"discard prior evaluation state): {exc}"
+            ) from exc
+    ck: Optional[Dict[str, Any]] = None
+    if trains and adapter_ckpt.is_file():
+        try:
+            ck = torch.load(adapter_ckpt, map_location=map_location, weights_only=False)
+            if not isinstance(ck, dict):
+                raise ValueError("checkpoint root must be a dict")
+            _check_resume_identity("adapter checkpoint", ck, arm, seed, required="train_config" in ck)
+            notes.extend(_validate_ckpt_progress(ck, train_config, partial_exists=cached is not None))
+            saved_ck_cfg = ck.get("train_config")
+            if isinstance(saved_ck_cfg, dict):
+                saved_partial_cfg = (cached or {}).get("train_config")
+                if isinstance(saved_partial_cfg, dict):
+                    mism = _config_mismatches(saved_partial_cfg, saved_ck_cfg, include_regime=True)
+                    if mism:
+                        raise ValueError(
+                            "partial eval cache and checkpoint record different training (" + "; ".join(mism) + "); refusing to resume"
+                        )
+                if ck.get("status") in TRAIN_DONE_STATUSES:
+                    # Eval-only recovery: report the regime the adapter was trained under, not this burst's hardware.
+                    train_config = dict(saved_ck_cfg)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to resume adapter checkpoint {adapter_ckpt} (refusing to silently "
+                f"retrain from scratch): {exc}"
+            ) from exc
+    return {"ckpt": ck, "partial": cached, "notes": sorted(set(notes)), "train_config": train_config}
 
 
 def _capture_train_rng(rng: random.Random, scaler: Any, use_scaler: bool) -> Dict[str, Any]:
@@ -964,6 +1233,10 @@ def _verify_saved_run(path: Path, arm: str, seed: int, depths: List[int]) -> Non
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    if args.skip_existing and args.overwrite:
+        sys.stderr.write("[run_track2] ERROR: --skip-existing and --overwrite are mutually exclusive; pass only one.\n")
+        sys.stderr.flush()
+        return 2
     t_global = time.monotonic()
 
     data_dir = Path(args.data_dir)
@@ -1069,6 +1342,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(
             f"[run_track2] 16GB VRAM detected: using micro_bs={eff_bs}, grad_accum={eff_grad_accum} (same eff_bs={eff_bs*eff_grad_accum})",
             flush=True,
+        )
+
+    base_train_config = _train_config(args, eff_bs, eff_grad_accum, len(encoded_train))
+    # Preflight every pending target's resume files before loading weights or writing any evidence.
+    for arm, seed, mp in requested_targets:
+        if args.skip_existing and mp.is_file():
+            continue
+        _inspect_resume_state(
+            arm=arm,
+            seed=seed,
+            adapter_ckpt=ckpt_dir / f"ouro_{arm}_seed{seed}.pt",
+            partial_path=results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.partial.json",
+            train_config=base_train_config if (arm != "vanilla" and args.train_steps > 0) else None,
+            map_location="cpu",
         )
 
     # Load frozen Ouro-1.4B once and reuse across arms (base weights never mutate)
@@ -1181,39 +1468,40 @@ def main(argv: Optional[List[str]] = None) -> int:
             partial_path = results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.partial.json"
             train_loss_history: List[Dict[str, Any]] = []
             train_rng_notes: List[str] = []
+            train_config = base_train_config if (arm != "vanilla" and args.train_steps > 0 and trainable_params) else None
+            resume = _inspect_resume_state(
+                arm=arm,
+                seed=seed,
+                adapter_ckpt=adapter_ckpt,
+                partial_path=partial_path,
+                train_config=train_config,
+                map_location=device,
+            )
+            train_config_notes: List[str] = list(resume["notes"])
+            if train_config is not None:
+                train_config = resume["train_config"]  # trained regime when only evaluation remains
 
-            if arm != "vanilla" and args.train_steps > 0 and trainable_params:
-                if partial_path.is_file() and not adapter_ckpt.is_file():
-                    raise RuntimeError(
-                        f"Refusing to retrain {arm}/seed{seed} from scratch while partial eval cache "
-                        f"{partial_path} exists without matching adapter checkpoint {adapter_ckpt}. "
-                        "Restore the checkpoint or remove the stale partial cache explicitly."
-                    )
-
-                optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
-                warmup = max(1, int(0.05 * args.train_steps))
+            if train_config is not None:
+                optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=TRAIN_WEIGHT_DECAY)
 
                 def _lr_fn(st: int) -> float:
-                    if st < warmup:
-                        return float(st + 1) / float(warmup)
-                    prog = min(1.0, float(st - warmup) / float(max(1, args.train_steps - warmup)))
-                    return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+                    return _lr_multiplier(st, args.train_steps)
 
                 scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_fn)
                 start_step = 0
                 saved_rng: Optional[Dict[str, Any]] = None
-                if adapter_ckpt.is_file():
+                ck = resume["ckpt"]
+                if ck is not None:
                     try:
-                        ck = torch.load(adapter_ckpt, map_location=device, weights_only=False)
-                        if not isinstance(ck, dict):
-                            raise ValueError("checkpoint root must be a dict")
-                        _check_resume_identity("adapter checkpoint", ck, arm, seed)
                         if hasattr(wrapped, "load_adapter_state_dict"):
                             wrapped.load_adapter_state_dict(ck["adapter_state_dict"])
                         else:
                             wrapped.load_state_dict(ck["adapter_state_dict"], strict=False)
                         if "optimizer_state_dict" in ck:
                             optimizer.load_state_dict(ck["optimizer_state_dict"])
+                            for p, st in optimizer.state.items():
+                                if any(st[key].shape != p.shape for key in ("exp_avg", "exp_avg_sq")):
+                                    raise ValueError("AdamW moments do not match adapter parameter shapes; refusing to resume")
                         if "scheduler_state_dict" in ck:
                             scheduler.load_state_dict(ck["scheduler_state_dict"])
                         start_step = int(ck.get("step", 0))
@@ -1259,7 +1547,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         input_ids, attn_mask, labels = _collate_train_batch(
                             batch_items, tokenizer.pad_token_id, device
                         )
-                        k_train = rng.choice([4, 8])
+                        k_train = rng.choice(TRAIN_K_CHOICES)
                         with torch.amp.autocast(
                             device_type=device.type,
                             dtype=amp_dtype,
@@ -1276,11 +1564,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
                     if use_scaler:
                         scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+                        torch.nn.utils.clip_grad_norm_(trainable_params, TRAIN_GRAD_CLIP_NORM)
                         scaler.step(optimizer)
                         scaler.update()
                     else:
-                        torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+                        torch.nn.utils.clip_grad_norm_(trainable_params, TRAIN_GRAD_CLIP_NORM)
                         optimizer.step()
                     scheduler.step()
                     _refresh_burst_peak()
@@ -1313,6 +1601,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 "scheduler_state_dict": scheduler.state_dict(),
                                 "train_rng_state": _capture_train_rng(rng, scaler, use_scaler),
                                 "train_rng_notes": list(train_rng_notes),
+                                "train_config": dict(train_config),
+                                "train_config_notes": list(train_config_notes),
                                 "train_loss_history": train_loss_history,
                                 "burst_history": _all_bursts("time_budget_train" if hit_budget else "in_progress"),
                                 "legacy_elapsed_unknown": bool(clean_legacy),
@@ -1343,6 +1633,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             "seed": seed,
                             "adapter_state_dict": state_dict,
                             "train_rng_notes": list(train_rng_notes),
+                            "train_config": dict(train_config),
+                            "train_config_notes": list(train_config_notes),
                             "train_loss_history": train_loss_history,
                             "burst_history": _all_bursts("train_completed"),
                             "legacy_elapsed_unknown": bool(clean_legacy),
@@ -1358,33 +1650,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             # Evaluation across eval_ks + cliff_k (with incremental per-K and mid-dataset resume cache)
             by_k: Dict[str, Any] = {}
             in_progress: Dict[str, Any] = {}
-            if partial_path.is_file():
-                try:
-                    cached = json.loads(partial_path.read_text(encoding="utf-8"))
-                    if not isinstance(cached, dict):
-                        raise ValueError("partial eval cache root must be a JSON object")
-                    _check_resume_identity("partial eval cache", cached, arm, seed)
-                    if isinstance(cached.get("by_k"), dict):
-                        by_k = cached["by_k"]
-                    if isinstance(cached.get("in_progress"), dict):
-                        in_progress = cached["in_progress"]
-                    if isinstance(cached.get("burst_history"), list):
-                        prior_bursts = _merge_burst_histories(prior_bursts, cached["burst_history"])
-                        if cached.get("legacy_elapsed_unknown"):
-                            legacy_sources.extend(cached.get("legacy_sources") or ["partial_eval"])
-                    elif by_k or in_progress:
-                        legacy_sources.append("partial_eval")
-                    if by_k or in_progress:
-                        print(
-                            f"[run_track2] Resumed partial eval {partial_path.name} "
-                            f"completed_K={sorted(by_k.keys())} in_progress_K={sorted(in_progress.keys())}",
-                            flush=True,
-                        )
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Failed to load partial eval cache {partial_path} (refusing to silently "
-                        f"discard prior evaluation state): {exc}"
-                    ) from exc
+            cached = resume["partial"]  # parsed and validated before any training/eval mutation
+            if cached is not None:
+                if isinstance(cached.get("by_k"), dict):
+                    by_k = cached["by_k"]
+                if isinstance(cached.get("in_progress"), dict):
+                    in_progress = cached["in_progress"]
+                if isinstance(cached.get("burst_history"), list):
+                    prior_bursts = _merge_burst_histories(prior_bursts, cached["burst_history"])
+                    if cached.get("legacy_elapsed_unknown"):
+                        legacy_sources.extend(cached.get("legacy_sources") or ["partial_eval"])
+                elif by_k or in_progress:
+                    legacy_sources.append("partial_eval")
+                if by_k or in_progress:
+                    print(
+                        f"[run_track2] Resumed partial eval {partial_path.name} "
+                        f"completed_K={sorted(by_k.keys())} in_progress_K={sorted(in_progress.keys())}",
+                        flush=True,
+                    )
 
             def _save_partial(stop_reason: str = "in_progress") -> None:
                 partial_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1398,6 +1681,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             "seed": seed,
                             "by_k": by_k,
                             "in_progress": in_progress,
+                            "train_config": dict(train_config) if train_config is not None else None,
+                            "train_config_notes": list(train_config_notes),
                             "burst_history": _all_bursts(stop_reason),
                             "legacy_elapsed_unknown": bool(clean_legacy),
                             "legacy_sources": clean_legacy,
@@ -1555,6 +1840,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "seed": seed,
                         "adapter_state_dict": state_dict,
                         "train_rng_notes": list(train_rng_notes),
+                        "train_config": dict(train_config) if train_config is not None else None,
+                        "train_config_notes": list(train_config_notes),
                         "train_loss_history": train_loss_history,
                         "burst_history": final_bursts,
                         "legacy_elapsed_unknown": provenance["legacy_elapsed_unknown"],
@@ -1594,6 +1881,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "train_rng_resume": {
                         "exact": not train_rng_notes,
                         "notes": list(train_rng_notes),
+                    },
+                    "train_config": dict(train_config) if train_config is not None else None,
+                    "train_config_resume": {
+                        "verified": not train_config_notes,
+                        "notes": list(train_config_notes),
                     },
                     "metrics": {"by_k": by_k},
                     "counterfactuals": {},
