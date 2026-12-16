@@ -278,6 +278,7 @@ class Track1LoopedTransformer(nn.Module):
         freeze_wf_at_k: Optional[int] = None,
         record_trajectory: bool = False,
         attention_mask: Optional[torch.Tensor] = None,
+        track_wf_peak: bool = False,
     ) -> Dict[str, Any]:
         B, L = input_ids.shape
         device = input_ids.device
@@ -319,6 +320,13 @@ class Track1LoopedTransformer(nn.Module):
         wf_snapshots: List[torch.Tensor] = []
         telemetry_list: List[Dict[str, Any]] = []
         step_entropies: List[float] = []
+
+        do_track_wf_peak = bool(track_wf_peak and self.plasticity is not None)
+        wf_frob_max_dev: Optional[torch.Tensor] = None
+        has_nonfinite_wf_dev: Optional[torch.Tensor] = None
+        if do_track_wf_peak:
+            wf_frob_max_dev = torch.zeros((), device=device, dtype=torch.float32)
+            has_nonfinite_wf_dev = torch.zeros((), device=device, dtype=torch.bool)
 
         last_task_logits: Optional[torch.Tensor] = None
 
@@ -382,6 +390,20 @@ class Track1LoopedTransformer(nn.Module):
                         else:
                             W_f, _ = self.plasticity.update(H, H_next, u, W_f, attention_mask=attention_mask)
                     H = H_next
+
+                if do_track_wf_peak:
+                    assert wf_frob_max_dev is not None and has_nonfinite_wf_dev is not None
+                    with torch.no_grad():
+                        wf_det = W_f.detach().float()
+                        step_frobs = torch.linalg.vector_norm(wf_det, dim=(-2, -1))
+                        step_frob_finite = torch.isfinite(step_frobs)
+                        step_has_nonfinite = (~torch.isfinite(wf_det).all()) | (~step_frob_finite.all())
+                        has_nonfinite_wf_dev = has_nonfinite_wf_dev | step_has_nonfinite
+                        if step_frobs.numel() > 0:
+                            safe_frobs = torch.where(
+                                step_frob_finite, step_frobs, torch.zeros_like(step_frobs)
+                            )
+                            wf_frob_max_dev = torch.maximum(wf_frob_max_dev, safe_frobs.max())
 
             elif self.operloop is not None:
                 assert oper_mom is not None
@@ -491,6 +513,10 @@ class Track1LoopedTransformer(nn.Module):
             "all_logits": all_logits,
             "W_f": W_f,
         }
+        if do_track_wf_peak:
+            assert wf_frob_max_dev is not None and has_nonfinite_wf_dev is not None
+            out["wf_frob_max"] = float(wf_frob_max_dev.item())
+            out["has_nonfinite_wf"] = bool(has_nonfinite_wf_dev.item())
         if record_trajectory:
             out["trajectory"] = {
                 "wf_snapshots": wf_snapshots,

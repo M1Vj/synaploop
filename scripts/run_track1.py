@@ -43,6 +43,7 @@ from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # no
 
 GPU_CU_PER_HOUR = {"H100": 18.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
 RESUME_CHECKPOINT_FORMAT_VERSION = 3
+TRACK1_STAGES: Tuple[str, ...] = ("a1", "a1_retry", "a2a", "a2b", "a2c")
 _MIDRUN_STATE_KEYS = (
     "optimizer_state_dict",
     "scheduler_state_dict",
@@ -61,6 +62,8 @@ class NonFiniteLossError(RuntimeError):
 
 
 def _has_midrun_state_markers(ckpt: Mapping[str, Any]) -> bool:
+    if ckpt.get("checkpoint_status") == "midrun":
+        return True
     return any(k in ckpt for k in _MIDRUN_STATE_KEYS)
 
 
@@ -365,6 +368,7 @@ def _build_midrun_checkpoint(
     device: torch.device,
     amp_dtype: torch.dtype,
     train_loss_history: List[Dict[str, Any]],
+    stage: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not _is_strict_int(total_steps) or total_steps <= 0:
         raise ValueError(f"total_steps must be a positive int, got {total_steps!r}")
@@ -374,8 +378,11 @@ def _build_midrun_checkpoint(
         )
     if not _is_strict_int(k_min) or not _is_strict_int(k_max) or k_min < 1 or k_min > k_max:
         raise ValueError(f"Invalid depth range: k_min={k_min!r}, k_max={k_max!r} (require 1 <= k_min <= k_max)")
-    return {
+    if stage is not None and (not isinstance(stage, str) or stage not in TRACK1_STAGES):
+        raise ValueError(f"Invalid stage={stage!r} (expected one of {TRACK1_STAGES})")
+    payload: Dict[str, Any] = {
         "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
+        "checkpoint_status": "midrun",
         "step": int(completed_steps),
         "total_steps": int(total_steps),
         "k_min": int(k_min),
@@ -396,6 +403,9 @@ def _build_midrun_checkpoint(
         "rng_state": _capture_rng_state(device),
         "train_loss_history": list(train_loss_history),
     }
+    if stage is not None:
+        payload["stage"] = stage
+    return payload
 
 
 def _build_completed_checkpoint(
@@ -410,13 +420,17 @@ def _build_completed_checkpoint(
     model: torch.nn.Module,
     rng_state: Optional[Dict[str, Any]] = None,
     train_loss_history: Optional[List[Dict[str, Any]]] = None,
+    stage: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not _is_strict_int(total_steps) or total_steps < 0:
         raise ValueError(f"total_steps must be a non-negative int, got {total_steps!r}")
     if not _is_strict_int(k_min) or not _is_strict_int(k_max) or k_min < 1 or k_min > k_max:
         raise ValueError(f"Invalid depth range: k_min={k_min!r}, k_max={k_max!r} (require 1 <= k_min <= k_max)")
+    if stage is not None and (not isinstance(stage, str) or stage not in TRACK1_STAGES):
+        raise ValueError(f"Invalid stage={stage!r} (expected one of {TRACK1_STAGES})")
     payload: Dict[str, Any] = {
         "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
+        "checkpoint_status": "completed",
         "step": int(total_steps),
         "total_steps": int(total_steps),
         "k_min": int(k_min),
@@ -427,6 +441,8 @@ def _build_completed_checkpoint(
         "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
         "model_state_dict": model.state_dict(),
     }
+    if stage is not None:
+        payload["stage"] = stage
     if rng_state is not None:
         payload["rng_state"] = rng_state
     if train_loss_history is not None:
@@ -452,6 +468,7 @@ def _load_resume_checkpoint(
     total_steps: int,
     expected_k_min: int,
     expected_k_max: int,
+    expected_stage: Optional[str] = None,
 ) -> Tuple[int, List[Dict[str, Any]]]:
     if not _is_strict_int(total_steps) or total_steps < 0:
         raise ValueError(f"total_steps must be a non-negative int, got {total_steps!r}")
@@ -464,6 +481,8 @@ def _load_resume_checkpoint(
         raise ValueError(
             f"Invalid expected depth range: expected_k_min={expected_k_min!r}, expected_k_max={expected_k_max!r}"
         )
+    if expected_stage is not None and (not isinstance(expected_stage, str) or expected_stage not in TRACK1_STAGES):
+        raise ValueError(f"Invalid expected_stage={expected_stage!r} (expected one of {TRACK1_STAGES})")
 
     try:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -532,6 +551,20 @@ def _load_resume_checkpoint(
         raise CheckpointResumeError(
             f"Checkpoint {ckpt_path} seed mismatch: checkpoint seed={ckpt['seed']!r}, expected {expected_seed}"
         )
+    if "stage" in ckpt:
+        raw_stage = ckpt["stage"]
+        if not isinstance(raw_stage, str) or raw_stage not in TRACK1_STAGES:
+            raise CheckpointResumeError(
+                f"Corrupt checkpoint {ckpt_path}: invalid 'stage'={raw_stage!r} (expected one of {TRACK1_STAGES})"
+            )
+        if expected_stage is not None and raw_stage != expected_stage:
+            raise CheckpointResumeError(
+                f"Checkpoint {ckpt_path} stage mismatch: checkpoint stage={raw_stage!r}, expected {expected_stage!r}"
+            )
+    if "checkpoint_status" in ckpt and ckpt["checkpoint_status"] not in ("midrun", "completed"):
+        raise CheckpointResumeError(
+            f"Corrupt checkpoint {ckpt_path}: invalid 'checkpoint_status'={ckpt['checkpoint_status']!r}"
+        )
 
     raw_history = ckpt.get("train_loss_history", [])
     if not isinstance(raw_history, list):
@@ -579,6 +612,11 @@ def _load_resume_checkpoint(
         return start_step, train_loss_history
 
     # Mid-run training checkpoint: fail closed unless exact resume state is complete and consistent.
+    if "checkpoint_status" in ckpt and ckpt["checkpoint_status"] != "midrun":
+        raise CheckpointResumeError(
+            f"Corrupt checkpoint {ckpt_path}: checkpoint_status={ckpt['checkpoint_status']!r} "
+            f"conflicts with mid-run step {start_step}/{total_steps}."
+        )
     required_keys = [
         "total_steps",
         "k_min",
@@ -777,6 +815,7 @@ def _forward_model(
     attention_mask: Optional[torch.Tensor] = None,
     deep_supervision_steps: int = 4,
     record_trajectory: bool = False,
+    track_wf_peak: bool = False,
 ) -> Dict[str, Any]:
     """Run Track1LoopedTransformer.forward cleanly with exact parameter names."""
     raw_model = getattr(model, "_orig_mod", model)
@@ -803,6 +842,8 @@ def _forward_model(
         kwargs["deep_supervision_last"] = deep_supervision_steps
     if record_trajectory and ("record_trajectory" in params or has_var_kw):
         kwargs["record_trajectory"] = True
+    if track_wf_peak and ("track_wf_peak" in params or has_var_kw):
+        kwargs["track_wf_peak"] = True
 
     out = model(x, **kwargs)
     if isinstance(out, dict):
@@ -912,6 +953,7 @@ def evaluate_at_k(
     n_examples = 0
     has_nan_or_inf = False
     wf_frob_max = 0.0
+    wf_frob_scope = "not_applicable"
 
     for batch in dataloader:
         x, y, meta = _unpack_batch(batch)
@@ -925,7 +967,7 @@ def evaluate_at_k(
         bs = x.shape[0]
 
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
-            out = _forward_model(model, x, K, attention_mask=attn_mask)
+            out = _forward_model(model, x, K, attention_mask=attn_mask, track_wf_peak=True)
         logits = out["logits"]
 
         if not torch.isfinite(logits).all():
@@ -939,11 +981,19 @@ def evaluate_at_k(
 
         wf_tensor = out.get("W_f")
         if isinstance(wf_tensor, torch.Tensor):
-            if not torch.isfinite(wf_tensor).all():
-                has_nan_or_inf = True
+            if "wf_frob_max" in out and "has_nonfinite_wf" in out:
+                if wf_frob_scope != "terminal_only":
+                    wf_frob_scope = "all_loop_steps"
+                vf = float(out["wf_frob_max"])
+                has_nan_or_inf |= bool(out["has_nonfinite_wf"])
             else:
+                # Older model interfaces expose only the state after the last update.
+                wf_frob_scope = "terminal_only"
                 vf = float(wf_tensor.detach().float().norm(dim=(-2, -1)).max().item())
+            if math.isfinite(vf):
                 wf_frob_max = max(wf_frob_max, vf)
+            else:
+                has_nan_or_inf = True
 
         if task == "s5" and "length" in meta and "final_target" in meta:
             preds = logits.argmax(dim=-1)
@@ -997,6 +1047,7 @@ def evaluate_at_k(
         "token_acc": round(tok_acc, 6),
         "loss": round(mean_loss, 6) if math.isfinite(mean_loss) else None,
         "wf_frob_max": round(float(wf_frob_max), 6),
+        "wf_frob_scope": wf_frob_scope,
         "has_nan_or_inf": bool(has_nan_or_inf),
         "correct_bits": "".join("1" if v else "0" for v in all_exact),
         "stratified": stratified,
@@ -1022,7 +1073,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--data-dir", default="data_cache")
     p.add_argument("--results-dir", default="results")
     p.add_argument("--ckpt-dir", default="checkpoints")
-    p.add_argument("--stage", default="a1", choices=["a1", "a1_retry", "a2a", "a2b", "a2c"])
+    p.add_argument("--stage", default="a1", choices=list(TRACK1_STAGES))
     p.add_argument("--time-budget-sec", type=float, default=2200.0)
     p.add_argument("--ckpt-every", type=int, default=1000)
     p.add_argument("--skip-existing", action="store_true")
@@ -1169,6 +1220,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     total_steps=args.steps,
                     expected_k_min=args.k_min,
                     expected_k_max=args.k_max,
+                    expected_stage=args.stage,
                 )
                 print(f"[run_track1] Resumed {run_ckpt_path.name} at step {start_step}", flush=True)
 
@@ -1274,6 +1326,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             device=device,
                             amp_dtype=amp_dtype,
                             train_loss_history=train_loss_history,
+                            stage=args.stage,
                         ),
                         run_ckpt_path,
                     )
@@ -1302,6 +1355,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         model=model,
                         rng_state=_capture_rng_state(device),
                         train_loss_history=train_loss_history,
+                        stage=args.stage,
                     ),
                     run_ckpt_path,
                 )
@@ -1388,6 +1442,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         seed=seed,
                         cfg=cfg,
                         model=model,
+                        stage=args.stage,
                     ),
                     run_ckpt_path,
                 )

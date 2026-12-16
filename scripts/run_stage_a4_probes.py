@@ -8,21 +8,26 @@ to a separate scratch output path) and extracts:
 - Taboo trigger rate stratified by DLX backtrack depth (Sudoku) or alpha bucket (3-SAT)
 - Batch-shuffle (k=K//2) and freeze-W_f (k=K//2) counterfactual accuracy drops
 
-By default writes results/runs/probes/stage_a4_probes.json from saved checkpoints only,
-refusing to silently overwrite existing outputs or silently retrain from scratch.
+By default writes results/runs/probes/stage_a4_probes.json from verified completed
+Track 1 checkpoints only (requiring supported format version, step == total_steps > 0,
+confirmed stage/identity, and absence of mid-run training state markers), refusing to
+silently accept mid-run/unverifiable checkpoints, overwrite existing outputs, or silently
+retrain from scratch.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import json
 from pathlib import Path
 import random
+import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import torch
@@ -41,7 +46,277 @@ from synaploop.diagnostics import (  # noqa: E402
     evaluate_counterfactuals,
 )
 from synaploop.manifest import get_git_sha  # noqa: E402
-from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # noqa: E402
+from synaploop.model import TRACK1_ARMS, Track1LoopedTransformer, make_iso_param_config  # noqa: E402
+
+
+SUPPORTED_CHECKPOINT_FORMAT_VERSIONS: Tuple[int, ...] = (3,)
+SUPPORTED_TRACK1_STAGES: Tuple[str, ...] = ("a1", "a1_retry", "a2a", "a2b", "a2c")
+SUPPORTED_PROBE_TASKS: Tuple[str, ...] = ("sudoku", "sat3", "s5")
+_MIDRUN_STATE_KEYS: Tuple[str, ...] = (
+    "optimizer_state_dict",
+    "scheduler_state_dict",
+    "scaler_state_dict",
+    "depth_rng_state",
+    "data_iter_state",
+)
+_CANONICAL_CKPT_RE = re.compile(
+    r"^(a1_retry|a2a|a2b|a2c|a1)_(sudoku|sat3|s5)_([a-z0-9_]+)_seed(\d+)\.pt$"
+)
+_STAGE_PREFIX_RE = re.compile(r"^(a1_retry|a2a|a2b|a2c|a1)_")
+
+
+class CheckpointValidationError(ValueError):
+    """Raised when a Stage A4 checkpoint is mid-run, legacy/unverifiable, corrupt, or inconsistent."""
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _parse_canonical_ckpt_filename(filename: str) -> Optional[Dict[str, Any]]:
+    m = _CANONICAL_CKPT_RE.match(filename.lower())
+    if m is None:
+        return None
+    return {
+        "stage": m.group(1),
+        "task": m.group(2),
+        "arm": m.group(3),
+        "seed": int(m.group(4)),
+    }
+
+
+def _validate_checkpoint_payload(
+    ckpt: Any,
+    ckpt_path: Path,
+    *,
+    checkpoint_sha256: str,
+    checkpoint_size_bytes: int,
+) -> Dict[str, Any]:
+    """Fail-closed validation proving a Track 1 .pt file is a completed, stage-confirmed checkpoint."""
+    name = ckpt_path.name
+    if not isinstance(ckpt, Mapping):
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: expected mapping payload, got {type(ckpt).__name__}."
+        )
+    if "adapter_state_dict" in ckpt and "model_state_dict" not in ckpt:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: Track 2 adapter checkpoint is not valid for Track 1 Stage A4 probing."
+        )
+    model_sd = ckpt.get("model_state_dict")
+    if not isinstance(model_sd, Mapping) or len(model_sd) == 0:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: missing valid non-empty 'model_state_dict'."
+        )
+
+    fmt_ver = ckpt.get("checkpoint_format_version")
+    if fmt_ver is None:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: unverifiable legacy checkpoint missing 'checkpoint_format_version' "
+            f"(supported completed format versions: {SUPPORTED_CHECKPOINT_FORMAT_VERSIONS})."
+        )
+    if not _is_strict_int(fmt_ver) or int(fmt_ver) not in SUPPORTED_CHECKPOINT_FORMAT_VERSIONS:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: unsupported checkpoint_format_version={fmt_ver!r} "
+            f"(supported: {SUPPORTED_CHECKPOINT_FORMAT_VERSIONS})."
+        )
+    fmt_ver_int = int(fmt_ver)
+
+    raw_status = ckpt.get("checkpoint_status")
+    if raw_status is not None:
+        if not isinstance(raw_status, str) or raw_status != "completed":
+            if raw_status == "midrun":
+                raise CheckpointValidationError(
+                    f"Checkpoint {name}: refusing mid-run checkpoint (checkpoint_status='midrun')."
+                )
+            raise CheckpointValidationError(
+                f"Checkpoint {name}: invalid checkpoint_status={raw_status!r} (expected 'completed')."
+            )
+
+    present_midrun = [k for k in _MIDRUN_STATE_KEYS if k in ckpt]
+    if present_midrun:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: refusing mid-run checkpoint containing mid-run state marker(s): "
+            f"{', '.join(present_midrun)}."
+        )
+
+    raw_step = ckpt.get("step")
+    raw_total = ckpt.get("total_steps")
+    if not _is_strict_int(raw_step):
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: missing or invalid integer 'step'={raw_step!r} (unverifiable completion)."
+        )
+    if not _is_strict_int(raw_total):
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: missing or invalid integer 'total_steps'={raw_total!r} (unverifiable completion)."
+        )
+    step = int(raw_step)
+    total_steps = int(raw_total)
+    if total_steps <= 0 or step <= 0:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: step={step} and total_steps={total_steps} must be positive integers."
+        )
+    if step < total_steps:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: refusing incomplete mid-run checkpoint (step={step} < total_steps={total_steps})."
+        )
+    if step > total_steps:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: corrupt checkpoint (step={step} > total_steps={total_steps})."
+        )
+
+    k_min: Optional[int] = None
+    k_max: Optional[int] = None
+    if ("k_min" in ckpt) != ("k_max" in ckpt):
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: incomplete k_min/k_max metadata."
+        )
+    if "k_min" in ckpt:
+        raw_k_min = ckpt["k_min"]
+        raw_k_max = ckpt["k_max"]
+        if (
+            not _is_strict_int(raw_k_min)
+            or not _is_strict_int(raw_k_max)
+            or int(raw_k_min) < 1
+            or int(raw_k_min) > int(raw_k_max)
+        ):
+            raise CheckpointValidationError(
+                f"Checkpoint {name}: invalid k_min/k_max=({raw_k_min!r}, {raw_k_max!r})."
+            )
+        k_min = int(raw_k_min)
+        k_max = int(raw_k_max)
+
+    raw_task = ckpt.get("task")
+    if not isinstance(raw_task, str) or not raw_task.strip():
+        raise CheckpointValidationError(f"Checkpoint {name}: missing valid 'task' metadata.")
+    task = raw_task.strip().lower()
+    if task not in SUPPORTED_PROBE_TASKS:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: unsupported task={task!r} (expected one of {SUPPORTED_PROBE_TASKS})."
+        )
+
+    raw_arm = ckpt.get("arm")
+    if not isinstance(raw_arm, str) or not raw_arm.strip():
+        raise CheckpointValidationError(f"Checkpoint {name}: missing valid 'arm' metadata.")
+    arm = raw_arm.strip()
+    if arm not in TRACK1_ARMS:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: unsupported Track 1 arm={arm!r} (expected one of {TRACK1_ARMS})."
+        )
+
+    raw_seed = ckpt.get("seed")
+    if not _is_strict_int(raw_seed) or int(raw_seed) < 0:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: missing or invalid non-negative integer 'seed'={raw_seed!r}."
+        )
+    seed = int(raw_seed)
+
+    raw_stage = ckpt.get("stage")
+    if not isinstance(raw_stage, str) or not raw_stage.strip():
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: missing confirmed 'stage' metadata "
+            f"(expected one of {SUPPORTED_TRACK1_STAGES}; unverifiable legacy checkpoint)."
+        )
+    stage = raw_stage.strip().lower()
+    if stage not in SUPPORTED_TRACK1_STAGES:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: unsupported or unconfirmed stage={stage!r} "
+            f"(expected one of {SUPPORTED_TRACK1_STAGES})."
+        )
+
+    cfg_obj = ckpt.get("config")
+    if isinstance(cfg_obj, Mapping) and "arm" in cfg_obj and cfg_obj["arm"] != arm:
+        raise CheckpointValidationError(
+            f"Checkpoint {name}: config.arm={cfg_obj['arm']!r} conflicts with checkpoint arm={arm!r}."
+        )
+
+    parsed_name = _parse_canonical_ckpt_filename(name)
+    filename_identity_matched = False
+    if parsed_name is not None:
+        mismatches = []
+        for field_name, meta_val in (
+            ("stage", stage),
+            ("task", task),
+            ("arm", arm),
+            ("seed", seed),
+        ):
+            if parsed_name[field_name] != meta_val:
+                mismatches.append(f"{field_name}: filename={parsed_name[field_name]!r} vs ckpt={meta_val!r}")
+        if mismatches:
+            raise CheckpointValidationError(
+                f"Checkpoint {name}: filename identity conflicts with checkpoint metadata ({'; '.join(mismatches)})."
+            )
+        filename_identity_matched = True
+    else:
+        m_prefix = _STAGE_PREFIX_RE.match(name.lower())
+        if m_prefix is not None and m_prefix.group(1) != stage:
+            raise CheckpointValidationError(
+                f"Checkpoint {name}: filename stage prefix {m_prefix.group(1)!r} conflicts with checkpoint stage={stage!r}."
+            )
+
+    identity: Dict[str, Any] = {
+        "id": f"{stage}:{task}:{arm}:seed{seed}",
+        "stage": stage,
+        "task": task,
+        "arm": arm,
+        "seed": seed,
+    }
+    provenance: Dict[str, Any] = {
+        "checkpoint_name": name,
+        "checkpoint_sha256": checkpoint_sha256,
+        "checkpoint_size_bytes": checkpoint_size_bytes,
+        "checkpoint_format_version": fmt_ver_int,
+        "checkpoint_status": "completed",
+        "stage": stage,
+        "stage_source": "checkpoint_metadata",
+        "filename_identity_matched": filename_identity_matched,
+        "step": step,
+        "total_steps": total_steps,
+        "training_complete": True,
+        "midrun_state_markers_absent": True,
+        "verified": True,
+    }
+    if k_min is not None and k_max is not None:
+        provenance["k_min"] = k_min
+        provenance["k_max"] = k_max
+
+    return {
+        "stage": stage,
+        "task": task,
+        "arm": arm,
+        "seed": seed,
+        "step": step,
+        "total_steps": total_steps,
+        "checkpoint_format_version": fmt_ver_int,
+        "k_min": k_min,
+        "k_max": k_max,
+        "identity": identity,
+        "provenance": provenance,
+    }
+
+
+def _load_and_validate_checkpoint(ckpt_path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Load a Track 1 checkpoint on CPU and validate completion, stage, format, and provenance."""
+    try:
+        # Track 1 can atomically replace the path while a probe is starting.
+        # Hash and load the same open file so the digest identifies the probed weights.
+        with ckpt_path.open("rb") as fh:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+            ckpt_sha256, ckpt_size_bytes = digest.hexdigest(), fh.tell()
+            fh.seek(0)
+            ckpt = torch.load(fh, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise CheckpointValidationError(
+            f"Checkpoint {ckpt_path.name}: corrupt or unreadable torch checkpoint: {exc}"
+        ) from exc
+    meta = _validate_checkpoint_payload(
+        ckpt,
+        ckpt_path,
+        checkpoint_sha256=ckpt_sha256,
+        checkpoint_size_bytes=ckpt_size_bytes,
+    )
+    return dict(ckpt), meta
 
 
 def _utc_now() -> str:
@@ -237,7 +512,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument(
         "--checkpoints",
         default="",
-        help="Comma-separated .pt checkpoints (if empty, auto-discovers non-Ouro checkpoints in --ckpt-dir).",
+        help=(
+            "Comma-separated completed Track 1 .pt checkpoints (if empty, auto-discovers non-Ouro "
+            "checkpoints in --ckpt-dir and fails closed on any mid-run or unverifiable file)."
+        ),
     )
     p.add_argument("--ckpt-dir", default="checkpoints")
     p.add_argument("--data-dir", default="data_cache")
@@ -376,6 +654,33 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stderr.flush()
         return 2
 
+    validated_ckpts: List[Tuple[Path, Dict[str, Any], Dict[str, Any]]] = []
+    if not args.scratch_probe:
+        validation_errors: List[str] = []
+        seen_identities: Dict[Tuple[str, str, str, int], Path] = {}
+        for ckpt_path in ckpt_paths:
+            try:
+                ckpt_obj, meta = _load_and_validate_checkpoint(ckpt_path)
+            except CheckpointValidationError as exc:
+                validation_errors.append(str(exc))
+                continue
+            ident_key = (meta["stage"], meta["task"], meta["arm"], meta["seed"])
+            if ident_key in seen_identities:
+                prev = seen_identities[ident_key]
+                validation_errors.append(
+                    f"Duplicate checkpoint identity {meta['identity']['id']} across "
+                    f"{prev.name} and {ckpt_path.name}; pass explicit --checkpoints with unique identities."
+                )
+                continue
+            seen_identities[ident_key] = ckpt_path
+            validated_ckpts.append((ckpt_path, ckpt_obj, meta))
+
+        if validation_errors:
+            for msg in validation_errors:
+                sys.stderr.write(f"[stage_a4] ERROR: {msg}\n")
+            sys.stderr.flush()
+            return 2
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     dataset_cache: Dict[str, Tuple[Any, Any, Dict[str, Any]]] = {}
@@ -387,12 +692,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         return dataset_cache[task]
 
     if not args.scratch_probe:
-        for ckpt_path in ckpt_paths:
-            print(f"[stage_a4] Probing checkpoint: {ckpt_path.name}", flush=True)
-            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-            task = str(ckpt.get("task", args.fallback_task))
-            arm = str(ckpt.get("arm", "synaploop"))
-            seed = int(ckpt.get("seed", args.seed))
+        for ckpt_path, ckpt, meta in validated_ckpts:
+            task = meta["task"]
+            arm = meta["arm"]
+            seed = meta["seed"]
+            stage = meta["stage"]
+            print(
+                f"[stage_a4] Probing verified completed checkpoint: {ckpt_path.name} "
+                f"(id={meta['identity']['id']}, step={meta['step']}/{meta['total_steps']}, "
+                f"format=v{meta['checkpoint_format_version']})",
+                flush=True,
+            )
             _, test_ds, spec = _get_ds(task)
             cfg = make_iso_param_config(
                 arm=arm,
@@ -402,20 +712,33 @@ def main(argv: Optional[List[str]] = None) -> int:
                 task_type=spec["task_type"],
             )
             model = Track1LoopedTransformer(cfg).to(device)
-            model.load_state_dict(ckpt["model_state_dict"])
+            try:
+                model.load_state_dict(ckpt["model_state_dict"])
+            except Exception as exc:
+                sys.stderr.write(
+                    f"[stage_a4] ERROR: Checkpoint {ckpt_path.name}: corrupt or incompatible model_state_dict: {exc}\n"
+                )
+                sys.stderr.flush()
+                return 2
 
             loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False)
             cf = evaluate_counterfactuals(model, loader, K=args.probe_k, device=device, max_batches=args.max_batches)
             taboo_by_bucket = _probe_taboo_by_bucket(model, test_ds, task, K=args.probe_k, device=device, batch_size=args.batch_size)
             probes_out.append(
                 {
+                    **cf,
                     "source": "checkpoint",
                     "checkpoint_name": ckpt_path.name,
+                    "stage": stage,
                     "task": task,
                     "arm": arm,
                     "seed": seed,
+                    "step": meta["step"],
+                    "total_steps": meta["total_steps"],
+                    "checkpoint_format_version": meta["checkpoint_format_version"],
+                    "checkpoint_identity": meta["identity"],
+                    "checkpoint_provenance": meta["provenance"],
                     "probe_k": args.probe_k,
-                    **cf,
                     "taboo_by_bucket": taboo_by_bucket,
                 }
             )
@@ -469,7 +792,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 torch.cuda.empty_cache()
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: Dict[str, Any] = {
         "mode": "scratch_probe" if args.scratch_probe else "checkpoint",
         "timestamp_utc": _utc_now(),
         "git_sha": get_git_sha(REPO_ROOT),
@@ -477,6 +800,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         "probe_count": len(probes_out),
         "probes": probes_out,
     }
+    if not args.scratch_probe:
+        payload["checkpoint_validation"] = {
+            "strict": True,
+            "supported_format_versions": list(SUPPORTED_CHECKPOINT_FORMAT_VERSIONS),
+            "require_completed_step": True,
+            "require_confirmed_stage": True,
+            "reject_midrun_state_markers": True,
+        }
     tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
     tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     tmp_path.replace(out_path)

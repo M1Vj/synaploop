@@ -1154,3 +1154,74 @@ def test_main_midrun_ckpt_rejects_steps_or_depth_range_override_on_resume(
     with pytest.raises(mod.CheckpointResumeError, match="depth range mismatch"):
         mod.main([*base_argv, "--steps", "4", "--k-min", "3", "--k-max", "4"])
     assert not manifest_path.exists()
+
+
+def test_track1_checkpoints_embed_stage_and_status_metadata_and_guard_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_run_track1()
+    _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=3, bad_value=float("nan"))
+
+    ckpt_dir = tmp_path / "ckpts"
+    common = [
+        "--task", "sudoku",
+        "--arms", "synaploop",
+        "--seeds", "42",
+        "--steps", "4",
+        "--batch-size", "2",
+        "--eval-batch-size", "2",
+        "--k-min", "2",
+        "--k-max", "4",
+        "--eval-ks", "2",
+        "--counterfactual-k", "2",
+        "--data-dir", str(tmp_path / "data"),
+        "--results-dir", str(tmp_path / "results"),
+        "--ckpt-dir", str(ckpt_dir),
+        "--ckpt-every", "2",
+        "--save-ckpt",
+        "--num-workers", "0",
+    ]
+    with pytest.raises(mod.NonFiniteLossError):
+        mod.main([*common, "--stage", "a1_retry"])
+
+    mid_path = ckpt_dir / "a1_retry_sudoku_synaploop_seed42.pt"
+    mid_ckpt = torch.load(mid_path, map_location="cpu", weights_only=False)
+    assert mid_ckpt["stage"] == "a1_retry"
+    assert mid_ckpt["checkpoint_status"] == "midrun"
+    assert mid_ckpt["step"] == 2
+    assert mid_ckpt["total_steps"] == 4
+
+    # Stage mismatch on resume fails closed
+    comp = _make_toy_components(mod, dataset_size=8, batch_size=2, seed=42, total_steps=4)
+    with pytest.raises(mod.CheckpointResumeError, match="stage mismatch"):
+        mod._load_resume_checkpoint(
+            mid_path,
+            model=comp["model"],
+            optimizer=comp["optimizer"],
+            scheduler=comp["scheduler"],
+            scaler=comp["scaler"],
+            use_scaler=False,
+            depth_rng=comp["depth_rng"],
+            batch_sampler=comp["batch_sampler"],
+            device=torch.device("cpu"),
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=4,
+            expected_k_min=2,
+            expected_k_max=4,
+            expected_stage="a1",
+        )
+
+    # Healthy resume completes and overwrites with completed metadata + stage
+    _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=None)
+    assert mod.main([*common, "--stage", "a1_retry"]) == 0
+    done_ckpt = torch.load(mid_path, map_location="cpu", weights_only=False)
+    assert done_ckpt["checkpoint_format_version"] == mod.RESUME_CHECKPOINT_FORMAT_VERSION
+    assert done_ckpt["checkpoint_status"] == "completed"
+    assert done_ckpt["stage"] == "a1_retry"
+    assert done_ckpt["step"] == 4
+    assert done_ckpt["total_steps"] == 4
+    assert not mod._has_midrun_state_markers(done_ckpt)

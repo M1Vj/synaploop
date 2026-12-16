@@ -309,6 +309,8 @@ PYTHONPATH=src python3 scripts/run_track2_ouro.py \
 
 #### 3d. Fresh Stage A4 Mechanistic Probing & Replay Compilation
 
+Stage A4 accepts trusted, completed Track 1 checkpoints in format v3 with an embedded stage, matching identity and positive `step == total_steps`. It records the checkpoint digest with each probe. Older files without stage and completion metadata cannot establish the origin of a new probe. The archived probe results retain their original metadata. New Track 1 evaluations record fast-weight peaks across all loop steps. Historical per-depth maxima cover terminal states only.
+
 `scripts/run_stage_a4_probes.py` enforces replay-safety guards: by default it loads saved Track-1 checkpoints only, fails closed (exit `2`) if no checkpoints exist rather than silently retraining from scratch, and refuses to overwrite an existing probe JSON (protecting committed `results/runs/probes/stage_a4_probes.json`) unless `--overwrite` is explicitly passed or a separate `--output` / disposable `--results-dir` is used. Pass `--checkpoints` explicitly to probe only `synaploop` (omitting it auto-discovers every non-`ouro_` `*.pt` in `--ckpt-dir`, including `flatloop`/`loop_film`). Fast diagnostic scratch testing requires explicit `--scratch-probe`, which cannot be combined with `--checkpoints`, writes to `<results-dir>/runs/probes/scratch/stage_a4_probes_scratch.json` by default, and refuses to target canonical `stage_a4_probes.json`:
 
 ```bash

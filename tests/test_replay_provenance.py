@@ -321,7 +321,19 @@ def test_stage_a4_never_silently_overwrites_and_supports_separate_or_overwrite(
     tiny_model = _TinyProbeModel()
     ckpt_file = ckpt_dir / "a1_sudoku_synaploop_seed42.pt"
     torch.save(
-        {"task": "sudoku", "arm": "synaploop", "seed": 42, "model_state_dict": tiny_model.state_dict()},
+        {
+            "checkpoint_format_version": 3,
+            "checkpoint_status": "completed",
+            "stage": "a1",
+            "step": 10,
+            "total_steps": 10,
+            "k_min": 4,
+            "k_max": 16,
+            "task": "sudoku",
+            "arm": "synaploop",
+            "seed": 42,
+            "model_state_dict": tiny_model.state_dict(),
+        },
         ckpt_file,
     )
 
@@ -382,7 +394,22 @@ def test_stage_a4_never_silently_overwrites_and_supports_separate_or_overwrite(
     alt_payload = json.loads(alt_out.read_text(encoding="utf-8"))
     assert alt_payload["mode"] == "checkpoint"
     assert alt_payload["probe_count"] == 1
-    assert alt_payload["probes"][0]["checkpoint_name"] == ckpt_file.name
+    probe0 = alt_payload["probes"][0]
+    assert probe0["checkpoint_name"] == ckpt_file.name
+    assert probe0["stage"] == "a1"
+    assert probe0["step"] == 10
+    assert probe0["total_steps"] == 10
+    assert probe0["checkpoint_format_version"] == 3
+    assert probe0["checkpoint_identity"] == {
+        "id": "a1:sudoku:synaploop:seed42",
+        "stage": "a1",
+        "task": "sudoku",
+        "arm": "synaploop",
+        "seed": 42,
+    }
+    assert probe0["checkpoint_provenance"]["verified"] is True
+    assert probe0["checkpoint_provenance"]["training_complete"] is True
+    assert probe0["checkpoint_provenance"]["midrun_state_markers_absent"] is True
 
     # 3) Explicit --overwrite updates canonical output
     rc_ov = a4.main(
