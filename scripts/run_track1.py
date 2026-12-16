@@ -42,11 +42,26 @@ from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # no
 
 
 GPU_CU_PER_HOUR = {"H100": 18.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
-RESUME_CHECKPOINT_FORMAT_VERSION = 2
+RESUME_CHECKPOINT_FORMAT_VERSION = 3
+_MIDRUN_STATE_KEYS = (
+    "optimizer_state_dict",
+    "scheduler_state_dict",
+    "scaler_state_dict",
+    "depth_rng_state",
+    "data_iter_state",
+)
 
 
 class CheckpointResumeError(RuntimeError):
     """Raised when a Track 1 checkpoint is corrupt, incompatible, or lacks exact resume state."""
+
+
+class NonFiniteLossError(RuntimeError):
+    """Raised when Track 1 training encounters a non-finite loss (NaN or Inf)."""
+
+
+def _has_midrun_state_markers(ckpt: Mapping[str, Any]) -> bool:
+    return any(k in ckpt for k in _MIDRUN_STATE_KEYS)
 
 
 def _is_strict_int(val: Any) -> bool:
@@ -333,6 +348,9 @@ def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
 def _build_midrun_checkpoint(
     *,
     completed_steps: int,
+    total_steps: int,
+    k_min: int,
+    k_max: int,
     arm: str,
     task: str,
     seed: int,
@@ -348,9 +366,20 @@ def _build_midrun_checkpoint(
     amp_dtype: torch.dtype,
     train_loss_history: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
+    if not _is_strict_int(total_steps) or total_steps <= 0:
+        raise ValueError(f"total_steps must be a positive int, got {total_steps!r}")
+    if not _is_strict_int(completed_steps) or not (0 < completed_steps < total_steps):
+        raise ValueError(
+            f"completed_steps must be in (0, {total_steps}) for mid-run checkpoint, got {completed_steps!r}"
+        )
+    if not _is_strict_int(k_min) or not _is_strict_int(k_max) or k_min < 1 or k_min > k_max:
+        raise ValueError(f"Invalid depth range: k_min={k_min!r}, k_max={k_max!r} (require 1 <= k_min <= k_max)")
     return {
         "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
         "step": int(completed_steps),
+        "total_steps": int(total_steps),
+        "k_min": int(k_min),
+        "k_max": int(k_max),
         "arm": arm,
         "task": task,
         "seed": int(seed),
@@ -369,6 +398,42 @@ def _build_midrun_checkpoint(
     }
 
 
+def _build_completed_checkpoint(
+    *,
+    total_steps: int,
+    k_min: int,
+    k_max: int,
+    arm: str,
+    task: str,
+    seed: int,
+    cfg: Any,
+    model: torch.nn.Module,
+    rng_state: Optional[Dict[str, Any]] = None,
+    train_loss_history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    if not _is_strict_int(total_steps) or total_steps < 0:
+        raise ValueError(f"total_steps must be a non-negative int, got {total_steps!r}")
+    if not _is_strict_int(k_min) or not _is_strict_int(k_max) or k_min < 1 or k_min > k_max:
+        raise ValueError(f"Invalid depth range: k_min={k_min!r}, k_max={k_max!r} (require 1 <= k_min <= k_max)")
+    payload: Dict[str, Any] = {
+        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
+        "step": int(total_steps),
+        "total_steps": int(total_steps),
+        "k_min": int(k_min),
+        "k_max": int(k_max),
+        "arm": arm,
+        "task": task,
+        "seed": int(seed),
+        "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
+        "model_state_dict": model.state_dict(),
+    }
+    if rng_state is not None:
+        payload["rng_state"] = rng_state
+    if train_loss_history is not None:
+        payload["train_loss_history"] = list(train_loss_history)
+    return payload
+
+
 def _load_resume_checkpoint(
     ckpt_path: Path,
     *,
@@ -385,7 +450,21 @@ def _load_resume_checkpoint(
     expected_task: str,
     expected_seed: int,
     total_steps: int,
+    expected_k_min: int,
+    expected_k_max: int,
 ) -> Tuple[int, List[Dict[str, Any]]]:
+    if not _is_strict_int(total_steps) or total_steps < 0:
+        raise ValueError(f"total_steps must be a non-negative int, got {total_steps!r}")
+    if (
+        not _is_strict_int(expected_k_min)
+        or not _is_strict_int(expected_k_max)
+        or expected_k_min < 1
+        or expected_k_min > expected_k_max
+    ):
+        raise ValueError(
+            f"Invalid expected depth range: expected_k_min={expected_k_min!r}, expected_k_max={expected_k_max!r}"
+        )
+
     try:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     except Exception as exc:
@@ -401,10 +480,45 @@ def _load_resume_checkpoint(
     if not _is_strict_int(raw_step):
         raise CheckpointResumeError(f"Corrupt checkpoint {ckpt_path}: invalid 'step'={raw_step!r}")
     start_step = int(raw_step)
+
+    if "total_steps" in ckpt:
+        raw_total = ckpt["total_steps"]
+        if not _is_strict_int(raw_total) or int(raw_total) < 0:
+            raise CheckpointResumeError(
+                f"Corrupt checkpoint {ckpt_path}: invalid 'total_steps'={raw_total!r}"
+            )
+        if int(raw_total) != total_steps:
+            raise CheckpointResumeError(
+                f"Checkpoint {ckpt_path} total_steps mismatch: checkpoint total_steps={int(raw_total)}, "
+                f"expected {total_steps}"
+            )
+
     if start_step < 0 or start_step > total_steps or (total_steps > 0 and start_step == 0):
         raise CheckpointResumeError(
             f"Corrupt or incompatible checkpoint {ckpt_path}: step={start_step} out of valid range for total_steps={total_steps}"
         )
+
+    if ("k_min" in ckpt) != ("k_max" in ckpt):
+        raise CheckpointResumeError(
+            f"Corrupt or partial checkpoint {ckpt_path}: incomplete k_min/k_max metadata"
+        )
+    if "k_min" in ckpt:
+        raw_k_min = ckpt["k_min"]
+        raw_k_max = ckpt["k_max"]
+        if (
+            not _is_strict_int(raw_k_min)
+            or not _is_strict_int(raw_k_max)
+            or int(raw_k_min) < 1
+            or int(raw_k_min) > int(raw_k_max)
+        ):
+            raise CheckpointResumeError(
+                f"Corrupt checkpoint {ckpt_path}: invalid k_min/k_max=({raw_k_min!r}, {raw_k_max!r})"
+            )
+        if int(raw_k_min) != expected_k_min or int(raw_k_max) != expected_k_max:
+            raise CheckpointResumeError(
+                f"Checkpoint {ckpt_path} depth range mismatch: checkpoint k_min/k_max="
+                f"({int(raw_k_min)}, {int(raw_k_max)}), expected ({expected_k_min}, {expected_k_max})"
+            )
 
     if "arm" in ckpt and ckpt["arm"] != expected_arm:
         raise CheckpointResumeError(
@@ -426,8 +540,29 @@ def _load_resume_checkpoint(
         )
     train_loss_history = list(raw_history)
 
+    fmt_ver = ckpt.get("checkpoint_format_version")
+    if fmt_ver is not None and (
+        not _is_strict_int(fmt_ver) or int(fmt_ver) < 1 or int(fmt_ver) > RESUME_CHECKPOINT_FORMAT_VERSION
+    ):
+        raise CheckpointResumeError(
+            f"Unsupported checkpoint_format_version={fmt_ver!r} in {ckpt_path} "
+            f"(expected <= {RESUME_CHECKPOINT_FORMAT_VERSION})."
+        )
+
     # Completed-training checkpoint (eval-burst resume): 0 training steps remain.
     if start_step == total_steps:
+        if _has_midrun_state_markers(ckpt):
+            raise CheckpointResumeError(
+                f"Refusing to treat mid-run checkpoint {ckpt_path} at step {start_step} as completed "
+                f"(contains mid-run training state; cannot prove completion for total_steps={total_steps})."
+            )
+        if _is_strict_int(fmt_ver) and int(fmt_ver) == RESUME_CHECKPOINT_FORMAT_VERSION:
+            missing_meta = [k for k in ("total_steps", "k_min", "k_max") if k not in ckpt]
+            if missing_meta:
+                raise CheckpointResumeError(
+                    f"Corrupt or partial v{RESUME_CHECKPOINT_FORMAT_VERSION} completed checkpoint {ckpt_path}: "
+                    f"missing required metadata ({', '.join(missing_meta)})."
+                )
         validated_rng = None
         if ckpt.get("rng_state") is not None:
             validated_rng = _validate_and_normalize_rng_state(
@@ -444,8 +579,10 @@ def _load_resume_checkpoint(
         return start_step, train_loss_history
 
     # Mid-run training checkpoint: fail closed unless exact resume state is complete and consistent.
-    fmt_ver = ckpt.get("checkpoint_format_version")
     required_keys = [
+        "total_steps",
+        "k_min",
+        "k_max",
         "optimizer_state_dict",
         "scheduler_state_dict",
         "depth_rng_state",
@@ -461,11 +598,6 @@ def _load_resume_checkpoint(
         raise CheckpointResumeError(
             f"Refusing to resume legacy/partial mid-run checkpoint {ckpt_path} at step "
             f"{start_step}/{total_steps}: missing exact resume state ({detail})."
-        )
-    if not _is_strict_int(fmt_ver) or int(fmt_ver) != RESUME_CHECKPOINT_FORMAT_VERSION:
-        raise CheckpointResumeError(
-            f"Unsupported checkpoint_format_version={fmt_ver!r} in {ckpt_path} "
-            f"(expected {RESUME_CHECKPOINT_FORMAT_VERSION})."
         )
     if missing:
         raise CheckpointResumeError(
@@ -902,6 +1034,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    if args.steps < 0:
+        raise ValueError(f"--steps must be >= 0, got {args.steps}")
+    if args.k_min < 1 or args.k_max < args.k_min:
+        raise ValueError(f"Invalid depth range: k_min={args.k_min}, k_max={args.k_max} (require 1 <= k_min <= k_max)")
     t_global = time.monotonic()
 
     hw = _detect_hardware()
@@ -1031,6 +1167,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     expected_task=args.task,
                     expected_seed=seed,
                     total_steps=args.steps,
+                    expected_k_min=args.k_min,
+                    expected_k_max=args.k_max,
                 )
                 print(f"[run_track1] Resumed {run_ckpt_path.name} at step {start_step}", flush=True)
 
@@ -1080,9 +1218,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                             last_m=4,
                         )
 
-                if not torch.isfinite(loss):
-                    print(f"[run_track1] WARNING: Non-finite loss at step {step} for {arm}/seed{seed}", flush=True)
-                    break
+                if not torch.isfinite(loss).all():
+                    loss_val = float(loss.detach().float().mean().item()) if loss.numel() else float("nan")
+                    msg = (
+                        f"[run_track1] ERROR: Non-finite loss ({loss_val}) at step {step + 1}/{args.steps} "
+                        f"for {arm}/seed{seed}; aborting before writing final checkpoint or manifest "
+                        f"(preserving last good checkpoint if present)."
+                    )
+                    print(msg, flush=True)
+                    raise NonFiniteLossError(msg)
 
                 if use_scaler:
                     scaler.scale(loss).backward()
@@ -1113,6 +1257,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     _atomic_torch_save(
                         _build_midrun_checkpoint(
                             completed_steps=step + 1,
+                            total_steps=args.steps,
+                            k_min=args.k_min,
+                            k_max=args.k_max,
                             arm=arm,
                             task=args.task,
                             seed=seed,
@@ -1144,17 +1291,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             # Always persist final trained weights before multi-K eval (in case eval exceeds remaining burst budget)
             if args.save_ckpt and start_step < args.steps:
                 _atomic_torch_save(
-                    {
-                        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
-                        "step": args.steps,
-                        "arm": arm,
-                        "task": args.task,
-                        "seed": seed,
-                        "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
-                        "model_state_dict": model.state_dict(),
-                        "rng_state": _capture_rng_state(device),
-                        "train_loss_history": train_loss_history,
-                    },
+                    _build_completed_checkpoint(
+                        total_steps=args.steps,
+                        k_min=args.k_min,
+                        k_max=args.k_max,
+                        arm=arm,
+                        task=args.task,
+                        seed=seed,
+                        cfg=cfg,
+                        model=model,
+                        rng_state=_capture_rng_state(device),
+                        train_loss_history=train_loss_history,
+                    ),
                     run_ckpt_path,
                 )
                 if (time.monotonic() - t_global) >= args.time_budget_sec:
@@ -1231,15 +1379,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             if args.save_ckpt:
                 _atomic_torch_save(
-                    {
-                        "checkpoint_format_version": RESUME_CHECKPOINT_FORMAT_VERSION,
-                        "step": args.steps,
-                        "arm": arm,
-                        "task": args.task,
-                        "seed": seed,
-                        "config": cfg.__dict__ if hasattr(cfg, "__dict__") else {},
-                        "model_state_dict": model.state_dict(),
-                    },
+                    _build_completed_checkpoint(
+                        total_steps=args.steps,
+                        k_min=args.k_min,
+                        k_max=args.k_max,
+                        arm=arm,
+                        task=args.task,
+                        seed=seed,
+                        cfg=cfg,
+                        model=model,
+                    ),
                     run_ckpt_path,
                 )
             elif run_ckpt_path.is_file():

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Stage A4 Mechanistic Probing & Counterfactual Telemetry Runner for SYNAPLOOP.
 
-Loads saved Track 1 checkpoints (or trains a fast diagnostic probe if no checkpoint is supplied)
-and extracts:
+Loads saved Track 1 checkpoints (or runs an explicit --scratch-probe diagnostic test
+to a separate scratch output path) and extracts:
 - High-resolution K=64 W_f^{(k)} Frobenius cosine similarity matrix S_{k,k'}
 - SVD Shannon-entropy effective rank trajectory across steps k = 0..K-1
 - Taboo trigger rate stratified by DLX backtrack depth (Sudoku) or alpha bucket (3-SAT)
 - Batch-shuffle (k=K//2) and freeze-W_f (k=K//2) counterfactual accuracy drops
 
-Writes results/runs/probes/stage_a4_probes.json.
+By default writes results/runs/probes/stage_a4_probes.json from saved checkpoints only,
+refusing to silently overwrite existing outputs or silently retrain from scratch.
 """
 from __future__ import annotations
 
@@ -233,13 +234,40 @@ def _probe_taboo_by_bucket(
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="SYNAPLOOP Stage A4 mechanistic probing runner.")
-    p.add_argument("--checkpoints", default="", help="Comma-separated .pt checkpoints (if empty, auto-discovers checkpoints/).")
+    p.add_argument(
+        "--checkpoints",
+        default="",
+        help="Comma-separated .pt checkpoints (if empty, auto-discovers non-Ouro checkpoints in --ckpt-dir).",
+    )
     p.add_argument("--ckpt-dir", default="checkpoints")
     p.add_argument("--data-dir", default="data_cache")
     p.add_argument("--results-dir", default="results")
+    p.add_argument(
+        "--output",
+        default="",
+        help=(
+            "Explicit output JSON path. Defaults to <results-dir>/runs/probes/stage_a4_probes.json "
+            "in checkpoint mode or <results-dir>/runs/probes/scratch/stage_a4_probes_scratch.json "
+            "in --scratch-probe mode."
+        ),
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Explicitly allow overwriting an existing probe output JSON (disabled by default).",
+    )
+    p.add_argument(
+        "--scratch-probe",
+        action="store_true",
+        help=(
+            "Explicitly opt into training a fast scratch diagnostic probe instead of loading saved "
+            "Track 1 checkpoints. Writes to a separate scratch output path and never overwrites "
+            "canonical stage_a4_probes.json."
+        ),
+    )
     p.add_argument("--fallback-task", default="sudoku", choices=["sudoku", "sat3", "s5"])
     p.add_argument("--fallback-arms", default="synaploop,synaploop_delta_only,synaploop_additive")
-    p.add_argument("--quick-train-steps", type=int, default=200, help="Steps for diagnostic probe if no ckpt found.")
+    p.add_argument("--quick-train-steps", type=int, default=200, help="Steps for explicit --scratch-probe mode.")
     p.add_argument("--probe-k", type=int, default=64)
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--max-batches", type=int, default=16)
@@ -247,29 +275,108 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _resolve_repo_path(raw: str) -> Path:
+    p = Path(raw)
+    return p if p.is_absolute() else REPO_ROOT / p
+
+
+def _validate_run_plan(
+    args: argparse.Namespace,
+    results_dir: Path,
+    ckpt_dir: Path,
+) -> Tuple[Optional[Path], List[Path], List[str]]:
+    """Validate replay-safety preconditions before loading datasets or training models."""
+    errors: List[str] = []
+    canonical_out_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
+    default_scratch_out_path = results_dir / "runs" / "probes" / "scratch" / "stage_a4_probes_scratch.json"
+
+    if args.output.strip():
+        out_path = _resolve_repo_path(args.output.strip())
+    elif args.scratch_probe:
+        out_path = default_scratch_out_path
+    else:
+        out_path = canonical_out_path
+
+    ckpt_paths: List[Path] = []
+    explicit_ckpts = [raw.strip() for raw in args.checkpoints.split(",") if raw.strip()]
+
+    if args.scratch_probe:
+        if explicit_ckpts:
+            errors.append(
+                "--scratch-probe cannot be combined with --checkpoints. "
+                "Omit --scratch-probe to probe saved checkpoints, or omit --checkpoints for scratch testing."
+            )
+        if out_path.resolve() == canonical_out_path.resolve():
+            errors.append(
+                f"Refusing to write --scratch-probe output to canonical probe file {canonical_out_path}. "
+                f"Omit --output (defaults to {default_scratch_out_path}) or pass a separate scratch --output path."
+            )
+        # The reporting scripts ingest every top-level probes/*.json file.
+        for root in {results_dir.resolve(), (REPO_ROOT / "results").resolve()}:
+            target = out_path.resolve()
+            if target.is_relative_to(root) and not target.is_relative_to(root / "runs/probes/scratch"):
+                errors.append("Keep scratch diagnostics outside publication results or in runs/probes/scratch/.")
+                break
+        if args.quick_train_steps <= 0:
+            errors.append(f"--quick-train-steps must be > 0 in --scratch-probe mode (got {args.quick_train_steps}).")
+        arms = [a.strip() for a in args.fallback_arms.split(",") if a.strip()]
+        if not arms:
+            errors.append("--fallback-arms must list at least one arm in --scratch-probe mode.")
+    else:
+        if args.checkpoints.strip():
+            if not explicit_ckpts:
+                errors.append("--checkpoints was provided but contained no valid paths.")
+            else:
+                missing: List[Path] = []
+                for raw in explicit_ckpts:
+                    p = _resolve_repo_path(raw)
+                    if p.is_file():
+                        ckpt_paths.append(p)
+                    else:
+                        missing.append(p)
+                if missing:
+                    missing_str = ", ".join(str(p) for p in missing)
+                    errors.append(
+                        f"Requested checkpoint file(s) not found: {missing_str}. "
+                        "Verify the path(s) or generate checkpoints with "
+                        "'python3 scripts/run_track1.py ... --save-ckpt'."
+                    )
+        else:
+            if ckpt_dir.is_dir():
+                ckpt_paths = sorted(p for p in ckpt_dir.glob("*.pt") if not p.name.startswith("ouro_"))
+            if not ckpt_paths:
+                errors.append(
+                    f"No saved Track 1 checkpoints found in {ckpt_dir}; refusing to silently retrain from scratch. "
+                    "Provide saved checkpoints via --checkpoints <path1,path2> or --ckpt-dir <dir> "
+                    "(created via 'python3 scripts/run_track1.py ... --save-ckpt'), or opt into explicit "
+                    f"scratch diagnostic testing with --scratch-probe (writes to {default_scratch_out_path})."
+                )
+
+    if out_path.exists() and not args.overwrite:
+        errors.append(
+            f"Refusing to overwrite existing probe output: {out_path}. "
+            "Pass --overwrite to replace it intentionally, or pass a separate --output <path> / --results-dir <dir>."
+        )
+
+    return out_path, ckpt_paths, errors
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     t0 = time.monotonic()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    data_dir = Path(args.data_dir)
-    if not data_dir.is_absolute():
-        data_dir = REPO_ROOT / data_dir
-    results_dir = Path(args.results_dir)
-    if not results_dir.is_absolute():
-        results_dir = REPO_ROOT / results_dir
-    ckpt_dir = Path(args.ckpt_dir)
-    if not ckpt_dir.is_absolute():
-        ckpt_dir = REPO_ROOT / ckpt_dir
+    data_dir = _resolve_repo_path(args.data_dir)
+    results_dir = _resolve_repo_path(args.results_dir)
+    ckpt_dir = _resolve_repo_path(args.ckpt_dir)
 
-    ckpt_paths: List[Path] = []
-    if args.checkpoints:
-        for raw in args.checkpoints.split(","):
-            if raw.strip():
-                p = Path(raw.strip())
-                ckpt_paths.append(p if p.is_absolute() else REPO_ROOT / p)
-    elif ckpt_dir.is_dir():
-        ckpt_paths = sorted(p for p in ckpt_dir.glob("*.pt") if not p.name.startswith("ouro_"))
+    out_path, ckpt_paths, plan_errors = _validate_run_plan(args, results_dir, ckpt_dir)
+    if plan_errors or out_path is None:
+        for msg in plan_errors:
+            sys.stderr.write(f"[stage_a4] ERROR: {msg}\n")
+        sys.stderr.flush()
+        return 2
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     dataset_cache: Dict[str, Tuple[Any, Any, Dict[str, Any]]] = {}
     probes_out: List[Dict[str, Any]] = []
@@ -279,10 +386,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             dataset_cache[task] = _load_task_datasets(task, data_dir, seed=args.seed)
         return dataset_cache[task]
 
-    if ckpt_paths:
+    if not args.scratch_probe:
         for ckpt_path in ckpt_paths:
-            if not ckpt_path.is_file():
-                continue
             print(f"[stage_a4] Probing checkpoint: {ckpt_path.name}", flush=True)
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
             task = str(ckpt.get("task", args.fallback_task))
@@ -319,8 +424,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 torch.cuda.empty_cache()
     else:
         print(
-            f"[stage_a4] No saved Track 1 checkpoints found; running quick {args.quick_train_steps}-step "
-            f"diagnostic probes on {args.fallback_task}.",
+            f"[stage_a4] Explicit --scratch-probe mode: training {args.quick_train_steps}-step "
+            f"diagnostic probes on {args.fallback_task} -> {out_path}.",
             flush=True,
         )
         train_ds, test_ds, spec = _get_ds(args.fallback_task)
@@ -350,6 +455,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             probes_out.append(
                 {
                     "source": f"quick_probe_{args.quick_train_steps}steps",
+                    "scratch_diagnostic": True,
                     "task": args.fallback_task,
                     "arm": arm,
                     "seed": args.seed,
@@ -362,16 +468,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-    out_path = results_dir / "runs" / "probes" / "stage_a4_probes.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
+        "mode": "scratch_probe" if args.scratch_probe else "checkpoint",
         "timestamp_utc": _utc_now(),
         "git_sha": get_git_sha(REPO_ROOT),
         "wall_seconds": round(time.monotonic() - t0, 2),
         "probe_count": len(probes_out),
         "probes": probes_out,
     }
-    out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path.replace(out_path)
     print(f"[stage_a4] Wrote {len(probes_out)} probe records -> {out_path}", flush=True)
     return 0
 

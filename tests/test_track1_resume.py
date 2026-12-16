@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import random
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -139,6 +139,8 @@ def _run_toy_replay_segments(
                 expected_task="sudoku",
                 expected_seed=seed,
                 total_steps=total_steps,
+                expected_k_min=k_min,
+                expected_k_max=k_max,
             )
 
         train_iter = iter(comp["loader"]) if start_step < total_steps else None
@@ -188,6 +190,9 @@ def _run_toy_replay_segments(
                 interrupt_set.remove(completed)
                 payload = mod._build_midrun_checkpoint(
                     completed_steps=completed,
+                    total_steps=total_steps,
+                    k_min=k_min,
+                    k_max=k_max,
                     arm="synaploop_random_kick",
                     task="sudoku",
                     seed=seed,
@@ -333,6 +338,9 @@ def test_grad_scaler_state_roundtrip_and_regime_mismatch(tmp_path: Path) -> None
 
     payload = mod._build_midrun_checkpoint(
         completed_steps=3,
+        total_steps=15,
+        k_min=4,
+        k_max=16,
         arm="synaploop",
         task="sudoku",
         seed=42,
@@ -368,6 +376,8 @@ def test_grad_scaler_state_roundtrip_and_regime_mismatch(tmp_path: Path) -> None
         expected_task="sudoku",
         expected_seed=42,
         total_steps=15,
+        expected_k_min=4,
+        expected_k_max=16,
     )
     assert step == 3
     assert comp_res["scaler"].state_dict() == custom_scaler_state
@@ -390,6 +400,8 @@ def test_grad_scaler_state_roundtrip_and_regime_mismatch(tmp_path: Path) -> None
             expected_task="sudoku",
             expected_seed=42,
             total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
         )
 
     # Corrupt/empty scaler_state_dict when use_scaler=True fails closed
@@ -414,6 +426,8 @@ def test_grad_scaler_state_roundtrip_and_regime_mismatch(tmp_path: Path) -> None
             expected_task="sudoku",
             expected_seed=42,
             total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
         )
 
 
@@ -463,6 +477,8 @@ def test_legacy_partial_midrun_checkpoint_fails_closed_without_mutation(tmp_path
             expected_task="sudoku",
             expected_seed=42,
             total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
         )
 
     # Live state must remain completely unmutated on failed resume
@@ -498,7 +514,94 @@ def test_legacy_partial_midrun_checkpoint_fails_closed_without_mutation(tmp_path
             expected_task="sudoku",
             expected_seed=42,
             total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
         )
+
+    # Legacy v1 mid-run checkpoint cannot be promoted to 'completed' by lowering --steps to its step
+    with pytest.raises(mod.CheckpointResumeError, match="mid-run checkpoint"):
+        mod._load_resume_checkpoint(
+            legacy_path,
+            model=live["model"],
+            optimizer=live["optimizer"],
+            scheduler=live["scheduler"],
+            scaler=live["scaler"],
+            use_scaler=False,
+            depth_rng=live["depth_rng"],
+            batch_sampler=live["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=5,
+            expected_k_min=4,
+            expected_k_max=16,
+        )
+
+    # Pre-fix v2 mid-run checkpoint (lacks total_steps/k_min/k_max) fails closed both mid-run and at step==total_steps
+    v2_midrun_path = tmp_path / "legacy_v2_midrun.pt"
+    torch.save(
+        {
+            "checkpoint_format_version": 2,
+            "step": 5,
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "device_type": "cpu",
+            "amp_dtype": "float32",
+            "use_scaler": False,
+            "config": {},
+            "model_state_dict": saved_comp["model"].state_dict(),
+            "optimizer_state_dict": saved_comp["optimizer"].state_dict(),
+            "scheduler_state_dict": saved_comp["scheduler"].state_dict(),
+            "scaler_state_dict": None,
+            "depth_rng_state": saved_comp["depth_rng"].getstate(),
+            "data_iter_state": saved_comp["batch_sampler"].state_for_completed_steps(5),
+            "rng_state": mod._capture_rng_state(device),
+            "train_loss_history": [],
+        },
+        v2_midrun_path,
+    )
+    with pytest.raises(mod.CheckpointResumeError, match="total_steps, k_min, k_max"):
+        mod._load_resume_checkpoint(
+            v2_midrun_path,
+            model=live["model"],
+            optimizer=live["optimizer"],
+            scheduler=live["scheduler"],
+            scaler=live["scaler"],
+            use_scaler=False,
+            depth_rng=live["depth_rng"],
+            batch_sampler=live["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
+        )
+    with pytest.raises(mod.CheckpointResumeError, match="mid-run checkpoint"):
+        mod._load_resume_checkpoint(
+            v2_midrun_path,
+            model=live["model"],
+            optimizer=live["optimizer"],
+            scheduler=live["scheduler"],
+            scaler=live["scaler"],
+            use_scaler=False,
+            depth_rng=live["depth_rng"],
+            batch_sampler=live["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=5,
+            expected_k_min=4,
+            expected_k_max=16,
+        )
+    assert float(live["model"].w.item()) == orig_w
 
 
 def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: Path) -> None:
@@ -507,6 +610,9 @@ def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: 
     base_comp = _make_toy_components(mod)
     valid_payload = mod._build_midrun_checkpoint(
         completed_steps=5,
+        total_steps=15,
+        k_min=4,
+        k_max=16,
         arm="synaploop",
         task="sudoku",
         seed=42,
@@ -523,8 +629,14 @@ def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: 
         train_loss_history=[],
     )
 
-    def _attempt(path: Path) -> None:
-        live = _make_toy_components(mod)
+    def _attempt(
+        path: Path,
+        *,
+        total_steps: int = 15,
+        expected_k_min: int = 4,
+        expected_k_max: int = 16,
+    ) -> None:
+        live = _make_toy_components(mod, total_steps=total_steps)
         mod._load_resume_checkpoint(
             path,
             model=live["model"],
@@ -539,7 +651,9 @@ def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: 
             expected_arm="synaploop",
             expected_task="sudoku",
             expected_seed=42,
-            total_steps=15,
+            total_steps=total_steps,
+            expected_k_min=expected_k_min,
+            expected_k_max=expected_k_max,
         )
 
     # 1) Truncated / garbage bytes file
@@ -561,6 +675,14 @@ def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: 
         ("step_negative", {**valid_payload, "step": -1}, "out of valid range"),
         ("step_too_large", {**valid_payload, "step": 16}, "out of valid range"),
         ("step_bool", {**valid_payload, "step": True}, "invalid 'step'"),
+        ("total_steps_bool", {**valid_payload, "total_steps": True}, "invalid 'total_steps'"),
+        ("total_steps_mismatch", {**valid_payload, "total_steps": 30}, "total_steps mismatch"),
+        ("missing_total_steps", {k: v for k, v in valid_payload.items() if k != "total_steps"}, "missing required state"),
+        ("k_min_mismatch", {**valid_payload, "k_min": 2}, "depth range mismatch"),
+        ("k_max_mismatch", {**valid_payload, "k_max": 32}, "depth range mismatch"),
+        ("k_min_gt_k_max", {**valid_payload, "k_min": 20, "k_max": 16}, "invalid k_min/k_max"),
+        ("incomplete_k_range", {k: v for k, v in valid_payload.items() if k != "k_max"}, "incomplete k_min/k_max"),
+        ("missing_k_range", {k: v for k, v in valid_payload.items() if k not in ("k_min", "k_max")}, "missing required state"),
         ("wrong_arm", {**valid_payload, "arm": "flatloop"}, "arm mismatch"),
         ("wrong_task", {**valid_payload, "task": "sat3"}, "task mismatch"),
         ("wrong_seed", {**valid_payload, "seed": 99}, "seed mismatch"),
@@ -601,6 +723,24 @@ def test_corrupt_and_incompatible_checkpoints_never_fallback_to_fresh(tmp_path: 
         with pytest.raises(mod.CheckpointResumeError, match=match_text):
             _attempt(p)
 
+    # 4) Valid v3 mid-run checkpoint rejects changed --steps (including --steps == step) and changed k_min/k_max
+    valid_path = tmp_path / "valid_midrun.pt"
+    torch.save(valid_payload, valid_path)
+    with pytest.raises(mod.CheckpointResumeError, match="total_steps mismatch"):
+        _attempt(valid_path, total_steps=5)
+    with pytest.raises(mod.CheckpointResumeError, match="total_steps mismatch"):
+        _attempt(valid_path, total_steps=20)
+    with pytest.raises(mod.CheckpointResumeError, match="depth range mismatch"):
+        _attempt(valid_path, expected_k_min=2, expected_k_max=16)
+    with pytest.raises(mod.CheckpointResumeError, match="depth range mismatch"):
+        _attempt(valid_path, expected_k_min=4, expected_k_max=8)
+
+    # 5) Even a tampered mid-run checkpoint with total_steps == step is refused as completed
+    tampered_path = tmp_path / "tampered_midrun_as_done.pt"
+    torch.save({**valid_payload, "total_steps": 5}, tampered_path)
+    with pytest.raises(mod.CheckpointResumeError, match="mid-run checkpoint"):
+        _attempt(tampered_path, total_steps=5)
+
 
 def test_completed_checkpoint_eval_burst_resume_and_atomic_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -617,16 +757,18 @@ def test_completed_checkpoint_eval_burst_resume_and_atomic_save(
 
     done_path = tmp_path / "done_ckpt.pt"
     mod._atomic_torch_save(
-        {
-            "checkpoint_format_version": mod.RESUME_CHECKPOINT_FORMAT_VERSION,
-            "step": 15,
-            "arm": "synaploop",
-            "task": "sudoku",
-            "seed": 42,
-            "model_state_dict": saved["model"].state_dict(),
-            "rng_state": saved_rng,
-            "train_loss_history": [{"step": 15, "loss": 0.1, "lr": 1e-5}],
-        },
+        mod._build_completed_checkpoint(
+            total_steps=15,
+            k_min=4,
+            k_max=16,
+            arm="synaploop",
+            task="sudoku",
+            seed=42,
+            cfg={},
+            model=saved["model"],
+            rng_state=saved_rng,
+            train_loss_history=[{"step": 15, "loss": 0.1, "lr": 1e-5}],
+        ),
         done_path,
     )
     # Atomic save leaves no temporary sibling file behind
@@ -649,11 +791,118 @@ def test_completed_checkpoint_eval_burst_resume_and_atomic_save(
         expected_task="sudoku",
         expected_seed=42,
         total_steps=15,
+        expected_k_min=4,
+        expected_k_max=16,
     )
     assert start_step == 15
     assert float(live["model"].w.item()) == pytest.approx(3.25)
     assert float(torch.randn(1).item()) == pytest.approx(expected_next_torch)
     assert hist == [{"step": 15, "loss": 0.1, "lr": 1e-5}]
+
+    # Mismatched k_min/k_max on a bound v3 completed checkpoint fails closed
+    with pytest.raises(mod.CheckpointResumeError, match="depth range mismatch"):
+        mod._load_resume_checkpoint(
+            done_path,
+            model=live["model"],
+            optimizer=live["optimizer"],
+            scheduler=live["scheduler"],
+            scaler=live["scaler"],
+            use_scaler=False,
+            depth_rng=live["depth_rng"],
+            batch_sampler=live["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=15,
+            expected_k_min=2,
+            expected_k_max=16,
+        )
+
+    # Partial v3 completed checkpoint missing total_steps/k_min/k_max fails closed
+    partial_v3_done = tmp_path / "partial_v3_done.pt"
+    torch.save(
+        {
+            "checkpoint_format_version": mod.RESUME_CHECKPOINT_FORMAT_VERSION,
+            "step": 15,
+            "arm": "synaploop",
+            "task": "sudoku",
+            "seed": 42,
+            "model_state_dict": saved["model"].state_dict(),
+        },
+        partial_v3_done,
+    )
+    with pytest.raises(mod.CheckpointResumeError, match="missing required metadata"):
+        mod._load_resume_checkpoint(
+            partial_v3_done,
+            model=live["model"],
+            optimizer=live["optimizer"],
+            scheduler=live["scheduler"],
+            scaler=live["scaler"],
+            use_scaler=False,
+            depth_rng=live["depth_rng"],
+            batch_sampler=live["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
+        )
+
+    # Valid legacy completed checkpoints (v1 without format version, and v2 without total_steps/k_min/k_max)
+    for label, legacy_payload in (
+        (
+            "legacy_v1_done.pt",
+            {
+                "step": 15,
+                "arm": "synaploop",
+                "task": "sudoku",
+                "seed": 42,
+                "config": {},
+                "model_state_dict": saved["model"].state_dict(),
+            },
+        ),
+        (
+            "legacy_v2_done.pt",
+            {
+                "checkpoint_format_version": 2,
+                "step": 15,
+                "arm": "synaploop",
+                "task": "sudoku",
+                "seed": 42,
+                "model_state_dict": saved["model"].state_dict(),
+                "rng_state": saved_rng,
+                "train_loss_history": [{"step": 15, "loss": 0.1, "lr": 1e-5}],
+            },
+        ),
+    ):
+        legacy_done = tmp_path / label
+        torch.save(legacy_payload, legacy_done)
+        live_legacy = _make_toy_components(mod)
+        step_l, _ = mod._load_resume_checkpoint(
+            legacy_done,
+            model=live_legacy["model"],
+            optimizer=live_legacy["optimizer"],
+            scheduler=live_legacy["scheduler"],
+            scaler=live_legacy["scaler"],
+            use_scaler=False,
+            depth_rng=live_legacy["depth_rng"],
+            batch_sampler=live_legacy["batch_sampler"],
+            device=device,
+            amp_dtype=torch.float32,
+            expected_arm="synaploop",
+            expected_task="sudoku",
+            expected_seed=42,
+            total_steps=15,
+            expected_k_min=4,
+            expected_k_max=16,
+        )
+        assert step_l == 15
+        assert float(live_legacy["model"].w.item()) == pytest.approx(3.25)
 
     # 2) Failed atomic save preserves existing intact checkpoint and cleans temp file
     def _boom(*_args: Any, **_kwargs: Any) -> None:
@@ -662,7 +911,12 @@ def test_completed_checkpoint_eval_burst_resume_and_atomic_save(
     monkeypatch.setattr(mod.torch, "save", _boom)
     with pytest.raises(OSError, match="simulated disk interruption"):
         mod._atomic_torch_save({"step": 99}, done_path)
-    assert [p.name for p in tmp_path.iterdir()] == ["done_ckpt.pt"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "done_ckpt.pt",
+        "legacy_v1_done.pt",
+        "legacy_v2_done.pt",
+        "partial_v3_done.pt",
+    ]
     intact = torch.load(done_path, map_location="cpu", weights_only=False)
     assert intact["step"] == 15
 
@@ -690,3 +944,213 @@ def test_cuda_rng_state_validation_contract(monkeypatch: pytest.MonkeyPatch) -> 
     assert cpu_t.device.type == "cpu" and cpu_t.dtype == torch.uint8
     assert cuda_ts is not None and len(cuda_ts) == 1
     assert cuda_ts[0].device.type == "cpu" and cuda_ts[0].dtype == torch.uint8
+
+
+class _ToyTokenDataset(Dataset[Dict[str, torch.Tensor]]):
+    def __init__(self, size: int = 8) -> None:
+        self._size = int(size)
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+        return {
+            "input_ids": torch.full((4,), idx % 2, dtype=torch.long),
+            "targets": torch.zeros(4, dtype=torch.long),
+        }
+
+
+def _make_toy_stub_model_cls(*, nonfinite_on_train_call: int | None = None, bad_value: float = float("nan")) -> type:
+    class _ToyStubModel(torch.nn.Module):
+        def __init__(self, cfg: Any) -> None:
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.ones(2, 2))
+            self.train_calls = 0
+
+        def forward(self, x: torch.Tensor, num_loops: int = 1, targets: Any = None, **_kw: Any) -> Dict[str, Any]:
+            bs, seq_len = x.shape
+            logits = torch.zeros(bs, seq_len, 2, device=x.device) + self.w.sum() * 0.0
+            if self.training:
+                self.train_calls += 1
+                if nonfinite_on_train_call is not None and self.train_calls == nonfinite_on_train_call:
+                    loss = torch.tensor(bad_value, dtype=torch.float32, device=x.device)
+                else:
+                    loss = (self.w ** 2).mean()
+            else:
+                loss = None
+            return {"logits": logits, "loss": loss, "all_logits": [logits], "W_f": None}
+
+    return _ToyStubModel
+
+
+def _patch_toy_main_stubs(
+    mod: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    nonfinite_on_train_call: int | None = None,
+    bad_value: float = float("nan"),
+) -> Dict[str, int]:
+    calls = {"eval_k": 0, "counterfactuals": 0}
+    spec = {"vocab_size": 2, "num_classes": 2, "seq_len": 4, "task_type": "token"}
+    monkeypatch.setattr(mod, "_load_task_datasets", lambda task, data_dir, seed=42: (_ToyTokenDataset(8), _ToyTokenDataset(4), spec))
+    monkeypatch.setattr(mod, "make_iso_param_config", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(
+        mod,
+        "Track1LoopedTransformer",
+        _make_toy_stub_model_cls(nonfinite_on_train_call=nonfinite_on_train_call, bad_value=bad_value),
+    )
+
+    orig_eval_k = mod.evaluate_at_k
+
+    def _counting_eval_k(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        calls["eval_k"] += 1
+        return orig_eval_k(*args, **kwargs)
+
+    def _stub_cf(**_kw: Any) -> Dict[str, Any]:
+        calls["counterfactuals"] += 1
+        return {
+            "clean_exact_acc": 1.0,
+            "batch_shuffle_drop": 0.0,
+            "freeze_wf_drop": 0.0,
+            "mean_offdiag_cosine_after_k2": 0.0,
+        }
+
+    monkeypatch.setattr(mod, "evaluate_at_k", _counting_eval_k)
+    monkeypatch.setattr(mod, "evaluate_counterfactuals", _stub_cf)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("bad_value", "save_ckpt"),
+    [(float("nan"), True), (float("inf"), False)],
+)
+def test_nonfinite_loss_aborts_before_final_outputs_and_preserves_last_good_ckpt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_value: float,
+    save_ckpt: bool,
+) -> None:
+    mod = _load_run_track1()
+    calls = _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=3, bad_value=bad_value)
+
+    argv = [
+        "--task", "sudoku",
+        "--stage", "a1",
+        "--arms", "synaploop",
+        "--seeds", "42",
+        "--steps", "4",
+        "--batch-size", "2",
+        "--eval-batch-size", "2",
+        "--k-min", "2",
+        "--k-max", "4",
+        "--eval-ks", "2",
+        "--counterfactual-k", "2",
+        "--data-dir", str(tmp_path / "data"),
+        "--results-dir", str(tmp_path / "results"),
+        "--ckpt-dir", str(tmp_path / "ckpts"),
+        "--ckpt-every", "2",
+        "--num-workers", "0",
+    ]
+    if save_ckpt:
+        argv.append("--save-ckpt")
+
+    with pytest.raises(mod.NonFiniteLossError, match="Non-finite loss"):
+        mod.main(argv)
+
+    # No eval, no counterfactuals, no manifest written
+    assert calls["eval_k"] == 0
+    assert calls["counterfactuals"] == 0
+    manifest_path = tmp_path / "results" / "runs" / "track1" / "a1_sudoku_synaploop_seed42.json"
+    assert not manifest_path.exists()
+
+    # Last good mid-run checkpoint at step 2 is preserved intact (neither overwritten as step 4 nor deleted)
+    ckpt_path = tmp_path / "ckpts" / "a1_sudoku_synaploop_seed42.pt"
+    assert ckpt_path.is_file()
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    assert ckpt["checkpoint_format_version"] == mod.RESUME_CHECKPOINT_FORMAT_VERSION
+    assert ckpt["step"] == 2
+    assert ckpt["total_steps"] == 4
+    assert ckpt["k_min"] == 2
+    assert ckpt["k_max"] == 4
+    assert "optimizer_state_dict" in ckpt
+
+    # Resuming the preserved step-2 checkpoint with a healthy model finishes cleanly
+    _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=None)
+    assert mod.main(argv) == 0
+    assert manifest_path.is_file()
+
+
+def test_nonfinite_loss_at_step_zero_writes_no_ckpt_or_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_run_track1()
+    calls = _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=1, bad_value=float("nan"))
+
+    with pytest.raises(mod.NonFiniteLossError, match="Non-finite loss"):
+        mod.main(
+            [
+                "--task", "sudoku",
+                "--stage", "a1",
+                "--arms", "synaploop",
+                "--seeds", "42",
+                "--steps", "4",
+                "--batch-size", "2",
+                "--eval-batch-size", "2",
+                "--k-min", "2",
+                "--k-max", "4",
+                "--eval-ks", "2",
+                "--counterfactual-k", "2",
+                "--data-dir", str(tmp_path / "data"),
+                "--results-dir", str(tmp_path / "results"),
+                "--ckpt-dir", str(tmp_path / "ckpts"),
+                "--ckpt-every", "2",
+                "--save-ckpt",
+                "--num-workers", "0",
+            ]
+        )
+
+    assert calls["eval_k"] == 0
+    assert not (tmp_path / "ckpts" / "a1_sudoku_synaploop_seed42.pt").exists()
+    assert not (tmp_path / "results" / "runs" / "track1" / "a1_sudoku_synaploop_seed42.json").exists()
+
+
+def test_main_midrun_ckpt_rejects_steps_or_depth_range_override_on_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_run_track1()
+    _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=3, bad_value=float("nan"))
+
+    base_argv = [
+        "--task", "sudoku",
+        "--stage", "a1",
+        "--arms", "synaploop",
+        "--seeds", "42",
+        "--batch-size", "2",
+        "--eval-batch-size", "2",
+        "--eval-ks", "2",
+        "--counterfactual-k", "2",
+        "--data-dir", str(tmp_path / "data"),
+        "--results-dir", str(tmp_path / "results"),
+        "--ckpt-dir", str(tmp_path / "ckpts"),
+        "--ckpt-every", "2",
+        "--save-ckpt",
+        "--num-workers", "0",
+    ]
+    # Produce a real mid-run checkpoint at step 2/4 with K in [2, 4]
+    with pytest.raises(mod.NonFiniteLossError):
+        mod.main([*base_argv, "--steps", "4", "--k-min", "2", "--k-max", "4"])
+
+    _patch_toy_main_stubs(mod, monkeypatch, nonfinite_on_train_call=None)
+    manifest_path = tmp_path / "results" / "runs" / "track1" / "a1_sudoku_synaploop_seed42.json"
+
+    # Cannot turn partial step-2 checkpoint into 'completed' by passing --steps 2
+    with pytest.raises(mod.CheckpointResumeError, match="total_steps mismatch"):
+        mod.main([*base_argv, "--steps", "2", "--k-min", "2", "--k-max", "4"])
+    assert not manifest_path.exists()
+
+    # Cannot silently change k_min/k_max when resuming
+    with pytest.raises(mod.CheckpointResumeError, match="depth range mismatch"):
+        mod.main([*base_argv, "--steps", "4", "--k-min", "3", "--k-max", "4"])
+    assert not manifest_path.exists()
