@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -37,9 +38,18 @@ for _p in (SRC_ROOT, SCRIPTS_ROOT):
         sys.path.insert(0, str(_p))
 
 from synaploop.manifest import (  # noqa: E402
+    WF_FROB_FULL_TRAJECTORY_SCOPES,
+    WF_FROB_TERMINAL_SCOPES,
+    _classify_number,
     _decode_correct_mask,
+    _evaluate_early_gate_for_stage,
     _get_k_entry,
+    _iter_recorded_k_entries,
+    _normalize_wf_frob_scope,
+    _verify_track2_prefix_pair,
+    compute_track2_matched_prefix_map,
     evaluate_kill_criteria,
+    inspect_stage_a1_stability_telemetry,
     load_all_manifests,
     paired_bootstrap_ci,
 )
@@ -145,23 +155,26 @@ def _escape_table_cell(text: str) -> str:
 
 
 def _fmt_pct(val: Optional[float], signed: bool = False) -> str:
-    if val is None or (isinstance(val, float) and np.isnan(val)):
+    kind, fval = _classify_number(val)
+    if kind == "nonfinite":
+        return "NaN/Inf"
+    if kind != "finite" or fval is None:
         return "PENDING"
-    fmt = f"{100.0 * float(val):+.2f}%" if signed else f"{100.0 * float(val):.2f}%"
+    fmt = f"{100.0 * fval:+.2f}%" if signed else f"{100.0 * fval:.2f}%"
     return fmt
 
 
 def _fmt_pct_ci(d: Optional[Dict[str, Any]], signed: bool = False) -> str:
     if not d or d.get("mean") is None:
         return "PENDING"
-    mean = float(d["mean"])
-    lo = d.get("ci_low")
-    hi = d.get("ci_high")
-    if np.isnan(mean):
-        return "PENDING"
+    m_kind, mean = _classify_number(d.get("mean"))
+    if m_kind != "finite" or mean is None:
+        return "NaN/Inf" if m_kind == "nonfinite" else "PENDING"
+    lo_kind, lo = _classify_number(d.get("ci_low"))
+    hi_kind, hi = _classify_number(d.get("ci_high"))
     m_str = _fmt_pct(mean, signed=signed)
-    if lo is not None and hi is not None and not (np.isnan(float(lo)) or np.isnan(float(hi))):
-        return f"{m_str} [{_fmt_pct(float(lo), signed=signed)}, {_fmt_pct(float(hi), signed=signed)}]"
+    if lo_kind == "finite" and hi_kind == "finite" and lo is not None and hi is not None:
+        return f"{m_str} [{_fmt_pct(lo, signed=signed)}, {_fmt_pct(hi, signed=signed)}]"
     return m_str
 
 
@@ -239,118 +252,14 @@ def _infer_probe_stage(rec: Dict[str, Any]) -> str:
     return "unknown"
 
 
-def _evaluate_early_gate_for_stage(
-    manifests: List[Dict[str, Any]],
-    target_stage: str,
-    *,
-    n_resamples: int = 2000,
-    rho_max: float = 4.0,
-    fallback_non_retry: bool = False,
-) -> Dict[str, Any]:
-    """Evaluate Stage A1 Early Gate strictly for `target_stage` (`a1` or `a1_retry`)."""
-    def _pick(arm: str, *, stage_match: Optional[str], allow_fallback: bool) -> List[Dict[str, Any]]:
-        cands = [
-            m
-            for m in manifests
-            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
-        ]
-        if stage_match is not None:
-            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
-            if exact:
-                return exact
-            if not allow_fallback:
-                return []
-            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
-        return cands
-
-    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
-        by_seed: Dict[int, Dict[str, Any]] = {}
-        for m in sorted(
-            selected,
-            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
-        ):
-            by_seed[int(m.get("seed", 0))] = m
-        masks: List[np.ndarray] = []
-        means: List[float] = []
-        for seed in sorted(by_seed):
-            ent = _get_k_entry(by_seed[seed], 64)
-            if not ent:
-                continue
-            acc = ent.get("exact_acc", ent.get("accuracy"))
-            if acc is not None:
-                means.append(float(acc))
-            mk = _decode_correct_mask(ent)
-            if mk is not None and mk.size > 0:
-                masks.append(mk)
-        return (np.concatenate(masks) if masks else None), means
-
-    def _compare(
-        sc_a: Optional[np.ndarray], m_a: List[float], sc_b: Optional[np.ndarray], m_b: List[float]
-    ) -> Optional[Dict[str, Any]]:
-        if not m_a or not m_b:
-            return None
-        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
-            ci = paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
-            ci["level"] = "per_example_pooled"
-            ci["seed_mean_a"] = round(float(np.mean(m_a)), 6)
-            ci["seed_mean_b"] = round(float(np.mean(m_b)), 6)
-            return ci
-        ci = paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
-        ci["level"] = "seed_level"
-        return ci
-
-    syn_m = _pick("synaploop", stage_match=target_stage, allow_fallback=fallback_non_retry)
-    flat_m = _pick("flatloop", stage_match="a1", allow_fallback=True)
-    film_m = _pick("loop_film", stage_match="a1", allow_fallback=True)
-
-    syn_sc, syn_means = _extract_k64(syn_m)
-    flat_sc, flat_means = _extract_k64(flat_m)
-    film_sc, film_means = _extract_k64(film_m)
-
-    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
-    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
-
-    zero_nan: Optional[bool] = None
-    wf_frob_max: Optional[float] = None
-    shuffle_drop: Optional[float] = None
-    if syn_m:
-        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
-        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
-        cf = latest_syn.get("counterfactuals") or {}
-        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
-        zero_nan = not has_nan
-        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if v is not None]
-        wf_frob_max = max(frob_cands) if frob_cands else None
-        if cf.get("batch_shuffle_drop") is not None:
-            shuffle_drop = float(cf["batch_shuffle_drop"])
-
-    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
-        verdict = "PENDING"
-    else:
-        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
-        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
-        cf_ok = shuffle_drop >= 0.05
-        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
-
-    return {
-        "verdict": verdict,
-        "thresholds": {
-            "min_delta_vs_flatloop_k64": 0.025,
-            "min_delta_vs_loop_film_k64": 0.025,
-            "min_batch_shuffle_drop_k64": 0.05,
-            "max_wf_frob": rho_max,
-        },
-        "vs_flatloop_k64": vs_flat,
-        "vs_loop_film_k64": vs_film,
-        "zero_nan_inf": zero_nan,
-        "wf_frob_max": wf_frob_max,
-        "batch_shuffle_drop_k64": shuffle_drop,
-    }
+# `_classify_number`, `_normalize_wf_frob_scope`, `inspect_stage_a1_stability_telemetry`,
+# and `_evaluate_early_gate_for_stage` are imported directly from `synaploop.manifest`
+# so direct evaluation and all reporting scripts execute one shared evaluator.
 
 
 def _aggregate_track1_direct(
     manifests: List[Dict[str, Any]],
-    n_resamples: int = 2000,
+    n_resamples: int = 10000,
 ) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
     """Aggregate Track 1 manifests identically to build_tables_figures.py (separating a1 vs a1_retry)."""
     grouped: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
@@ -440,7 +349,7 @@ def _aggregate_track1_direct(
 
 def _aggregate_track2_direct(
     manifests: List[Dict[str, Any]],
-    n_resamples: int = 2000,
+    n_resamples: int = 10000,
 ) -> Dict[str, Dict[int, Dict[str, Any]]]:
     """Aggregate Track 2 Ouro-1.4B manifests identically to build_tables_figures.py."""
     grouped: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
@@ -498,147 +407,7 @@ def _aggregate_track2_direct(
     return grouped
 
 
-def _verify_track2_prefix_pair(
-    sub_from: Any,
-    sub_to: Any,
-    ent_to: Dict[str, Any],
-) -> Tuple[bool, Optional[str], Optional[Tuple[np.ndarray, np.ndarray, int, int, str]]]:
-    """Verify 1-to-1 leading-prefix alignment from archived per-item bitstrings (or report withhold reason)."""
-    if not isinstance(sub_from, dict) or not isinstance(sub_to, dict):
-        return False, "missing_dataset_entry", None
-    m_from = _decode_correct_mask(sub_from)
-    m_to = _decode_correct_mask(sub_to)
-    if m_from is None or m_to is None or m_from.size == 0 or m_to.size == 0:
-        return False, "missing_per_item_correct_bits", None
-    n_from_decl = sub_from.get("num_examples")
-    n_to_decl = sub_to.get("num_examples")
-    if isinstance(n_from_decl, (int, float)) and not isinstance(n_from_decl, bool) and int(n_from_decl) != int(m_from.size):
-        return False, "num_examples_mask_length_mismatch_from", None
-    if isinstance(n_to_decl, (int, float)) and not isinstance(n_to_decl, bool) and int(n_to_decl) != int(m_to.size):
-        return False, "num_examples_mask_length_mismatch_to", None
-    if m_to.size > m_from.size:
-        return False, "target_larger_than_baseline", None
-
-    ids_from = sub_from.get("item_ids", sub_from.get("example_ids"))
-    ids_to = sub_to.get("item_ids", sub_to.get("example_ids"))
-    if ids_from is not None or ids_to is not None:
-        if (
-            not isinstance(ids_from, list)
-            or not isinstance(ids_to, list)
-            or len(ids_from) < m_to.size
-            or len(ids_to) != m_to.size
-        ):
-            return False, "item_id_provenance_incomplete", None
-        if ids_from[: m_to.size] != ids_to:
-            return False, "item_id_prefix_mismatch", None
-
-    prefix_flag = sub_to.get("prefix_aligned", ent_to.get("prefix_aligned"))
-    if m_to.size < m_from.size:
-        if ent_to.get("is_cliff_probe") is False or prefix_flag is False:
-            return False, "unverifiable_non_prefix_subset", None
-        scope = "matched_prefix"
-    else:
-        if prefix_flag is False:
-            return False, "unverifiable_item_alignment", None
-        scope = "full_matched"
-
-    return True, None, (m_from[: m_to.size], m_to, int(m_from.size), int(m_to.size), scope)
-
-
-def _compute_track2_matched_prefix_map(manifests: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Compute per-arm descriptive K=8->16 matched-prefix stats from archived per-item masks (or withhold)."""
-    by_arm_seed: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
-    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
-        if m.get("track") != "track2":
-            continue
-        by_arm_seed[str(m.get("arm", "unknown"))][int(m.get("seed", 0))] = m
-
-    out: Dict[str, Dict[str, Any]] = {}
-    for arm, seed_runs in sorted(by_arm_seed.items()):
-        has_both_k = False
-        before_gsm: List[np.ndarray] = []
-        after_gsm: List[np.ndarray] = []
-        before_math: List[np.ndarray] = []
-        after_math: List[np.ndarray] = []
-        scopes: set[str] = set()
-        full_g = matched_g = full_m = matched_m = 0
-        withheld_reason: Optional[str] = None
-        paired_seeds = 0
-
-        for seed in sorted(seed_runs):
-            run = seed_runs[seed]
-            e8 = _get_k_entry(run, 8)
-            e16 = _get_k_entry(run, 16)
-            if not e8 or not e16:
-                continue
-            has_both_k = True
-            ok_g, err_g, pg = _verify_track2_prefix_pair(e8.get("gsm8k"), e16.get("gsm8k"), e16)
-            ok_m, err_m, pm = _verify_track2_prefix_pair(e8.get("math500"), e16.get("math500"), e16)
-            if not ok_g or not ok_m or pg is None or pm is None:
-                reasons = []
-                if not ok_g:
-                    reasons.append(f"gsm8k:{err_g}")
-                if not ok_m:
-                    reasons.append(f"math500:{err_m}")
-                withheld_reason = "; ".join(reasons)
-                break
-            paired_seeds += 1
-            bg, ag, fg, mg, sg = pg
-            bm, am, fm, mm, sm = pm
-            before_gsm.append(bg)
-            after_gsm.append(ag)
-            before_math.append(bm)
-            after_math.append(am)
-            scopes.update((sg, sm))
-            full_g += fg
-            matched_g += mg
-            full_m += fm
-            matched_m += mm
-
-        if not has_both_k:
-            out[arm] = {
-                "verifiable": False,
-                "comparison_scope": "pending",
-                "withheld_reason": None,
-            }
-            continue
-        if withheld_reason is not None or paired_seeds == 0:
-            out[arm] = {
-                "verifiable": False,
-                "comparison_scope": "withheld",
-                "withheld_reason": withheld_reason or "no_common_seeds",
-            }
-            continue
-
-        arr_bg = np.concatenate(before_gsm)
-        arr_ag = np.concatenate(after_gsm)
-        arr_bm = np.concatenate(before_math)
-        arr_am = np.concatenate(after_math)
-        arr_bc = np.concatenate([arr_bg, arr_bm])
-        arr_ac = np.concatenate([arr_ag, arr_am])
-        comp_scope = "matched_prefix" if "matched_prefix" in scopes else "full_matched"
-        delta_c = round(float(arr_ac.mean() - arr_bc.mean()), 6)
-        out[arm] = {
-            "verifiable": True,
-            "comparison_scope": comp_scope,
-            "withheld_reason": None,
-            "paired_seeds": paired_seeds,
-            "matched_n": int(arr_ac.size),
-            "full_n_k8": int(full_g + full_m),
-            "matched_n_gsm8k": int(matched_g // paired_seeds),
-            "full_n_gsm8k": int(full_g // paired_seeds),
-            "matched_n_math500": int(matched_m // paired_seeds),
-            "full_n_math500": int(full_m // paired_seeds),
-            "k8_matched_gsm8k": round(float(arr_bg.mean()), 6),
-            "k8_matched_math500": round(float(arr_bm.mean()), 6),
-            "k8_matched_combined": round(float(arr_bc.mean()), 6),
-            "k16_gsm8k": round(float(arr_ag.mean()), 6),
-            "k16_math500": round(float(arr_am.mean()), 6),
-            "k16_combined": round(float(arr_ac.mean()), 6),
-            "delta_k16_vs_k8_combined": delta_c,
-            "drop_k8_to_k16_combined": round(-delta_c, 6),
-        }
-    return out
+_compute_track2_matched_prefix_map = compute_track2_matched_prefix_map
 
 
 def _summarize_compute_state(manifests: List[Dict[str, Any]], probes_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -692,7 +461,7 @@ def load_experiment_state(
     results_dir: Path,
     figures_dir: Path,
     *,
-    n_resamples: int = 2000,
+    n_resamples: int = 10000,
     finalize_halted_stage_a2: bool = False,
 ) -> Dict[str, Any]:
     """Load committed manifests plus optional summary.json, tables.md, and compute_summary.json."""
@@ -716,10 +485,14 @@ def load_experiment_state(
             recomputed_kc = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
         return recomputed_kc
 
+    # Always compute authoritative kill criteria directly from committed run manifests
+    # so stale or incomplete summary.json verdicts can never override Early Gate or KC-1..KC-5 guards.
+    kill_criteria = _get_recomputed_kc()
+    track2_matched_prefix = compute_track2_matched_prefix_map(manifests)
+
     if summary_data is not None:
         track1 = _normalize_summary_track1(summary_data.get("track1") or {})
         track2 = _normalize_summary_track2(summary_data.get("track2") or {})
-        kill_criteria = dict(summary_data.get("kill_criteria") or _get_recomputed_kc())
         # Backfill Track 1 from direct manifests if summary.json omitted Track 1
         if not track1 and any(m.get("track") == "track1" for m in manifests):
             track1 = _aggregate_track1_direct(manifests, n_resamples=n_resamples)
@@ -739,57 +512,6 @@ def load_experiment_state(
     else:
         track1 = _aggregate_track1_direct(manifests, n_resamples=n_resamples)
         track2 = _aggregate_track2_direct(manifests, n_resamples=n_resamples)
-        kill_criteria = _get_recomputed_kc()
-
-    # Safely normalize KC-5 whether summary.json uses `kc5_ouro_causal_transfer`, `kc5_track2`, or omits both
-    if not isinstance(kill_criteria.get("kc5_ouro_causal_transfer"), dict):
-        if isinstance(kill_criteria.get("kc5_track2"), dict):
-            kill_criteria["kc5_ouro_causal_transfer"] = kill_criteria["kc5_track2"]
-        else:
-            kill_criteria["kc5_ouro_causal_transfer"] = _get_recomputed_kc().get(
-                "kc5_ouro_causal_transfer",
-                {"verdict": "PENDING", "overthinking_drop_k8_to_k16": None, "by_k": {}},
-            )
-
-    # Sync KC-5 overthinking drop strictly to matched-prefix (or withheld if unverifiable)
-    track2_matched_prefix = _compute_track2_matched_prefix_map(manifests)
-    syn_mp = track2_matched_prefix.get("synaploop_causal") or {}
-    kc5_cur = dict(_get_kc5(kill_criteria))
-    if syn_mp.get("verifiable") is True:
-        kc5_cur["overthinking_drop_k8_to_k16"] = syn_mp["drop_k8_to_k16_combined"]
-        kc5_cur["overthinking_drop_scope"] = syn_mp["comparison_scope"]
-        kc5_cur["overthinking_drop_matched_n"] = syn_mp["matched_n"]
-        kc5_cur["overthinking_drop_withheld_reason"] = None
-    elif syn_mp.get("comparison_scope") == "withheld":
-        kc5_cur["overthinking_drop_k8_to_k16"] = None
-        kc5_cur["overthinking_drop_scope"] = "withheld"
-        kc5_cur["overthinking_drop_matched_n"] = 0
-        kc5_cur["overthinking_drop_withheld_reason"] = syn_mp.get("withheld_reason")
-        kc5_cur["verdict"] = "PENDING"
-    kill_criteria["kc5_ouro_causal_transfer"] = kc5_cur
-
-    # Ensure required KC-1..KC-4 keys always exist even on partial/custom summary.json
-    for kc_key in (
-        "kc1_autonomous_clock",
-        "kc2_non_commutative",
-        "kc3_anti_hebbian_taboo",
-        "kc4_mechanistic_phase",
-    ):
-        if not isinstance(kill_criteria.get(kc_key), dict):
-            kill_criteria[kc_key] = _get_recomputed_kc().get(kc_key, {"verdict": "PENDING"})
-
-    # Always guarantee stage-isolated early_gate_a1 (Attempt 1) & early_gate_a1_retry (Retry 1)
-    if (
-        not isinstance(kill_criteria.get("early_gate_a1"), dict)
-        or not isinstance(kill_criteria.get("early_gate_a1_retry"), dict)
-        or summary_data is None
-    ):
-        kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
-            manifests, "a1", n_resamples=n_resamples, fallback_non_retry=True
-        )
-        kill_criteria["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
-            manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
-        )
 
     stage_a2_halted = _is_stage_a2_halted(kill_criteria, force_halted=finalize_halted_stage_a2)
 
@@ -858,29 +580,32 @@ def load_experiment_state(
     }
 
 
-def _stage_a1_row_metrics(m: Dict[str, Any]) -> Dict[str, Any]:
+def _stage_a1_row_metrics(m: Dict[str, Any], *, is_syn: Optional[bool] = None) -> Dict[str, Any]:
     by_k = (m.get("metrics") or {}).get("by_k") or {}
     cf = m.get("counterfactuals") or {}
-    has_nan = any(bool(v.get("has_nan_or_inf", False)) for v in by_k.values() if isinstance(v, dict)) or bool(
-        cf.get("has_nan_or_inf", False)
+    arm_name = str(m.get("arm", ""))
+    has_wf_state = bool(cf.get("has_wf_state", False))
+    require_wf = bool(is_syn) if is_syn is not None else (arm_name.startswith("synaploop") or has_wf_state)
+    stab = inspect_stage_a1_stability_telemetry(
+        {int(m.get("seed", 0)): m},
+        require_wf_state=require_wf,
+        require_k128=False,
     )
-    frob_vals = [
-        float(v["wf_frob_max"])
-        for v in by_k.values()
-        if isinstance(v, dict) and v.get("wf_frob_max") is not None
-    ]
-    if cf.get("wf_frob_max") is not None:
-        frob_vals.append(float(cf["wf_frob_max"]))
-    k64 = by_k.get("64") or {}
+    d_kind, d_val = _classify_number(cf.get("batch_shuffle_drop"))
+    k64 = _get_k_entry(m, 64) or {}
     strat64 = k64.get("stratified") or {}
     return {
         "by_k": by_k,
         "k64": k64,
         "strat64": strat64,
-        "has_nan": has_nan,
-        "wf_frob_max": max(frob_vals) if frob_vals else None,
-        "has_wf_state": bool(cf.get("has_wf_state", False)),
-        "batch_shuffle_drop": cf.get("batch_shuffle_drop"),
+        "has_nan": stab["has_nan_or_inf"],
+        "wf_frob_max": stab["wf_frob_max"],
+        "wf_frob_nonfinite": stab["wf_frob_nonfinite_observed"],
+        "wf_frob_incomplete": require_wf and not stab["stability_telemetry_complete"] and not stab["wf_frob_nonfinite_observed"],
+        "wf_frob_scope": stab["wf_frob_scope"],
+        "has_wf_state": has_wf_state,
+        "batch_shuffle_drop": d_val if d_kind == "finite" else None,
+        "batch_shuffle_drop_nonfinite": d_kind == "nonfinite",
         "param_count": m.get("param_count"),
         "flops_per_loop": m.get("flops_per_loop"),
         "wall_seconds": m.get("wall_seconds"),
@@ -910,6 +635,7 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
         "$\\max \\lVert W_f^{(k)} \\rVert_F$ | Any `NaN`/`Inf` | Shuffle Drop @ K=64 | Params | Final-Burst Wall | Final-Burst Hardware |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|:---:|---:|---:|---:|---|")
+    syn_scopes: set[str] = set()
     for arm_key, label in a1_arms:
         m = a1.get(arm_key)
         is_syn = arm_key in ("synaploop", RETRY_ARM_KEY)
@@ -921,27 +647,40 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
                 f"{frob_cell} | PENDING | {shuf_cell} | PENDING | PENDING | PENDING |"
             )
             continue
-        rm = _stage_a1_row_metrics(m)
+        rm = _stage_a1_row_metrics(m, is_syn=is_syn)
+        if is_syn:
+            syn_scopes.add(str(rm["wf_frob_scope"]))
         by_k = rm["by_k"]
         k_cells = [
-            _fmt_pct((by_k.get(str(k)) or {}).get("exact_acc"))
+            _fmt_pct((_get_k_entry(m, k) or {}).get("exact_acc"))
             for k in (4, 8, 16, 32, 64, 128)
         ]
-        if rm["has_wf_state"] and rm["wf_frob_max"] is not None:
-            frob_cell = f"{rm['wf_frob_max']:.4f}"
-        elif is_syn:
-            frob_cell = f"{rm['wf_frob_max']:.4f}" if rm["wf_frob_max"] is not None else "PENDING"
+        if rm["has_wf_state"] or is_syn:
+            if rm["wf_frob_nonfinite"]:
+                frob_cell = "NaN/Inf"
+            elif rm["wf_frob_max"] is not None:
+                frob_cell = (
+                    f"{rm['wf_frob_max']:.4f} (incomplete)"
+                    if rm["wf_frob_incomplete"]
+                    else f"{rm['wf_frob_max']:.4f}"
+                )
+            else:
+                frob_cell = "PENDING"
         else:
             frob_cell = "—"
-        nan_cell = "Yes" if rm["has_nan"] else "No"
-        if rm["has_wf_state"] and rm["batch_shuffle_drop"] is not None:
-            shuf_cell = _fmt_pct(float(rm["batch_shuffle_drop"]), signed=True)
-        elif is_syn:
-            shuf_cell = (
-                _fmt_pct(float(rm["batch_shuffle_drop"]), signed=True)
-                if rm["batch_shuffle_drop"] is not None
-                else "PENDING"
-            )
+        if rm["has_nan"] is True:
+            nan_cell = "Yes"
+        elif rm["has_nan"] is False:
+            nan_cell = "No"
+        else:
+            nan_cell = "PENDING"
+        if rm["has_wf_state"] or is_syn:
+            if rm["batch_shuffle_drop_nonfinite"]:
+                shuf_cell = "NaN/Inf"
+            elif rm["batch_shuffle_drop"] is not None:
+                shuf_cell = _fmt_pct(float(rm["batch_shuffle_drop"]), signed=True)
+            else:
+                shuf_cell = "PENDING"
         else:
             shuf_cell = "—"
         cells = [
@@ -955,6 +694,19 @@ def _build_stage_a1_tables(state: Dict[str, Any], *, include_titles: bool) -> st
             _fmt_hw(rm["hardware"]),
         ]
         lines.append("| " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
+
+    if syn_scopes:
+        lines.append("")
+        if syn_scopes == {"full_trajectory"}:
+            lines.append(
+                "*Stability telemetry scope note: per-K `wf_frob_max` marks full-trajectory step coverage across all recorded evaluation depths.*"
+            )
+        else:
+            lines.append(
+                "*Stability telemetry scope note: historical per-K `wf_frob_max` records terminal states at each evaluated depth K only "
+                "(not intermediate steps k < K), combined with recorded counterfactual trajectory observations; reported maxima do not "
+                "constitute a full-trajectory stability proof across unlogged intermediate steps.*"
+            )
 
     lines.append("")
     if include_titles:
@@ -999,19 +751,40 @@ def _build_kill_criteria_table(state: Dict[str, Any], *, paper_mode: bool) -> st
     def _early_gate_obs(eg: Dict[str, Any], *, arm_tag: str = "`SYNAPLOOP`") -> str:
         parts: List[str] = []
         if "flatloop" in a1:
-            k64 = ((a1["flatloop"].get("metrics") or {}).get("by_k") or {}).get("64") or {}
+            k64 = _get_k_entry(a1["flatloop"], 64) or {}
             parts.append(f"`FlatLoop` K=64: {_fmt_pct(k64.get('exact_acc'))}")
         if "loop_film" in a1:
-            k64 = ((a1["loop_film"].get("metrics") or {}).get("by_k") or {}).get("64") or {}
+            k64 = _get_k_entry(a1["loop_film"], 64) or {}
             parts.append(f"`Loop-FiLM` K=64: {_fmt_pct(k64.get('exact_acc'))}")
-        if eg.get("vs_flatloop_k64") is not None and eg.get("vs_loop_film_k64") is not None:
+        has_syn_obs = False
+        if eg.get("vs_flatloop_k64") is not None:
             parts.append(f"vs `FlatLoop`: {_fmt_pct_ci(eg['vs_flatloop_k64'], signed=True)}")
+            has_syn_obs = True
+        if eg.get("vs_loop_film_k64") is not None:
             parts.append(f"vs `Loop-FiLM`: {_fmt_pct_ci(eg['vs_loop_film_k64'], signed=True)}")
-            if eg.get("batch_shuffle_drop_k64") is not None:
-                parts.append(f"shuffle drop: {_fmt_pct(eg['batch_shuffle_drop_k64'])}")
-            if eg.get("wf_frob_max") is not None:
-                parts.append(f"$\\max \\lVert W_f \\rVert_F$: {float(eg['wf_frob_max']):.4f}")
-        else:
+            has_syn_obs = True
+        if eg.get("batch_shuffle_drop_k64") is not None:
+            parts.append(f"shuffle drop: {_fmt_pct(eg['batch_shuffle_drop_k64'])}")
+            has_syn_obs = True
+        scope = str(eg.get("wf_frob_scope") or "terminal_state_only")
+        has_cf_traj = bool(eg.get("counterfactual_trajectory_ks"))
+        if eg.get("wf_frob_nonfinite_observed"):
+            parts.append("stability: non-finite W_f / NaN-Inf observed")
+            has_syn_obs = True
+        elif eg.get("zero_nan_inf") is False:
+            parts.append("stability: NaN/Inf observed")
+            has_syn_obs = True
+        if eg.get("wf_frob_max") is not None:
+            if scope == "full_trajectory":
+                parts.append(f"$\\max \\lVert W_f \\rVert_F$: {float(eg['wf_frob_max']):.4f} (full trajectory)")
+            else:
+                scope_lbl = "terminal per-K + CF only; not full trajectory" if has_cf_traj else "terminal per-K only; not full trajectory"
+                parts.append(f"observed $\\max \\lVert W_f \\rVert_F$: {float(eg['wf_frob_max']):.4f} ({scope_lbl})")
+            has_syn_obs = True
+        if eg.get("stability_telemetry_complete") is False and eg.get("seeds") and not eg.get("wf_frob_nonfinite_observed"):
+            parts.append("stability telemetry incomplete")
+            has_syn_obs = True
+        if not has_syn_obs:
             parts.append(f"{arm_tag}: PENDING")
         return "; ".join(parts) if parts else "[PENDING_GPU_RESULTS]"
 
@@ -1947,7 +1720,7 @@ def sync_documents(
     figures_dir: Path,
     paper_path: Path,
     readme_path: Path,
-    n_resamples: int = 2000,
+    n_resamples: int = 10000,
     check_only: bool = False,
     finalize_halted_stage_a2: bool = False,
 ) -> Dict[str, Any]:
@@ -1987,7 +1760,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--figures-dir", default="docs/figures")
     p.add_argument("--paper", default="docs/paper.md")
     p.add_argument("--readme", default="README.md")
-    p.add_argument("--n-resamples", type=int, default=2000)
+    p.add_argument("--n-resamples", type=int, default=10000)
     p.add_argument(
         "--finalize-halted-stage-a2",
         action="store_true",

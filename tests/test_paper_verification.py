@@ -116,6 +116,12 @@ def test_sync_paper_results_idempotency(tmp_path: Path) -> None:
     assert rc_ok == 0
 
 
+@pytest.mark.parametrize("script", ["build_tables_figures", "sync_paper_results", "verify_paper_numbers"])
+def test_reporting_defaults_to_registered_resample_count(script: str) -> None:
+    mod = _load_script(f"synaploop_defaults_{script}", f"{script}.py")
+    assert mod.parse_args([]).n_resamples == 10_000
+
+
 def test_verify_passes_on_real_repo_in_flight() -> None:
     """verify_paper_numbers.py passes cleanly on the real repo in default (in-flight) mode."""
     verify_mod = _load_script("synaploop_verify_real", "verify_paper_numbers.py")
@@ -330,12 +336,12 @@ def test_verify_catches_broken_links_and_passes_strict_when_complete(tmp_path: P
         ),
         "sat3": (
             {"alpha_critical": 8},
-            (16, 32, 64, 256),
+            (4, 8, 16, 32, 64, 128, 256),
             "a2b",
         ),
         "s5": (
             {"len_64": 8},
-            (16, 32, 64, 128),
+            (4, 8, 16, 32, 64, 128),
             "a2c",
         ),
     }
@@ -355,38 +361,39 @@ def test_verify_catches_broken_links_and_passes_strict_when_complete(tmp_path: P
             if arm == "synaploop_random_kick" and task == "s5":
                 continue
             b_map = {bk: (9 if arm == "synaploop" else 4) for bk in buckets}
-            write_run_manifest(
-                results_dir / "runs" / "track1" / f"{stage}_{task}_{arm}_seed42.json",
-                {
-                    "stage": stage,
-                    "track": "track1",
-                    "arm": arm,
-                    "task": task,
-                    "seed": 42,
-                    "param_count": 25_340_852,
-                    "flops_per_loop": 4_204_869_632,
-                    "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
-                    "wall_seconds": 1200.0,
-                    "estimated_cu": 0.0,
-                    "metrics": {"by_k": {str(k): _t1_k_entry(k, n_ok, b_map) for k in ks}},
-                    "counterfactuals": (
-                        {
-                            "K": 64,
-                            "clean_exact_acc": 0.90,
-                            "batch_shuffle_exact_acc": 0.50,
-                            "freeze_wf_exact_acc": 0.65,
-                            "batch_shuffle_drop": 0.40,
-                            "freeze_wf_drop": 0.25,
-                            "mean_offdiag_cosine_after_k2": 0.62,
-                            "wf_frob_max": 2.1,
-                            "has_nan_or_inf": False,
-                            "has_wf_state": True,
-                        }
-                        if arm == "synaploop"
-                        else {"has_wf_state": False, "has_nan_or_inf": False, "wf_frob_max": 0.0}
-                    ),
-                },
-            )
+            for seed in (42, 43, 44):
+                write_run_manifest(
+                    results_dir / "runs" / "track1" / f"{stage}_{task}_{arm}_seed{seed}.json",
+                    {
+                        "stage": stage,
+                        "track": "track1",
+                        "arm": arm,
+                        "task": task,
+                        "seed": seed,
+                        "param_count": 25_340_852,
+                        "flops_per_loop": 4_204_869_632,
+                        "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+                        "wall_seconds": 1200.0,
+                        "estimated_cu": 0.0,
+                        "metrics": {"by_k": {str(k): _t1_k_entry(k, n_ok, b_map) for k in ks}},
+                        "counterfactuals": (
+                            {
+                                "K": 64,
+                                "clean_exact_acc": 0.90,
+                                "batch_shuffle_exact_acc": 0.50,
+                                "freeze_wf_exact_acc": 0.65,
+                                "batch_shuffle_drop": 0.40,
+                                "freeze_wf_drop": 0.25,
+                                "mean_offdiag_cosine_after_k2": 0.62,
+                                "wf_frob_max": 2.1,
+                                "has_nan_or_inf": False,
+                                "has_wf_state": True,
+                            }
+                            if arm == "synaploop"
+                            else {"has_wf_state": False, "has_nan_or_inf": False, "wf_frob_max": 0.0}
+                        ),
+                    },
+                )
 
     for arm, g_ok, m_ok in (
         ("vanilla", 10, 6),
@@ -404,23 +411,25 @@ def test_verify_catches_broken_links_and_passes_strict_when_complete(tmp_path: P
             }
             for K in (4, 8, 12, 16)
         }
-        write_run_manifest(
-            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
-            {
-                "stage": "a3",
-                "track": "track2",
-                "arm": arm,
-                "task": "ouro_math",
-                "seed": 42,
-                "param_count": 0 if arm == "vanilla" else 4_198_596,
-                "flops_per_loop": 1_000_000,
-                "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
-                "wall_seconds": 900.0,
-                "estimated_cu": 0.0,
-                "metrics": {"by_k": by_k},
-                "counterfactuals": {},
-            },
-        )
+        arm_seeds = (42, 43, 44) if arm in ("rld", "synaploop_causal") else (42,)
+        for seed in arm_seeds:
+            write_run_manifest(
+                results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.json",
+                {
+                    "stage": "a3",
+                    "track": "track2",
+                    "arm": arm,
+                    "task": "ouro_math",
+                    "seed": seed,
+                    "param_count": 0 if arm == "vanilla" else 4_198_596,
+                    "flops_per_loop": 1_000_000,
+                    "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+                    "wall_seconds": 900.0,
+                    "estimated_cu": 0.0,
+                    "metrics": {"by_k": by_k},
+                    "counterfactuals": {},
+                },
+            )
 
     for fig_name in verify_mod.EXPECTED_FIGURES:
         (figures_dir / fig_name).write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -663,23 +672,25 @@ def _write_complete_track2_manifests(results_dir: Path) -> None:
                     "num_examples": 20,
                 },
             }
-        write_run_manifest(
-            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
-            {
-                "stage": "a3",
-                "track": "track2",
-                "arm": arm,
-                "task": "ouro_math",
-                "seed": 42,
-                "param_count": 0 if arm == "vanilla" else 4_198_596,
-                "flops_per_loop": 1_000_000,
-                "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
-                "wall_seconds": 900.0,
-                "estimated_cu": 0.0,
-                "metrics": {"by_k": by_k},
-                "counterfactuals": {},
-            },
-        )
+        arm_seeds = (42, 43, 44) if arm in ("rld", "synaploop_causal") else (42,)
+        for seed in arm_seeds:
+            write_run_manifest(
+                results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.json",
+                {
+                    "stage": "a3",
+                    "track": "track2",
+                    "arm": arm,
+                    "task": "ouro_math",
+                    "seed": seed,
+                    "param_count": 0 if arm == "vanilla" else 4_198_596,
+                    "flops_per_loop": 1_000_000,
+                    "hardware": {"device": "cuda", "gpu_name": "NVIDIA A100-SXM4-40GB", "amp_dtype": "bfloat16"},
+                    "wall_seconds": 900.0,
+                    "estimated_cu": 0.0,
+                    "metrics": {"by_k": by_k},
+                    "counterfactuals": {},
+                },
+            )
 
 
 def test_verify_track2_full_numeric_parity_and_kc5_handling(tmp_path: Path) -> None:

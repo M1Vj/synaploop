@@ -53,8 +53,20 @@ for _p in (SRC_ROOT, SCRIPTS_ROOT):
 
 from synaploop.diagnostics import mean_offdiag_cosine_after  # noqa: E402
 from synaploop.manifest import (  # noqa: E402
+    KC5_PLANNED_ADAPTER_SEEDS,
+    KC5_PLANNED_VANILLA_RUNS,
+    KC5_SEED_GUARD_RATIONALE,
+    _classify_number,
+    _collect_track2_stage_manifests,
+    _compare_seed_record_maps,
     _decode_correct_mask,
+    _evaluate_early_gate_for_stage,
+    _extract_item_ids,
     _get_k_entry,
+    _normalize_stage,
+    _normalize_wf_frob_scope,
+    _select_track2_stage,
+    evaluate_kc5_from_manifests,
     evaluate_kill_criteria,
     generate_sha256_manifest,
     get_git_sha,
@@ -564,116 +576,7 @@ def _select_synaploop_probes_by_stage(probes: List[Dict[str, Any]]) -> Dict[str,
     }
 
 
-def _evaluate_early_gate_for_stage(
-    manifests: List[Dict[str, Any]],
-    target_stage: str,
-    *,
-    n_resamples: int = 10000,
-    rho_max: float = BIBO_RHO_MAX,
-    fallback_non_retry: bool = False,
-) -> Dict[str, Any]:
-    """Evaluate Stage A1 Early Gate strictly for `target_stage` (`a1` or `a1_retry`) without cross-stage leakage."""
-    def _pick_sudoku_arm(arm: str, *, stage_match: Optional[str], allow_non_retry_fallback: bool) -> List[Dict[str, Any]]:
-        cands = [
-            m
-            for m in manifests
-            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
-        ]
-        if stage_match is not None:
-            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
-            if exact:
-                return exact
-            if not allow_non_retry_fallback:
-                return []
-            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
-        return cands
-
-    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
-        by_seed: Dict[int, Dict[str, Any]] = {}
-        for m in sorted(
-            selected,
-            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
-        ):
-            by_seed[int(m.get("seed", 0))] = m
-        masks: List[np.ndarray] = []
-        means: List[float] = []
-        for seed in sorted(by_seed):
-            ent = _get_k_entry(by_seed[seed], 64)
-            if not ent:
-                continue
-            acc = ent.get("exact_acc", ent.get("accuracy"))
-            if acc is not None:
-                means.append(float(acc))
-            mk = _decode_correct_mask(ent)
-            if mk is not None and mk.size > 0:
-                masks.append(mk)
-        return (np.concatenate(masks) if masks else None), means
-
-    def _compare(
-        sc_a: Optional[np.ndarray],
-        m_a: List[float],
-        sc_b: Optional[np.ndarray],
-        m_b: List[float],
-    ) -> Optional[Dict[str, Any]]:
-        if not m_a or not m_b:
-            return None
-        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
-            ci = paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
-            ci["level"] = "per_example_pooled"
-            ci["seed_mean_a"] = round(float(np.mean(m_a)), 6)
-            ci["seed_mean_b"] = round(float(np.mean(m_b)), 6)
-            return ci
-        ci = paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
-        ci["level"] = "seed_level"
-        return ci
-
-    syn_m = _pick_sudoku_arm("synaploop", stage_match=target_stage, allow_non_retry_fallback=fallback_non_retry)
-    flat_m = _pick_sudoku_arm("flatloop", stage_match="a1", allow_non_retry_fallback=True)
-    film_m = _pick_sudoku_arm("loop_film", stage_match="a1", allow_non_retry_fallback=True)
-
-    syn_sc, syn_means = _extract_k64(syn_m)
-    flat_sc, flat_means = _extract_k64(flat_m)
-    film_sc, film_means = _extract_k64(film_m)
-
-    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
-    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
-
-    zero_nan: Optional[bool] = None
-    wf_frob_max: Optional[float] = None
-    shuffle_drop: Optional[float] = None
-    if syn_m:
-        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
-        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
-        cf = latest_syn.get("counterfactuals") or {}
-        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
-        zero_nan = not has_nan
-        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if _is_finite_number(v)]
-        wf_frob_max = max(frob_cands) if frob_cands else None
-        if _is_finite_number(cf.get("batch_shuffle_drop")):
-            shuffle_drop = float(cf["batch_shuffle_drop"])
-
-    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
-        verdict = "PENDING"
-    else:
-        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
-        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
-        cf_ok = shuffle_drop >= 0.05
-        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
-
-    return {
-        "verdict": verdict,
-        "thresholds": {
-            "min_delta_vs_flatloop_k64": 0.025,
-            "min_delta_vs_loop_film_k64": 0.025,
-            "min_batch_shuffle_drop_k64": 0.05,
-            "max_wf_frob": rho_max,
-        },
-        "vs_flatloop_k64": vs_flat,
-        "vs_loop_film_k64": vs_film,
-        "zero_nan_inf": zero_nan,
-        "wf_frob_max": wf_frob_max,
-        "batch_shuffle_drop_k64": shuffle_drop,
-    }
+# `_evaluate_early_gate_for_stage` is imported directly from `synaploop.manifest` so direct/build/sync/verify share one evaluator.
 
 
 def _aggregate_track1(
@@ -732,6 +635,8 @@ def _aggregate_track1(
         seed_accs: List[float] = []
         tok_accs: List[float] = []
         frob_maxes: List[float] = []
+        frob_nonfinite = False
+        frob_scopes: set[str] = set()
         masks: List[np.ndarray] = []
         strat_masks: Dict[str, List[np.ndarray]] = defaultdict(list)
         strat_means: Dict[str, List[float]] = defaultdict(list)
@@ -741,8 +646,15 @@ def _aggregate_track1(
                 seed_accs.append(float(ent["exact_acc"]))
             if _is_finite_number(ent.get("token_acc")):
                 tok_accs.append(float(ent["token_acc"]))
-            if _is_finite_number(ent.get("wf_frob_max")):
-                frob_maxes.append(float(ent["wf_frob_max"]))
+            f_kind, f_val = _classify_number(ent.get("wf_frob_max"))
+            if f_kind == "nonfinite":
+                frob_nonfinite = True
+            elif f_kind == "finite" and f_val is not None:
+                frob_maxes.append(f_val)
+                raw_scope = ent.get("wf_frob_scope")
+                if raw_scope is None:
+                    raw_scope = ent.get("wf_frob_max_scope")
+                frob_scopes.add(_normalize_wf_frob_scope(raw_scope))
             mk = _decode_correct_mask(ent)
             if mk is not None and mk.size > 0:
                 masks.append(mk)
@@ -772,12 +684,25 @@ def _aggregate_track1(
                 continue
             strat_agg[bname] = bci
 
+        if not frob_scopes:
+            agg_frob_scope = "unknown"
+        elif frob_scopes == {"not_applicable"}:
+            agg_frob_scope = "not_applicable"
+        elif frob_scopes == {"full_trajectory"}:
+            agg_frob_scope = "full_trajectory"
+        elif "full_trajectory" in frob_scopes:
+            agg_frob_scope = "mixed_per_k_scope"
+        else:
+            agg_frob_scope = "terminal_state_only"
+
         grouped[task][arm][K] = {
             "mean": ci["mean"],
             "ci_low": ci["ci_low"],
             "ci_high": ci["ci_high"],
             "token_acc_mean": round(float(np.mean(tok_accs)), 6) if tok_accs else None,
-            "wf_frob_max": round(float(max(frob_maxes)), 6) if frob_maxes else None,
+            "wf_frob_max": None if frob_nonfinite else (round(float(max(frob_maxes)), 6) if frob_maxes else None),
+            "wf_frob_nonfinite_observed": frob_nonfinite,
+            "wf_frob_scope": agg_frob_scope,
             "seed_mean": round(float(np.mean(seed_accs)), 6) if seed_accs else ci["mean"],
             "seed_std": round(float(np.std(seed_accs, ddof=1)), 6) if len(seed_accs) > 1 else 0.0,
             "n_seeds": len(by_seed),
@@ -1034,11 +959,16 @@ TRACK2_KC5_DATASETS: Tuple[str, ...] = ("combined", "gsm8k", "math500")
 
 def _extract_track2_seed_maps(
     manifests: List[Dict[str, Any]],
+    *,
+    stage_filter: Optional[str] = None,
 ) -> Dict[Tuple[str, int, str], Dict[int, Dict[str, Any]]]:
     """Index per-seed correctness masks, counts, and prefix metadata by `(arm, K, dataset) -> seed -> record`."""
+    norm_stage_filter = _normalize_stage(stage_filter) if stage_filter is not None else None
     raw_by_arm_seed: Dict[Tuple[str, int], Dict[str, Any]] = {}
     for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
         if m.get("track") != "track2":
+            continue
+        if norm_stage_filter is not None and _normalize_stage(m.get("stage")) != norm_stage_filter:
             continue
         arm = str(m.get("arm", "unknown"))
         seed = int(m.get("seed", 0))
@@ -1058,44 +988,87 @@ def _extract_track2_seed_maps(
                 continue
             is_cliff_raw = ent.get("is_cliff_probe") if "is_cliff_probe" in ent else None
             prefix_aligned_raw = ent.get("prefix_aligned") if "prefix_aligned" in ent else None
+            sub_masks: List[np.ndarray] = []
+            sub_counts: Dict[str, int] = {}
+            sub_ids: Dict[str, List[Any]] = {}
+            has_any_ids = False
+            comb_invalid = False
+            missing_sub_mask = False
             for dkey in ("gsm8k", "math500"):
                 sub = ent.get(dkey)
                 if not isinstance(sub, dict):
+                    missing_sub_mask = True
                     continue
                 mk = _decode_correct_mask(sub)
-                acc_v = sub.get("accuracy", sub.get("exact_acc"))
-                if acc_v is None and mk is not None and mk.size > 0:
-                    acc_v = float(mk.mean())
+                acc_kind, acc_v = _classify_number(sub.get("accuracy", sub.get("exact_acc")))
                 raw_n = sub.get("num_examples")
                 decl_n = int(raw_n) if (_is_finite_number(raw_n) and int(raw_n) >= 0) else None
-                item_ids = sub.get("item_ids", sub.get("example_ids"))
-                if mk is not None or _is_finite_number(acc_v) or decl_n is not None:
+                item_ids = _extract_item_ids(sub)
+                sub_invalid = acc_kind == "nonfinite"
+                if mk is not None:
+                    if mk.size == 0 or not bool(np.all(np.isfinite(mk))) or (decl_n is not None and int(mk.size) != decl_n):
+                        sub_invalid = True
+                        comb_invalid = True
+                    else:
+                        sub_masks.append(mk)
+                        sub_counts[dkey] = int(mk.size)
+                        if acc_v is None and not sub_invalid:
+                            acc_v = float(mk.mean())
+                else:
+                    missing_sub_mask = True
+                    if decl_n is not None:
+                        sub_counts[dkey] = decl_n
+                if item_ids is not None:
+                    has_any_ids = True
+                    exp_n = decl_n if decl_n is not None else (int(mk.size) if mk is not None else None)
+                    if exp_n is not None and len(item_ids) != exp_n:
+                        sub_invalid = True
+                        comb_invalid = True
+                    sub_ids[dkey] = item_ids
+                if mk is not None or acc_v is not None or decl_n is not None or sub_invalid:
                     seed_maps[(arm, K, dkey)][seed] = {
-                        "mask": mk if (mk is not None and mk.size > 0) else None,
-                        "acc": float(acc_v) if _is_finite_number(acc_v) else None,
-                        "num_examples": decl_n,
+                        "mask": mk if (mk is not None and mk.size > 0 and not sub_invalid) else None,
+                        "acc": float(acc_v) if acc_v is not None else None,
+                        "num_examples": decl_n if decl_n is not None else (int(mk.size) if mk is not None else None),
                         "is_cliff_probe": is_cliff_raw,
                         "prefix_aligned": sub.get("prefix_aligned", prefix_aligned_raw),
-                        "item_ids": list(item_ids) if isinstance(item_ids, list) else None,
+                        "item_ids": item_ids,
+                        "invalid_sample": sub_invalid,
                     }
             # Combined dataset (concatenated GSM8K + MATH-500 masks in fixed order)
-            comb_masks: List[np.ndarray] = []
-            for dkey in ("gsm8k", "math500"):
-                sub = ent.get(dkey)
-                if isinstance(sub, dict):
-                    mk = _decode_correct_mask(sub)
-                    if mk is not None and mk.size > 0:
-                        comb_masks.append(mk)
-            comb_mask = np.concatenate(comb_masks) if comb_masks else None
-            comb_acc = ent.get("combined_acc", ent.get("accuracy"))
+            comb_acc_kind, comb_acc = _classify_number(ent.get("combined_acc", ent.get("accuracy")))
+            if comb_acc_kind == "nonfinite":
+                comb_invalid = True
+            comb_mask = (
+                np.concatenate(sub_masks)
+                if (not comb_invalid and not missing_sub_mask and len(sub_masks) == 2)
+                else None
+            )
             if comb_acc is None and comb_mask is not None and comb_mask.size > 0:
                 comb_acc = float(comb_mask.mean())
-            if comb_mask is not None or _is_finite_number(comb_acc):
+            comb_total_n = (
+                int(comb_mask.size)
+                if comb_mask is not None
+                else (sum(sub_counts.values()) if len(sub_counts) == 2 else None)
+            )
+            comb_ids: Optional[List[Any]] = None
+            if has_any_ids:
+                if set(sub_ids.keys()) == {"gsm8k", "math500"}:
+                    comb_ids = [("gsm8k", x) for x in sub_ids["gsm8k"]] + [
+                        ("math500", x) for x in sub_ids["math500"]
+                    ]
+                else:
+                    comb_invalid = True
+            if comb_mask is not None or comb_acc is not None or comb_invalid:
                 seed_maps[(arm, K, "combined")][seed] = {
                     "mask": comb_mask,
-                    "acc": float(comb_acc) if _is_finite_number(comb_acc) else None,
+                    "acc": float(comb_acc) if comb_acc is not None else None,
+                    "num_examples": comb_total_n,
+                    "sub_counts": sub_counts if len(sub_counts) == 2 else None,
+                    "item_ids": comb_ids,
                     "is_cliff_probe": is_cliff_raw,
                     "prefix_aligned": prefix_aligned_raw,
+                    "invalid_sample": comb_invalid,
                 }
     return seed_maps
 
@@ -1367,90 +1340,79 @@ def _paired_compare_seed_maps(
     map_b: Optional[Dict[int, Dict[str, Any]]],
     *,
     n_resamples: int = 10000,
+    allow_single_baseline_broadcast: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    """Compute paired bootstrap 95% CI and exact McNemar p-value from per-seed binary masks."""
+    """Compute matched-seed / frozen-baseline paired bootstrap 95% CI and exact McNemar p-value.
+
+    Aligns strictly with `synaploop.manifest._compare_seed_record_maps`:
+    - For a deterministic single frozen baseline (`allow_single_baseline_broadcast=True`, 1 run in `map_b`),
+      matches all seeds of `map_a` against that single baseline via per-item averaging across adapter seeds
+      so each benchmark item contributes ONE paired observation (`n = N`, never fake replicated `S * N`
+      independent observations). Exact McNemar is computed only when per-item scores are binary `{0, 1}`.
+    - For trained comparison arms (`allow_single_baseline_broadcast=False`), strictly pairs on common seeds
+      with verified sample counts and item IDs; never silently falls back to unpaired mismatched seeds.
+    """
     if not map_a or not map_b:
         return None
+    ci = _compare_seed_record_maps(
+        map_a,
+        map_b,
+        n_resamples=n_resamples,
+        allow_single_baseline_broadcast=allow_single_baseline_broadcast,
+    )
+    if ci is None:
+        return None
+
     seeds_a = sorted(map_a.keys())
     seeds_b = sorted(map_b.keys())
-    common_seeds = sorted(set(seeds_a) & set(seeds_b))
+    matched_seeds = list(ci.get("matched_seeds") or [])
+    broadcast = bool(ci.get("baseline_broadcast", False))
 
     all_accs_a = [float(map_a[s]["acc"]) for s in seeds_a if _is_finite_number(map_a[s].get("acc"))]
     all_accs_b = [float(map_b[s]["acc"]) for s in seeds_b if _is_finite_number(map_b[s].get("acc"))]
-    all_mean_a = round(float(np.mean(all_accs_a)), 6) if all_accs_a else None
-    all_mean_b = round(float(np.mean(all_accs_b)), 6) if all_accs_b else None
+    all_mean_a = round(float(np.mean(all_accs_a)), 6) if all_accs_a else ci.get("mean_a")
+    all_mean_b = round(float(np.mean(all_accs_b)), 6) if all_accs_b else ci.get("mean_b")
     all_delta = (
         round(float(all_mean_a - all_mean_b), 6)
         if (all_mean_a is not None and all_mean_b is not None)
-        else None
+        else ci.get("mean")
     )
 
-    # 1. Prefer exact seed-matched per-example pairing on common seeds
-    paired_a: List[np.ndarray] = []
-    paired_b: List[np.ndarray] = []
-    paired_seeds: List[int] = []
-    for s in common_seeds:
-        ma = map_a[s].get("mask")
-        mb = map_b[s].get("mask")
-        if ma is not None and mb is not None and ma.size > 0 and ma.size == mb.size:
-            paired_a.append(ma)
-            paired_b.append(mb)
-            paired_seeds.append(s)
-
-    if paired_a and paired_b:
-        arr_a = np.concatenate(paired_a)
-        arr_b = np.concatenate(paired_b)
-        ci = paired_bootstrap_ci(arr_a, arr_b, n_resamples=n_resamples)
-        mc = exact_mcnemar_test(arr_a, arr_b)
-        ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
-        ci["mcnemar"] = mc
-        ci["level"] = "per_example_paired"
-        ci["seeds_a"] = seeds_a
-        ci["seeds_b"] = seeds_b
-        ci["paired_seeds"] = paired_seeds
-        ci["all_seeds_mean_a"] = all_mean_a if all_mean_a is not None else ci["mean_a"]
-        ci["all_seeds_mean_b"] = all_mean_b if all_mean_b is not None else ci["mean_b"]
-        ci["all_seeds_delta"] = all_delta if all_delta is not None else ci["mean"]
-        return ci
-
-    # 2. Fallback: pooled per-example masks across all seeds (paired if equal length, else unpaired)
-    masks_a = [map_a[s]["mask"] for s in seeds_a if map_a[s].get("mask") is not None]
-    masks_b = [map_b[s]["mask"] for s in seeds_b if map_b[s].get("mask") is not None]
-    if masks_a and masks_b:
-        arr_a = np.concatenate(masks_a)
-        arr_b = np.concatenate(masks_b)
-        ci = paired_bootstrap_ci(arr_a, arr_b, n_resamples=n_resamples)
-        if arr_a.size == arr_b.size:
-            mc = exact_mcnemar_test(arr_a, arr_b)
-            ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
-            ci["mcnemar"] = mc
-            ci["level"] = "per_example_paired"
+    # Reconstruct paired masks solely for exact McNemar without duplicating a single frozen baseline
+    mc: Optional[Dict[str, Any]] = None
+    if ci.get("level") in ("per_example_paired", "per_example_pooled"):
+        if broadcast and len(map_b) == 1:
+            only_b = map_b[seeds_b[0]]
+            masks_a = [map_a[s].get("mask") for s in matched_seeds]
+            mb = only_b.get("mask")
+            if mb is not None and masks_a and all(m is not None and m.size == mb.size for m in masks_a):
+                if len(masks_a) == 1:
+                    mc = exact_mcnemar_test(masks_a[0], mb)
+                else:
+                    per_item_a = np.mean(np.stack([m for m in masks_a if m is not None], axis=0), axis=0)
+                    # Exact McNemar requires binary {0, 1} paired outcomes on the N items (no fake S*N copies)
+                    if bool(np.all((per_item_a == 0.0) | (per_item_a == 1.0))):
+                        mc = exact_mcnemar_test(per_item_a, mb)
         else:
-            ci["mcnemar_p_value"] = None
-            ci["mcnemar"] = None
-            ci["level"] = "per_example_unpaired"
-        ci["seeds_a"] = seeds_a
-        ci["seeds_b"] = seeds_b
-        ci["paired_seeds"] = []
-        ci["all_seeds_mean_a"] = all_mean_a if all_mean_a is not None else ci["mean_a"]
-        ci["all_seeds_mean_b"] = all_mean_b if all_mean_b is not None else ci["mean_b"]
-        ci["all_seeds_delta"] = all_delta if all_delta is not None else ci["mean"]
-        return ci
+            paired_a = [map_a[s].get("mask") for s in matched_seeds]
+            paired_b = [map_b[s].get("mask") for s in matched_seeds]
+            if (
+                paired_a
+                and paired_b
+                and all(ma is not None and mb is not None and ma.size == mb.size for ma, mb in zip(paired_a, paired_b))
+            ):
+                arr_a = np.concatenate([m for m in paired_a if m is not None])
+                arr_b = np.concatenate([m for m in paired_b if m is not None])
+                mc = exact_mcnemar_test(arr_a, arr_b)
+        ci["level"] = "per_example_paired"
 
-    # 3. Fallback: seed-level means
-    if all_accs_a and all_accs_b:
-        ci = paired_bootstrap_ci(all_accs_a, all_accs_b, n_resamples=n_resamples)
-        ci["mcnemar_p_value"] = None
-        ci["mcnemar"] = None
-        ci["level"] = "seed_level"
-        ci["seeds_a"] = seeds_a
-        ci["seeds_b"] = seeds_b
-        ci["paired_seeds"] = common_seeds
-        ci["all_seeds_mean_a"] = all_mean_a
-        ci["all_seeds_mean_b"] = all_mean_b
-        ci["all_seeds_delta"] = all_delta
-        return ci
-    return None
+    ci["mcnemar_p_value"] = mc["p_value"] if mc is not None else None
+    ci["mcnemar"] = mc
+    ci["paired_seeds"] = matched_seeds
+    ci["all_seeds_mean_a"] = all_mean_a
+    ci["all_seeds_mean_b"] = all_mean_b
+    ci["all_seeds_delta"] = all_delta
+    return ci
 
 
 def _compute_track2_kc5_stats(
@@ -1458,18 +1420,21 @@ def _compute_track2_kc5_stats(
     track2_agg: Dict[str, Dict[int, Dict[str, Any]]],
     *,
     n_resamples: int = 10000,
+    authoritative_kc5: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute Track-2 paired bootstrap + exact McNemar stats, overthinking-cliff metrics, and KC-5 adjudication.
 
-    Follows PREREGISTRATION.md KC-5 strictly:
-      - Target arm: `synaploop_causal` (4.20M)
-      - Must beat BOTH `vanilla` (Ouro-1.4B) AND `rld` (4.20M) by >= +2.0% at K in {12, 16}
-      - Must exhibit <= 3.0% degradation from K=8 -> K=16 (`acc(K=8) - acc(K=16) <= 0.03`)
-      - Also computes paired comparisons vs `loop_film` and `synaploop_token_local` across K in {4, 8, 12, 16},
-        plus explicit overthinking-cliff metrics (`delta_k12_vs_k4`, `delta_k16_vs_k4`, `delta_k16_vs_k8`,
-        `overthinking_drop_k8_to_k16`) for every present Track-2 arm.
+    Follows PREREGISTRATION.md KC-5 strictly and delegates authoritative verdict + incomplete-seed
+    guarding to `synaploop.manifest.evaluate_kc5_from_manifests` so reporting never overwrites
+    or bypasses the 3-matched-seed requirement for positive KC-5 claims.
     """
-    seed_maps = _extract_track2_seed_maps(manifests)
+    auth_kc5 = (
+        dict(authoritative_kc5)
+        if isinstance(authoritative_kc5, dict) and "planned_seeds_complete" in authoritative_kc5
+        else evaluate_kc5_from_manifests(manifests, n_resamples=n_resamples)
+    )
+    t2_stage = auth_kc5.get("stage")
+    seed_maps = _extract_track2_seed_maps(manifests, stage_filter=t2_stage)
     arms_present = sort_arms(list(track2_agg.keys()), TRACK2_ARM_ORDER)
     arms_missing = [a for a in TRACK2_ARM_ORDER if a not in arms_present]
 
@@ -1477,6 +1442,7 @@ def _compute_track2_kc5_stats(
     paired_comparisons: Dict[str, Dict[str, Dict[str, Optional[Dict[str, Any]]]]] = {}
     for baseline in TRACK2_KC5_BASELINES:
         by_k_comp: Dict[str, Dict[str, Optional[Dict[str, Any]]]] = {}
+        allow_broadcast = baseline == "vanilla"
         for K in TRACK2_KC5_DEPTHS:
             by_ds: Dict[str, Optional[Dict[str, Any]]] = {}
             for dkey in TRACK2_KC5_DATASETS:
@@ -1484,6 +1450,7 @@ def _compute_track2_kc5_stats(
                     seed_maps.get(("synaploop_causal", K, dkey)),
                     seed_maps.get((baseline, K, dkey)),
                     n_resamples=n_resamples,
+                    allow_single_baseline_broadcast=allow_broadcast,
                 )
             by_k_comp[str(K)] = by_ds
         paired_comparisons[f"vs_{baseline}"] = by_k_comp
@@ -1568,7 +1535,7 @@ def _compute_track2_kc5_stats(
         overthinking_cliff[arm] = arm_cliff
         matched_prefix_comparison[arm] = arm_mp
 
-    # Pre-registered KC-5 adjudication
+    # Pre-registered KC-5 adjudication (anchored strictly to authoritative manifest.py evaluator)
     min_delta = 0.02
     max_cliff_drop = 0.03
 
@@ -1577,44 +1544,45 @@ def _compute_track2_kc5_stats(
             return None
         if comp.get("verifiable") is False:
             return None
-        v = comp.get("all_seeds_delta", comp.get("mean"))
+        v = comp.get("mean")
         return float(v) if _is_finite_number(v) else None
 
-    c12_van = paired_comparisons["vs_vanilla"]["12"]["combined"]
-    c12_rld = paired_comparisons["vs_rld"]["12"]["combined"]
-    c16_van = paired_comparisons["vs_vanilla"]["16"]["combined"]
-    c16_rld = paired_comparisons["vs_rld"]["16"]["combined"]
+    auth_by_k = auth_kc5.get("by_k") or {}
+    auth_k12 = auth_by_k.get("K=12") or {}
+    auth_k16 = auth_by_k.get("K=16") or {}
 
-    d12_van = _comp_delta(c12_van)
-    d12_rld = _comp_delta(c12_rld)
-    d16_van = _comp_delta(c16_van)
-    d16_rld = _comp_delta(c16_rld)
+    d12_van = _comp_delta(auth_k12.get("vs_vanilla"))
+    d12_rld = _comp_delta(auth_k12.get("vs_rld"))
+    d16_van = _comp_delta(auth_k16.get("vs_vanilla"))
+    d16_rld = _comp_delta(auth_k16.get("vs_rld"))
 
     k12_beats_van = (d12_van >= min_delta) if d12_van is not None else None
     k12_beats_rld = (d12_rld >= min_delta) if d12_rld is not None else None
-    k12_pass = (
+    k12_point_estimate_pass = (
         bool(k12_beats_van and k12_beats_rld)
         if (k12_beats_van is not None and k12_beats_rld is not None)
         else None
     )
+    k12_status = str(auth_k12.get("status", "PENDING"))
+    k12_pass: Optional[bool] = True if k12_status == "PASS" else (False if k12_status == "FAIL" else None)
 
     k16_beats_van = (d16_van >= min_delta) if d16_van is not None else None
     k16_beats_rld = (d16_rld >= min_delta) if d16_rld is not None else None
-    k16_pass = (
+    k16_point_estimate_pass = (
         bool(k16_beats_van and k16_beats_rld)
         if (k16_beats_van is not None and k16_beats_rld is not None)
         else None
     )
+    k16_status = str(auth_k16.get("status", "PENDING"))
+    k16_pass: Optional[bool] = True if k16_status == "PASS" else (False if k16_status == "FAIL" else None)
 
     syn_cliff_comb = (overthinking_cliff.get("synaploop_causal") or {}).get("combined") or {}
-    cliff_drop_8_16 = syn_cliff_comb.get("overthinking_drop_k8_to_k16")
-    cliff_drop_scope = syn_cliff_comb.get("comparison_scope", "pending")
-    cliff_drop_withheld_reason = syn_cliff_comb.get("withheld_reason")
-    cliff_drop_matched_n = (
-        syn_cliff_comb["delta_k16_vs_k8"].get("matched_n")
-        if isinstance(syn_cliff_comb.get("delta_k16_vs_k8"), dict)
-        else None
-    )
+    cliff_drop_8_16 = auth_kc5.get("overthinking_drop_k8_to_k16")
+    cliff_drop_scope = str(auth_kc5.get("overthinking_drop_scope") or syn_cliff_comb.get("comparison_scope", "pending"))
+    cliff_drop_withheld_reason = auth_kc5.get("overthinking_drop_withheld_reason")
+    cliff_drop_matched_n = auth_kc5.get("overthinking_drop_matched_n")
+    if cliff_drop_matched_n == 0 and cliff_drop_scope == "pending":
+        cliff_drop_matched_n = None
     cliff_drop_ok = (float(cliff_drop_8_16) <= max_cliff_drop) if _is_finite_number(cliff_drop_8_16) else None
 
     syn_d12_k4 = _comp_delta(syn_cliff_comb.get("delta_k12_vs_k4"))
@@ -1635,31 +1603,39 @@ def _compute_track2_kc5_stats(
         else:
             missing_reqs.append("synaploop_causal_cliff@K=8->16")
 
-    if not missing_reqs:
-        if k12_pass and k16_pass and cliff_drop_ok:
-            verdict = "PASS"
-            scope_note = (
-                f" (descriptive matched-prefix N={cliff_drop_matched_n})"
-                if cliff_drop_scope == "matched_prefix"
-                else ""
-            )
-            reason = (
-                "synaploop_causal beat both vanilla and rld by >= +2.0% at K=12 and K=16 "
-                f"with K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% <= 3.0%{scope_note}."
-            )
-        else:
-            verdict = "FAIL"
-            failed_parts: List[str] = []
-            if not k12_pass:
-                failed_parts.append("K=12 margin < +2.0% vs vanilla/rld")
-            if not k16_pass:
-                failed_parts.append("K=16 margin < +2.0% vs vanilla/rld")
-            if not cliff_drop_ok:
-                scope_lbl = "matched-prefix " if cliff_drop_scope == "matched_prefix" else ""
-                failed_parts.append(f"{scope_lbl}K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% > 3.0%")
-            reason = "Failed KC-5 criteria: " + "; ".join(failed_parts) + "."
+    planned_seeds_complete = bool(auth_kc5.get("planned_seeds_complete", False))
+    incomplete_seed_guard_triggered = bool(auth_kc5.get("incomplete_seed_guard_triggered", False))
+    verdict = str(auth_kc5.get("verdict", "PENDING"))
+
+    if verdict == "PASS":
+        scope_note = (
+            f" (descriptive matched-prefix N={cliff_drop_matched_n})"
+            if cliff_drop_scope == "matched_prefix"
+            else ""
+        )
+        reason = (
+            f"synaploop_causal beat both vanilla and rld by >= +2.0% across >= {KC5_PLANNED_ADAPTER_SEEDS} "
+            f"matched adapter seeds at K=12 and K=16 with K=8->16 drop "
+            f"{100.0 * float(cliff_drop_8_16):.2f}% <= 3.0%{scope_note}."
+        )
+    elif verdict == "FAIL":
+        failed_parts: List[str] = []
+        if k12_point_estimate_pass is False:
+            failed_parts.append("K=12 margin < +2.0% vs vanilla/rld")
+        if k16_point_estimate_pass is False:
+            failed_parts.append("K=16 margin < +2.0% vs vanilla/rld")
+        if cliff_drop_ok is False and cliff_drop_8_16 is not None:
+            scope_lbl = "matched-prefix " if cliff_drop_scope == "matched_prefix" else ""
+            failed_parts.append(f"{scope_lbl}K=8->16 drop {100.0 * float(cliff_drop_8_16):.2f}% > 3.0%")
+        reason = "Failed KC-5 criteria: " + "; ".join(failed_parts) + "."
+    elif incomplete_seed_guard_triggered:
+        missing_reqs.append(f"planned_adapter_seeds<{KC5_PLANNED_ADAPTER_SEEDS}")
+        reason = (
+            f"Incomplete-seed guard active: point estimates clear thresholds, but KC-5 PASS requires "
+            f">= {KC5_PLANNED_ADAPTER_SEEDS} matched adapter seeds (synaploop_causal, rld) and "
+            f">= {KC5_PLANNED_VANILLA_RUNS} deterministic frozen vanilla run."
+        )
     else:
-        verdict = "PENDING"
         reason = "Pending required Track-2 comparisons: " + ", ".join(missing_reqs) + "."
 
     return {
@@ -1674,7 +1650,19 @@ def _compute_track2_kc5_stats(
             "min_delta_vs_rld": min_delta,
             "max_overthinking_drop_k8_to_k16": max_cliff_drop,
             "datasets": list(TRACK2_KC5_DATASETS),
+            "planned_seeds_required": dict(
+                auth_kc5.get("planned_seeds_required")
+                or {
+                    "synaploop_causal": KC5_PLANNED_ADAPTER_SEEDS,
+                    "rld": KC5_PLANNED_ADAPTER_SEEDS,
+                    "vanilla": KC5_PLANNED_VANILLA_RUNS,
+                }
+            ),
         },
+        "planned_seeds_complete": planned_seeds_complete,
+        "incomplete_seed_guard_triggered": incomplete_seed_guard_triggered,
+        "seed_coverage": auth_kc5.get("seed_coverage") or {},
+        "seed_guard_rationale": auth_kc5.get("seed_guard_rationale") or KC5_SEED_GUARD_RATIONALE,
         "arms_present": arms_present,
         "arms_missing": arms_missing,
         "paired_comparisons": paired_comparisons,
@@ -1683,10 +1671,16 @@ def _compute_track2_kc5_stats(
         "adjudication": {
             "k12_beats_vanilla": k12_beats_van,
             "k12_beats_rld": k12_beats_rld,
+            "k12_point_estimate_pass": k12_point_estimate_pass,
+            "k12_status": k12_status,
             "k12_pass": k12_pass,
             "k16_beats_vanilla": k16_beats_van,
             "k16_beats_rld": k16_beats_rld,
+            "k16_point_estimate_pass": k16_point_estimate_pass,
+            "k16_status": k16_status,
             "k16_pass": k16_pass,
+            "planned_seeds_complete": planned_seeds_complete,
+            "incomplete_seed_guard_triggered": incomplete_seed_guard_triggered,
             "overthinking_drop_k8_to_k16": cliff_drop_8_16,
             "overthinking_drop_scope": cliff_drop_scope,
             "overthinking_drop_matched_n": cliff_drop_matched_n,
@@ -1781,11 +1775,25 @@ def _write_markdown_tables(
             vf = obj.get("vs_flatloop_k64")
             vl = obj.get("vs_loop_film_k64")
             sh = obj.get("batch_shuffle_drop_k64")
-            detail = (
-                f"vs FlatLoop: {_pct_ci_str(vf)}; "
-                f"vs Loop-FiLM: {_pct_ci_str(vl)}; "
-                f"shuffle drop: {_pct_str(sh)}"
-            )
+            detail_parts = [
+                f"vs FlatLoop: {_pct_ci_str(vf)}",
+                f"vs Loop-FiLM: {_pct_ci_str(vl)}",
+                f"shuffle drop: {_pct_str(sh)}",
+            ]
+            if obj.get("wf_frob_nonfinite_observed"):
+                detail_parts.append("stability: non-finite Wf / NaN-Inf observed")
+            elif obj.get("zero_nan_inf") is False:
+                detail_parts.append("stability: NaN/Inf observed")
+            if _is_finite_number(obj.get("wf_frob_max")):
+                scope = str(obj.get("wf_frob_scope") or "terminal_state_only")
+                if scope == "full_trajectory":
+                    detail_parts.append(f"max Wf frob: {float(obj['wf_frob_max']):.4f} (full trajectory)")
+                else:
+                    cf_tag = "terminal per-K + CF only; not full trajectory" if obj.get("counterfactual_trajectory_ks") else "terminal per-K only; not full trajectory"
+                    detail_parts.append(f"observed max Wf frob: {float(obj['wf_frob_max']):.4f} ({cf_tag})")
+            if obj.get("stability_telemetry_complete") is False and obj.get("seeds") and not obj.get("wf_frob_nonfinite_observed"):
+                detail_parts.append("stability telemetry incomplete")
+            detail = "; ".join(detail_parts)
         elif "passed_tasks" in obj:
             detail = (
                 f"Passed {obj['passed_tasks']}/{obj['evaluated_tasks']} evaluated tasks "
@@ -1811,6 +1819,28 @@ def _write_markdown_tables(
             statuses = ", ".join(f"{k}:{v.get('status', 'PENDING')}" for k, v in obj["slices"].items())
             detail = statuses or "—"
         lines.append(f"| {_gfm_cell(label)} | **{_gfm_cell(verdict)}** | {_gfm_cell(detail)} |")
+
+    eg_objs = [
+        o
+        for o in (kill_criteria.get("early_gate_a1"), kill_criteria.get("early_gate_a1_retry"))
+        if isinstance(o, dict) and o.get("evaluated_ks")
+    ]
+    if eg_objs:
+        eg_scopes = {str(o.get("wf_frob_scope") or "terminal_state_only") for o in eg_objs}
+        if eg_scopes == {"full_trajectory"}:
+            lines.extend(
+                [
+                    "",
+                    "_Early Gate stability telemetry note: per-K `wf_frob_max` marks full-trajectory step coverage across all recorded evaluation depths._",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "",
+                    "_Early Gate stability telemetry note: historical per-K `wf_frob_max` records terminal states at each evaluated depth K only (not intermediate steps k < K), combined with recorded counterfactual trajectory observations; reported maxima do not constitute a full-trajectory stability proof._",
+                ]
+            )
 
     # Track 1 depth extrapolation tables
     lines.extend(["", "## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)", ""])
@@ -3267,7 +3297,8 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
             p2 = float(retry_probe.get("wf_frob_max")) if _is_finite_number(retry_probe.get("wf_frob_max")) else float(np.max(ys2))
             peaks.append(("Retry 1", p2))
             peak_max = max(p1, p2)
-            note_txt = f"Worst-case batch/group max: Att. 1={p1:.2f}, Retry 1={p2:.2f} (< {BIBO_RHO_MAX:.1f})"
+            cmp_s = f"< {BIBO_RHO_MAX:.1f}" if peak_max < BIBO_RHO_MAX else f">= {BIBO_RHO_MAX:.1f}"
+            note_txt = f"Worst-case batch/group max: Att. 1={p1:.2f}, Retry 1={p2:.2f} ({cmp_s})"
         else:
             series = frob_series_primary or frob_series_retry or frob_series_a1
             xs = np.arange(len(series))
@@ -3284,7 +3315,8 @@ def _plot_fig4_mechanistic(probes: List[Dict[str, Any]], out_base: Path) -> Tupl
                 zorder=4,
             )
             peak_max = float(frob_max) if _is_finite_number(frob_max) else float(np.max(ys))
-            note_txt = f"Worst-case batch/group $\\max \\|W_f^{{(k)}}\\|_F = {peak_max:.2f}$ (< {BIBO_RHO_MAX:.1f})"
+            cmp_s = f"< {BIBO_RHO_MAX:.1f}" if peak_max < BIBO_RHO_MAX else f">= {BIBO_RHO_MAX:.1f}"
+            note_txt = f"Worst-case batch/group $\\max \\|W_f^{{(k)}}\\|_F = {peak_max:.2f}$ ({cmp_s})"
 
         ax_frob.set_xlabel("Depth Step $k$")
         ax_frob.set_ylabel("Frobenius Norm $\\|W_f^{(k)}\\|_F$")
@@ -3743,25 +3775,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     compute_gpu_hours = _summarize_compute_lower_bounds(manifests, results_dir)
     kill_criteria = evaluate_kill_criteria(results_dir, n_resamples=args.n_resamples)
     kill_criteria["compute_gpu_hours"] = compute_gpu_hours
-    # Pin early_gate_a1 strictly to Attempt 1 (`stage='a1'`, fallback non-retry) and compute early_gate_a1_retry separately
-    kill_criteria["early_gate_a1"] = _evaluate_early_gate_for_stage(
-        manifests, "a1", n_resamples=args.n_resamples, fallback_non_retry=True
-    )
-    kill_criteria["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
-        manifests, "a1_retry", n_resamples=args.n_resamples, fallback_non_retry=False
-    )
     track1_agg = _aggregate_track1(manifests, n_resamples=args.n_resamples)
     track2_agg = _aggregate_track2(manifests, n_resamples=args.n_resamples)
-    kc5_track2 = _compute_track2_kc5_stats(manifests, track2_agg, n_resamples=args.n_resamples)
-    # Sync KC-5 in kill_criteria with strict matched-prefix / withheld adjudication
-    kc5_adj = kc5_track2.get("adjudication") or {}
-    kc5_kc = dict(kill_criteria.get("kc5_ouro_causal_transfer") or {})
-    kc5_kc["verdict"] = kc5_track2["verdict"]
-    kc5_kc["overthinking_drop_k8_to_k16"] = kc5_adj.get("overthinking_drop_k8_to_k16")
-    kc5_kc["overthinking_drop_scope"] = kc5_adj.get("overthinking_drop_scope")
-    kc5_kc["overthinking_drop_matched_n"] = kc5_adj.get("overthinking_drop_matched_n")
-    kc5_kc["overthinking_drop_withheld_reason"] = kc5_adj.get("overthinking_drop_withheld_reason")
-    kill_criteria["kc5_ouro_causal_transfer"] = kc5_kc
+    kc5_track2 = _compute_track2_kc5_stats(
+        manifests,
+        track2_agg,
+        n_resamples=args.n_resamples,
+        authoritative_kc5=kill_criteria.get("kc5_ouro_causal_transfer"),
+    )
 
     stage_probes = _select_synaploop_probes_by_stage(probes)
     primary_probe = stage_probes["primary"]

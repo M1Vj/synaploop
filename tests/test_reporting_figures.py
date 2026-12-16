@@ -209,23 +209,24 @@ def _populate_full_synthetic_manifests(results_dir: Path) -> None:
                     "correct_bits": _bits(n_ok, 40),
                     "stratified": strat,
                 }
-            write_run_manifest(
-                results_dir / "runs" / "track1" / f"a2_{task}_{arm}_seed42.json",
-                {
-                    "stage": "a2a",
-                    "track": "track1",
-                    "arm": arm,
-                    "task": task,
-                    "seed": 42,
-                    "param_count": 25_380_000,
-                    "flops_per_loop": 4_150_000_000,
-                    "hardware": {"device": "cuda", "gpu_name": "Synthetic-A100"},
-                    "wall_seconds": 120.0,
-                    "estimated_cu": 0.24,
-                    "metrics": {"by_k": by_k},
-                    "counterfactuals": {"has_wf_state": False, "has_nan_or_inf": False},
-                },
-            )
+            for seed in (42, 43, 44):
+                write_run_manifest(
+                    results_dir / "runs" / "track1" / f"a2_{task}_{arm}_seed{seed}.json",
+                    {
+                        "stage": "a2a",
+                        "track": "track1",
+                        "arm": arm,
+                        "task": task,
+                        "seed": seed,
+                        "param_count": 25_380_000,
+                        "flops_per_loop": 4_150_000_000,
+                        "hardware": {"device": "cuda", "gpu_name": "Synthetic-A100"},
+                        "wall_seconds": 120.0,
+                        "estimated_cu": 0.24,
+                        "metrics": {"by_k": by_k},
+                        "counterfactuals": {"has_wf_state": False, "has_nan_or_inf": False},
+                    },
+                )
 
     # Full Track 2 Ouro-1.4B manifests across all 5 arms
     t2_curves = {
@@ -246,23 +247,25 @@ def _populate_full_synthetic_manifests(results_dir: Path) -> None:
                 "gsm8k": {"accuracy": g_ok / 40.0, "correct_bits": _bits(g_ok, 40), "num_examples": 40},
                 "math500": {"accuracy": m_ok / 40.0, "correct_bits": _bits(m_ok, 40), "num_examples": 40},
             }
-        write_run_manifest(
-            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
-            {
-                "stage": "a3",
-                "track": "track2",
-                "arm": arm,
-                "task": "ouro_math",
-                "seed": 42,
-                "param_count": 4_198_596 if arm != "vanilla" else 0,
-                "flops_per_loop": 1_000_000,
-                "hardware": {"device": "cuda"},
-                "wall_seconds": 60.0,
-                "estimated_cu": 0.12,
-                "metrics": {"by_k": by_k},
-                "counterfactuals": {},
-            },
-        )
+        arm_seeds = (42, 43, 44) if arm in ("rld", "synaploop_causal") else (42,)
+        for seed in arm_seeds:
+            write_run_manifest(
+                results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.json",
+                {
+                    "stage": "a3",
+                    "track": "track2",
+                    "arm": arm,
+                    "task": "ouro_math",
+                    "seed": seed,
+                    "param_count": 4_198_596 if arm != "vanilla" else 0,
+                    "flops_per_loop": 1_000_000,
+                    "hardware": {"device": "cuda"},
+                    "wall_seconds": 60.0,
+                    "estimated_cu": 0.12,
+                    "metrics": {"by_k": by_k},
+                    "counterfactuals": {},
+                },
+            )
 
     # Full Stage A4 Mechanistic Probe with K=64 cosine matrix, Frobenius norm, SVD erank, taboo & counterfactuals
     K = 64

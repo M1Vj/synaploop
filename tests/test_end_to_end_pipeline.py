@@ -326,53 +326,53 @@ def test_kill_criteria_all_kc1_to_kc5_schema_pass(tmp_path: Path) -> None:
     }
     for task, bname in task_bucket.items():
         for arm, (n_ok, b_ok) in arm_scores.items():
-            write_run_manifest(
-                results_dir / "runs" / "track1" / f"a2_{task}_{arm}_seed42.json",
-                {
-                    "stage": "a2a",
-                    "track": "track1",
-                    "arm": arm,
-                    "task": task,
-                    "seed": 42,
-                    "param_count": 25_400_000,
-                    "flops_per_loop": 1_000_000,
-                    "hardware": {"device": "cpu"},
-                    "wall_seconds": 1.0,
-                    "estimated_cu": 0.0,
-                    "metrics": {
-                        "by_k": {
-                            "32": _t1_k_entry(32, n_ok, bname, b_ok),
-                            "64": _t1_k_entry(64, n_ok, bname, b_ok),
-                            "128": _t1_k_entry(128, n_ok, bname, b_ok),
-                        }
+            for seed in (42, 43, 44):
+                write_run_manifest(
+                    results_dir / "runs" / "track1" / f"a2_{task}_{arm}_seed{seed}.json",
+                    {
+                        "stage": "a2a",
+                        "track": "track1",
+                        "arm": arm,
+                        "task": task,
+                        "seed": seed,
+                        "param_count": 25_400_000,
+                        "flops_per_loop": 1_000_000,
+                        "hardware": {"device": "cpu"},
+                        "wall_seconds": 1.0,
+                        "estimated_cu": 0.0,
+                        "metrics": {
+                            "by_k": {
+                                str(K): _t1_k_entry(K, n_ok, bname, b_ok)
+                                for K in (4, 8, 16, 32, 64, 128)
+                            }
+                        },
+                        "counterfactuals": (
+                            {
+                                "K": 64,
+                                "clean_exact_acc": 0.90,
+                                "batch_shuffle_exact_acc": 0.50,
+                                "freeze_wf_exact_acc": 0.60,
+                                "batch_shuffle_drop": 0.40,
+                                "freeze_wf_drop": 0.30,
+                                "mean_offdiag_cosine_after_k2": 0.62,
+                                "wf_cosine_matrix": [[1.0, 0.6], [0.6, 1.0]],
+                                "effective_rank_by_step": [3.0, 5.0],
+                                "taboo_trigger_rate_by_step": [0.1, 0.4],
+                                "wf_frob_max": 2.5,
+                                "has_nan_or_inf": False,
+                                "has_wf_state": True,
+                            }
+                            if arm == "synaploop"
+                            else {"has_wf_state": False, "has_nan_or_inf": False}
+                        ),
                     },
-                    "counterfactuals": (
-                        {
-                            "K": 64,
-                            "clean_exact_acc": 0.90,
-                            "batch_shuffle_exact_acc": 0.50,
-                            "freeze_wf_exact_acc": 0.60,
-                            "batch_shuffle_drop": 0.40,
-                            "freeze_wf_drop": 0.30,
-                            "mean_offdiag_cosine_after_k2": 0.62,
-                            "wf_cosine_matrix": [[1.0, 0.6], [0.6, 1.0]],
-                            "effective_rank_by_step": [3.0, 5.0],
-                            "taboo_trigger_rate_by_step": [0.1, 0.4],
-                            "wf_frob_max": 2.5,
-                            "has_nan_or_inf": False,
-                            "has_wf_state": True,
-                        }
-                        if arm == "synaploop"
-                        else {"has_wf_state": False, "has_nan_or_inf": False}
-                    ),
-                },
-            )
+                )
 
-    # Write Track 2 manifests covering KC-5 (synaploop_causal vs vanilla & rld at K=8,12,16)
+    # Write Track 2 manifests covering KC-5 (3 matched adapter seeds + 1 frozen Vanilla baseline across K=4,8,12,16)
     t2_profiles = {
-        "vanilla": {8: (12, 8), 12: (10, 6), 16: (8, 4)},
-        "rld": {8: (13, 8), 12: (11, 7), 16: (10, 6)},
-        "synaploop_causal": {8: (16, 12), 12: (16, 12), 16: (16, 12)},
+        "vanilla": {4: (12, 8), 8: (12, 8), 12: (10, 6), 16: (8, 4)},
+        "rld": {4: (13, 8), 8: (13, 8), 12: (11, 7), 16: (10, 6)},
+        "synaploop_causal": {4: (15, 11), 8: (16, 12), 12: (16, 12), 16: (16, 12)},
     }
     for arm, k_prof in t2_profiles.items():
         by_k = {}
@@ -385,23 +385,25 @@ def test_kill_criteria_all_kc1_to_kc5_schema_pass(tmp_path: Path) -> None:
                 "gsm8k": {"accuracy": g_ok / 20.0, "correct_bits": _bits(g_ok, 20), "num_examples": 20},
                 "math500": {"accuracy": m_ok / 20.0, "correct_bits": _bits(m_ok, 20), "num_examples": 20},
             }
-        write_run_manifest(
-            results_dir / "runs" / "track2" / f"ouro_{arm}_seed42.json",
-            {
-                "stage": "a3",
-                "track": "track2",
-                "arm": arm,
-                "task": "ouro_math",
-                "seed": 42,
-                "param_count": 4_198_596 if arm != "vanilla" else 0,
-                "flops_per_loop": 1_000_000,
-                "hardware": {"device": "cpu"},
-                "wall_seconds": 1.0,
-                "estimated_cu": 0.0,
-                "metrics": {"by_k": by_k},
-                "counterfactuals": {},
-            },
-        )
+        arm_seeds = (42,) if arm == "vanilla" else (42, 43, 44)
+        for seed in arm_seeds:
+            write_run_manifest(
+                results_dir / "runs" / "track2" / f"ouro_{arm}_seed{seed}.json",
+                {
+                    "stage": "a3",
+                    "track": "track2",
+                    "arm": arm,
+                    "task": "ouro_math",
+                    "seed": seed,
+                    "param_count": 4_198_596 if arm != "vanilla" else 0,
+                    "flops_per_loop": 1_000_000,
+                    "hardware": {"device": "cpu"},
+                    "wall_seconds": 1.0,
+                    "estimated_cu": 0.0,
+                    "metrics": {"by_k": by_k},
+                    "counterfactuals": {},
+                },
+            )
 
     kc = evaluate_kill_criteria(results_dir, n_resamples=200)
     assert kc["early_gate_a1"]["verdict"] == "PASS"
@@ -422,17 +424,19 @@ def test_kill_criteria_all_kc1_to_kc5_schema_pass(tmp_path: Path) -> None:
 
     # Winning at just one of the two required depths cannot satisfy either gate.
     for task in ("sudoku", "sat3"):
-        path = results_dir / "runs" / "track1" / f"a2_{task}_infiloop_seed42.json"
+        for seed in (42, 43, 44):
+            path = results_dir / "runs" / "track1" / f"a2_{task}_infiloop_seed{seed}.json"
+            run = json.loads(path.read_text())
+            run["metrics"]["by_k"]["32"] = _t1_k_entry(32, 19, task_bucket[task], 9)
+            write_run_manifest(path, run)
+    for seed in (42, 43, 44):
+        path = results_dir / "runs" / "track2" / f"ouro_rld_seed{seed}.json"
         run = json.loads(path.read_text())
-        run["metrics"]["by_k"]["32"] = _t1_k_entry(32, 19, task_bucket[task], 9)
+        k12 = run["metrics"]["by_k"]["12"]
+        k12["combined_acc"] = 1.0
+        for dataset in ("gsm8k", "math500"):
+            k12[dataset].update(accuracy=1.0, correct_bits="1" * 20)
         write_run_manifest(path, run)
-    path = results_dir / "runs" / "track2" / "ouro_rld_seed42.json"
-    run = json.loads(path.read_text())
-    k12 = run["metrics"]["by_k"]["12"]
-    k12["combined_acc"] = 1.0
-    for dataset in ("gsm8k", "math500"):
-        k12[dataset].update(accuracy=1.0, correct_bits="1" * 20)
-    write_run_manifest(path, run)
     changed = evaluate_kill_criteria(results_dir, n_resamples=100)
     assert changed["kc2_non_commutative"]["verdict"] == "FAIL"
     assert changed["kc5_ouro_causal_transfer"]["verdict"] == "FAIL"

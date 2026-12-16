@@ -36,8 +36,12 @@ for _p in (SRC_ROOT, SCRIPTS_ROOT):
         sys.path.insert(0, str(_p))
 
 from synaploop.manifest import (  # noqa: E402
+    _classify_number,
     _decode_correct_mask,
+    _evaluate_early_gate_for_stage,
     _get_k_entry,
+    _verify_track2_prefix_pair,
+    compute_track2_matched_prefix_map,
     evaluate_kill_criteria,
     load_all_manifests,
     paired_bootstrap_ci,
@@ -46,6 +50,9 @@ from sanitize_compute_summary import (  # noqa: E402
     SCHEMA_VERSION as COMPUTE_SCHEMA_VERSION,
     extract_manifest_compute,
     validate_compute_summary,
+)
+from sync_paper_results import (  # noqa: E402
+    _stage_a1_row_metrics,
 )
 
 RETRY_ARM_KEY = "synaploop_a1_retry"
@@ -897,231 +904,12 @@ def _infer_probe_stage(rec: Dict[str, Any]) -> str:
     return "unknown"
 
 
-def _evaluate_early_gate_for_stage(
-    manifests: List[Dict[str, Any]],
-    target_stage: str,
-    *,
-    n_resamples: int = 2000,
-    rho_max: float = 4.0,
-    fallback_non_retry: bool = False,
-) -> Dict[str, Any]:
-    def _pick(arm: str, *, stage_match: Optional[str], allow_fallback: bool) -> List[Dict[str, Any]]:
-        cands = [
-            m
-            for m in manifests
-            if m.get("track") == "track1" and m.get("task") == "sudoku" and m.get("arm") == arm
-        ]
-        if stage_match is not None:
-            exact = [m for m in cands if str(m.get("stage", "")) == stage_match]
-            if exact:
-                return exact
-            if not allow_fallback:
-                return []
-            return [m for m in cands if str(m.get("stage", "")) != "a1_retry"]
-        return cands
-
-    def _extract_k64(selected: List[Dict[str, Any]]) -> Tuple[Optional[np.ndarray], List[float]]:
-        by_seed: Dict[int, Dict[str, Any]] = {}
-        for m in sorted(
-            selected,
-            key=lambda d: (0 if str(d.get("stage", "")).startswith("a1") else 1, str(d.get("timestamp_utc", ""))),
-        ):
-            by_seed[int(m.get("seed", 0))] = m
-        masks: List[np.ndarray] = []
-        means: List[float] = []
-        for seed in sorted(by_seed):
-            ent = _get_k_entry(by_seed[seed], 64)
-            if not ent:
-                continue
-            acc = ent.get("exact_acc", ent.get("accuracy"))
-            if acc is not None:
-                means.append(float(acc))
-            mk = _decode_correct_mask(ent)
-            if mk is not None and mk.size > 0:
-                masks.append(mk)
-        return (np.concatenate(masks) if masks else None), means
-
-    def _compare(
-        sc_a: Optional[np.ndarray], m_a: List[float], sc_b: Optional[np.ndarray], m_b: List[float]
-    ) -> Optional[Dict[str, Any]]:
-        if not m_a or not m_b:
-            return None
-        if sc_a is not None and sc_b is not None and sc_a.size > 0 and sc_b.size > 0:
-            return paired_bootstrap_ci(sc_a, sc_b, n_resamples=n_resamples)
-        return paired_bootstrap_ci(m_a, m_b, n_resamples=n_resamples)
-
-    syn_m = _pick("synaploop", stage_match=target_stage, allow_fallback=fallback_non_retry)
-    flat_m = _pick("flatloop", stage_match="a1", allow_fallback=True)
-    film_m = _pick("loop_film", stage_match="a1", allow_fallback=True)
-
-    syn_sc, syn_means = _extract_k64(syn_m)
-    flat_sc, flat_means = _extract_k64(flat_m)
-    film_sc, film_means = _extract_k64(film_m)
-
-    vs_flat = _compare(syn_sc, syn_means, flat_sc, flat_means)
-    vs_film = _compare(syn_sc, syn_means, film_sc, film_means)
-
-    zero_nan: Optional[bool] = None
-    wf_frob_max: Optional[float] = None
-    shuffle_drop: Optional[float] = None
-    if syn_m:
-        latest_syn = sorted(syn_m, key=lambda d: str(d.get("timestamp_utc", "")))[-1]
-        k128 = _get_k_entry(latest_syn, 128) or _get_k_entry(latest_syn, 64) or {}
-        cf = latest_syn.get("counterfactuals") or {}
-        has_nan = bool(k128.get("has_nan_or_inf", False)) or bool(cf.get("has_nan_or_inf", False))
-        zero_nan = not has_nan
-        frob_cands = [float(v) for v in (k128.get("wf_frob_max"), cf.get("wf_frob_max")) if v is not None]
-        wf_frob_max = max(frob_cands) if frob_cands else None
-        if cf.get("batch_shuffle_drop") is not None:
-            shuffle_drop = float(cf["batch_shuffle_drop"])
-
-    if vs_flat is None or vs_film is None or shuffle_drop is None or zero_nan is None:
-        verdict = "PENDING"
-    else:
-        stable_ok = bool(zero_nan) and (wf_frob_max is None or wf_frob_max < rho_max)
-        acc_ok = (float(vs_flat["mean"]) >= 0.025) and (float(vs_film["mean"]) >= 0.025)
-        cf_ok = shuffle_drop >= 0.05
-        verdict = "PASS" if (stable_ok and acc_ok and cf_ok) else "FAIL"
-
-    return {
-        "verdict": verdict,
-        "vs_flatloop_k64": vs_flat,
-        "vs_loop_film_k64": vs_film,
-        "zero_nan_inf": zero_nan,
-        "wf_frob_max": wf_frob_max,
-        "batch_shuffle_drop_k64": shuffle_drop,
-    }
+# `_evaluate_early_gate_for_stage`, `_verify_track2_prefix_pair`, and `compute_track2_matched_prefix_map`
+# are imported directly from `synaploop.manifest` so direct/build/sync/verify share one evaluator.
+_compute_track2_matched_prefix_truth = compute_track2_matched_prefix_map
 
 
-def _verify_track2_prefix_pair(
-    sub_from: Any,
-    sub_to: Any,
-    ent_to: Dict[str, Any],
-) -> Tuple[bool, Optional[str], Optional[Tuple[np.ndarray, np.ndarray, int, int, str]]]:
-    """Verify 1-to-1 leading-prefix alignment from archived per-item bitstrings (or report withhold reason)."""
-    if not isinstance(sub_from, dict) or not isinstance(sub_to, dict):
-        return False, "missing_dataset_entry", None
-    m_from = _decode_correct_mask(sub_from)
-    m_to = _decode_correct_mask(sub_to)
-    if m_from is None or m_to is None or m_from.size == 0 or m_to.size == 0:
-        return False, "missing_per_item_correct_bits", None
-    n_from_decl = sub_from.get("num_examples")
-    n_to_decl = sub_to.get("num_examples")
-    if isinstance(n_from_decl, (int, float)) and not isinstance(n_from_decl, bool) and int(n_from_decl) != int(m_from.size):
-        return False, "num_examples_mask_length_mismatch_from", None
-    if isinstance(n_to_decl, (int, float)) and not isinstance(n_to_decl, bool) and int(n_to_decl) != int(m_to.size):
-        return False, "num_examples_mask_length_mismatch_to", None
-    if m_to.size > m_from.size:
-        return False, "target_larger_than_baseline", None
-
-    ids_from = sub_from.get("item_ids", sub_from.get("example_ids"))
-    ids_to = sub_to.get("item_ids", sub_to.get("example_ids"))
-    if ids_from is not None or ids_to is not None:
-        if (
-            not isinstance(ids_from, list)
-            or not isinstance(ids_to, list)
-            or len(ids_from) < m_to.size
-            or len(ids_to) != m_to.size
-        ):
-            return False, "item_id_provenance_incomplete", None
-        if ids_from[: m_to.size] != ids_to:
-            return False, "item_id_prefix_mismatch", None
-
-    prefix_flag = sub_to.get("prefix_aligned", ent_to.get("prefix_aligned"))
-    if m_to.size < m_from.size:
-        if ent_to.get("is_cliff_probe") is False or prefix_flag is False:
-            return False, "unverifiable_non_prefix_subset", None
-        scope = "matched_prefix"
-    else:
-        if prefix_flag is False:
-            return False, "unverifiable_item_alignment", None
-        scope = "full_matched"
-
-    return True, None, (m_from[: m_to.size], m_to, int(m_from.size), int(m_to.size), scope)
-
-
-def _compute_track2_matched_prefix_truth(manifests: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Compute authoritative per-arm Track 2 matched-prefix K=8->16 ground truth (or withheld status)."""
-    by_arm_seed: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
-    for m in sorted(manifests, key=lambda d: str(d.get("timestamp_utc", ""))):
-        if m.get("track") != "track2":
-            continue
-        by_arm_seed[str(m.get("arm", "unknown"))][int(m.get("seed", 0))] = m
-
-    out: Dict[str, Dict[str, Any]] = {}
-    for arm, seed_runs in sorted(by_arm_seed.items()):
-        has_both_k = False
-        before_gsm: List[np.ndarray] = []
-        after_gsm: List[np.ndarray] = []
-        before_math: List[np.ndarray] = []
-        after_math: List[np.ndarray] = []
-        scopes: set[str] = set()
-        withheld_reason: Optional[str] = None
-        paired_seeds = 0
-
-        for seed in sorted(seed_runs):
-            run = seed_runs[seed]
-            e8 = _get_k_entry(run, 8)
-            e16 = _get_k_entry(run, 16)
-            if not e8 or not e16:
-                continue
-            has_both_k = True
-            ok_g, err_g, pg = _verify_track2_prefix_pair(e8.get("gsm8k"), e16.get("gsm8k"), e16)
-            ok_m, err_m, pm = _verify_track2_prefix_pair(e8.get("math500"), e16.get("math500"), e16)
-            if not ok_g or not ok_m or pg is None or pm is None:
-                reasons = []
-                if not ok_g:
-                    reasons.append(f"gsm8k:{err_g}")
-                if not ok_m:
-                    reasons.append(f"math500:{err_m}")
-                withheld_reason = "; ".join(reasons)
-                break
-            paired_seeds += 1
-            bg, ag, _, _, sg = pg
-            bm, am, _, _, sm = pm
-            before_gsm.append(bg)
-            after_gsm.append(ag)
-            before_math.append(bm)
-            after_math.append(am)
-            scopes.update((sg, sm))
-
-        if not has_both_k:
-            out[arm] = {"verifiable": False, "comparison_scope": "pending", "withheld_reason": None}
-            continue
-        if withheld_reason is not None or paired_seeds == 0:
-            out[arm] = {
-                "verifiable": False,
-                "comparison_scope": "withheld",
-                "withheld_reason": withheld_reason or "no_common_seeds",
-            }
-            continue
-
-        arr_bg = np.concatenate(before_gsm)
-        arr_ag = np.concatenate(after_gsm)
-        arr_bm = np.concatenate(before_math)
-        arr_am = np.concatenate(after_math)
-        arr_bc = np.concatenate([arr_bg, arr_bm])
-        arr_ac = np.concatenate([arr_ag, arr_am])
-        comp_scope = "matched_prefix" if "matched_prefix" in scopes else "full_matched"
-        delta_c = round(float(arr_ac.mean() - arr_bc.mean()), 6)
-        out[arm] = {
-            "verifiable": True,
-            "comparison_scope": comp_scope,
-            "withheld_reason": None,
-            "matched_n": int(arr_ac.size),
-            "k8_matched_gsm8k": round(float(arr_bg.mean()), 6),
-            "k8_matched_math500": round(float(arr_bm.mean()), 6),
-            "k8_matched_combined": round(float(arr_bc.mean()), 6),
-            "k16_gsm8k": round(float(arr_ag.mean()), 6),
-            "k16_math500": round(float(arr_am.mean()), 6),
-            "k16_combined": round(float(arr_ac.mean()), 6),
-            "delta_k16_vs_k8_combined": delta_c,
-            "drop_k8_to_k16_combined": round(-delta_c, 6),
-        }
-    return out
-
-
-def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str, Any]:
+def _build_ground_truth(results_dir: Path, n_resamples: int = 10000) -> Dict[str, Any]:
     """Compute authoritative numeric ground truth from results/runs/**/*.json."""
     manifests = load_all_manifests(results_dir)
     errors: List[str] = []
@@ -1256,28 +1044,7 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
         t2_truth[key] = rec
 
     kc = evaluate_kill_criteria(results_dir, n_resamples=n_resamples)
-    kc["early_gate_a1"] = _evaluate_early_gate_for_stage(
-        manifests, "a1", n_resamples=n_resamples, fallback_non_retry=True
-    )
-    kc["early_gate_a1_retry"] = _evaluate_early_gate_for_stage(
-        manifests, "a1_retry", n_resamples=n_resamples, fallback_non_retry=False
-    )
-
-    t2_matched_prefix = _compute_track2_matched_prefix_truth(manifests)
-    syn_mp = t2_matched_prefix.get("synaploop_causal") or {}
-    kc5_cur = dict(_get_kc5(kc))
-    if syn_mp.get("verifiable") is True:
-        kc5_cur["overthinking_drop_k8_to_k16"] = syn_mp["drop_k8_to_k16_combined"]
-        kc5_cur["overthinking_drop_scope"] = syn_mp["comparison_scope"]
-        kc5_cur["overthinking_drop_matched_n"] = syn_mp["matched_n"]
-        kc5_cur["overthinking_drop_withheld_reason"] = None
-    elif syn_mp.get("comparison_scope") == "withheld":
-        kc5_cur["overthinking_drop_k8_to_k16"] = None
-        kc5_cur["overthinking_drop_scope"] = "withheld"
-        kc5_cur["overthinking_drop_matched_n"] = 0
-        kc5_cur["overthinking_drop_withheld_reason"] = syn_mp.get("withheld_reason")
-        kc5_cur["verdict"] = "PENDING"
-    kc["kc5_ouro_causal_transfer"] = kc5_cur
+    t2_matched_prefix = compute_track2_matched_prefix_map(manifests)
 
     # Authoritative lower-bound compute accounting across committed manifests (zero double-counting)
     by_group_comp: Dict[Tuple[str, str], Dict[str, float]] = {}
@@ -1354,12 +1121,60 @@ def _build_ground_truth(results_dir: Path, n_resamples: int = 2000) -> Dict[str,
                 skc = sdata.get("kill_criteria")
                 if isinstance(skc, dict):
                     summary_stage_a2_halted = _is_stage_a2_halted(skc)
+                    if sdata.get("manifest_count") == len(manifests):
+                        for eg_key in ("early_gate_a1", "early_gate_a1_retry"):
+                            s_eg = skc.get(eg_key)
+                            exp_eg = kc.get(eg_key)
+                            if not isinstance(s_eg, dict) or not isinstance(exp_eg, dict):
+                                continue
+                            if s_eg.get("verdict") is not None and str(s_eg["verdict"]) != str(exp_eg.get("verdict")):
+                                errors.append(
+                                    f"results/summary.json {eg_key} verdict '{s_eg['verdict']}' != manifest-computed '{exp_eg.get('verdict')}'"
+                                )
+                            if s_eg.get("zero_nan_inf") is True and exp_eg.get("zero_nan_inf") is not True:
+                                errors.append(
+                                    f"results/summary.json {eg_key} zero_nan_inf=True disagrees with manifest-computed '{exp_eg.get('zero_nan_inf')}'"
+                                )
+                            if exp_eg.get("wf_frob_nonfinite_observed") and s_eg.get("wf_frob_max") is not None:
+                                errors.append(
+                                    f"results/summary.json {eg_key} reported finite wf_frob_max={s_eg.get('wf_frob_max')} despite non-finite observation"
+                                )
+                            elif exp_eg.get("wf_frob_max") is not None and s_eg.get("wf_frob_max") is not None:
+                                s_fk, s_fv = _classify_number(s_eg.get("wf_frob_max"))
+                                if s_fk != "finite" or s_fv is None or abs(s_fv - float(exp_eg["wf_frob_max"])) > 1e-3:
+                                    errors.append(
+                                        f"results/summary.json {eg_key} wf_frob_max={s_eg.get('wf_frob_max')} != manifest-computed {float(exp_eg['wf_frob_max']):.4f}"
+                                    )
+                            if s_eg.get("wf_frob_scope") == "full_trajectory" and exp_eg.get("wf_frob_scope") != "full_trajectory":
+                                errors.append(
+                                    f"results/summary.json {eg_key} claims wf_frob_scope='full_trajectory' != manifest-computed '{exp_eg.get('wf_frob_scope')}'"
+                                )
+                    if sdata.get("manifest_count") == len(manifests):
+                        for kc_key in (
+                            "kc1_autonomous_clock",
+                            "kc2_non_commutative",
+                            "kc3_anti_hebbian_taboo",
+                            "kc4_mechanistic_phase",
+                        ):
+                            s_kc = skc.get(kc_key)
+                            exp_kc = kc.get(kc_key)
+                            if isinstance(s_kc, dict) and isinstance(exp_kc, dict) and s_kc.get("verdict") is not None:
+                                if str(s_kc["verdict"]) != str(exp_kc.get("verdict")):
+                                    errors.append(
+                                        f"results/summary.json {kc_key} verdict '{s_kc['verdict']}' != manifest-computed '{exp_kc.get('verdict')}'"
+                                    )
                     s_kc5 = skc.get("kc5_ouro_causal_transfer") or skc.get("kc5_track2")
+                    exp_kc5_v = str(_get_kc5(kc).get("verdict", "PENDING"))
                     if isinstance(s_kc5, dict) and s_kc5.get("verdict") is not None:
-                        exp_kc5_v = str(_get_kc5(kc).get("verdict", "PENDING"))
                         if str(s_kc5["verdict"]) != exp_kc5_v and sdata.get("manifest_count") == len(manifests):
                             errors.append(
                                 f"results/summary.json KC-5 verdict '{s_kc5['verdict']}' != manifest-computed '{exp_kc5_v}'"
+                            )
+                    s_top_kc5 = sdata.get("kc5_track2")
+                    if isinstance(s_top_kc5, dict) and s_top_kc5.get("verdict") is not None:
+                        if str(s_top_kc5["verdict"]) != exp_kc5_v and sdata.get("manifest_count") == len(manifests):
+                            errors.append(
+                                f"results/summary.json kc5_track2 verdict '{s_top_kc5['verdict']}' != manifest-computed '{exp_kc5_v}'"
                             )
         except Exception as exc:
             errors.append(f"results/summary.json could not be parsed: {exc}")
@@ -1424,59 +1239,104 @@ def _verify_stage_a1_block(
     stage_a1 = truth["stage_a1"]
     # Table 3a (depth sweep + stability + metadata)
     headers_a, rows_a = tables[0]
+    syn_scopes: set[str] = set()
     for row in rows_a:
         arm = _normalize_arm_key(row[0])
         if arm is None:
             errors.append(f"{ctx_prefix}: unrecognized Stage A1 arm '{row[0]}'")
             continue
         m = stage_a1.get(arm)
+        is_syn = arm in ("synaploop", RETRY_ARM_KEY)
+        rm = _stage_a1_row_metrics(m, is_syn=is_syn) if m is not None else None
+        if rm is not None and is_syn:
+            syn_scopes.add(str(rm["wf_frob_scope"]))
         for h, cell in zip(headers_a[1:], row[1:]):
             if cell in ("—", "— *(N/A)*"):
                 continue
             if _is_pending_cell(cell):
                 stats["pending_cells"] += 1
-                if m is not None:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: cell is PENDING but source manifest exists")
+                if m is not None and rm is not None:
+                    by_k = rm["by_k"]
+                    cf = m.get("counterfactuals") or {}
+                    km = re.search(r"K\s*=\s*(\d+)", h)
+                    has_value = True
+                    if km and "Shuffle" not in h:
+                        ent = _get_k_entry(m, int(km.group(1)))
+                        has_value = bool(ent and _classify_number(ent.get("exact_acc"))[0] == "finite")
+                    elif "W_f" in h or "rVert_F" in h:
+                        has_value = (rm["wf_frob_max"] is not None) or bool(rm["wf_frob_nonfinite"])
+                    elif "NaN" in h:
+                        has_value = rm["has_nan"] is not None
+                    elif "Shuffle" in h:
+                        has_value = (rm["batch_shuffle_drop"] is not None) or bool(rm["batch_shuffle_drop_nonfinite"])
+                    elif "Params" in h:
+                        has_value = rm["param_count"] is not None
+                    elif "Wall" in h:
+                        has_value = rm["wall_seconds"] is not None
+                    elif "Hardware" in h:
+                        has_value = bool(rm["hardware"])
+                    if has_value:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: cell is PENDING but source manifest exists")
                 continue
-            if m is None:
+            if m is None or rm is None:
                 errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' with NO source manifest")
                 continue
             stats["populated_cells"] += 1
-            by_k = (m.get("metrics") or {}).get("by_k") or {}
+            by_k = rm["by_k"]
             cf = m.get("counterfactuals") or {}
             km = re.search(r"K\s*=\s*(\d+)", h)
             if km and "Shuffle" not in h:
                 k_str = km.group(1)
-                ent = by_k.get(k_str)
-                if not ent or ent.get("exact_acc") is None:
+                ent = _get_k_entry(m, int(k_str))
+                acc_k, acc_v = _classify_number((ent or {}).get("exact_acc"))
+                if acc_k == "nonfinite":
+                    if "nan/inf" not in cell.lower():
+                        errors.append(f"{ctx_prefix}[{arm}/K={k_str}]: non-finite exact_acc in manifest but cell reported '{cell}'")
+                elif acc_k != "finite" or acc_v is None:
                     errors.append(f"{ctx_prefix}[{arm}/{h}]: missing K={k_str} in manifest")
-                    continue
-                rep = _extract_first_pct(cell)
-                if rep is None:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: expected percentage, got '{cell}'")
                 else:
-                    _check_pct_close(rep, float(ent["exact_acc"]), tol_pct, f"{ctx_prefix}[{arm}/K={k_str}]", errors)
+                    rep = _extract_first_pct(cell)
+                    if rep is None:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: expected percentage, got '{cell}'")
+                    else:
+                        _check_pct_close(rep, acc_v, tol_pct, f"{ctx_prefix}[{arm}/K={k_str}]", errors)
             elif "W_f" in h or "rVert_F" in h:
-                rep_f = _extract_float(cell)
-                frob_vals = [float(v["wf_frob_max"]) for v in by_k.values() if isinstance(v, dict) and v.get("wf_frob_max") is not None]
-                if cf.get("wf_frob_max") is not None:
-                    frob_vals.append(float(cf["wf_frob_max"]))
-                if rep_f is None or not frob_vals:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: invalid wf_frob_max '{cell}'")
-                elif abs(rep_f - max(frob_vals)) > 1e-3:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: reported {rep_f} != manifest {max(frob_vals):.4f}")
-            elif "NaN" in h:
-                has_nan = any(bool(v.get("has_nan_or_inf", False)) for v in by_k.values() if isinstance(v, dict)) or bool(cf.get("has_nan_or_inf", False))
-                exp_str = "Yes" if has_nan else "No"
-                if cell.strip() != exp_str:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' != manifest '{exp_str}'")
-            elif "Shuffle" in h:
-                rep = _extract_first_pct(cell)
-                actual = cf.get("batch_shuffle_drop")
-                if rep is None or actual is None:
-                    errors.append(f"{ctx_prefix}[{arm}/{h}]: cannot verify shuffle drop '{cell}'")
+                if rm["wf_frob_nonfinite"]:
+                    if "nan/inf" not in cell.lower():
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/{h}]: manifest has non-finite wf_frob_max but cell reported '{cell}'"
+                        )
                 else:
-                    _check_pct_close(rep, float(actual), tol_pct, f"{ctx_prefix}[{arm}/shuffle_drop]", errors)
+                    rep_f = _extract_float(cell)
+                    exp_f = rm["wf_frob_max"]
+                    if rep_f is None or exp_f is None:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: invalid wf_frob_max '{cell}'")
+                    elif abs(rep_f - float(exp_f)) > 1e-3:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: reported {rep_f} != manifest {float(exp_f):.4f}")
+                    elif rm["wf_frob_incomplete"] and "incomplete" not in cell.lower():
+                        errors.append(
+                            f"{ctx_prefix}[{arm}/{h}]: incomplete wf_frob_max telemetry must be labeled incomplete"
+                        )
+            elif "NaN" in h:
+                if rm["has_nan"] is None:
+                    errors.append(
+                        f"{ctx_prefix}[{arm}/{h}]: missing has_nan_or_inf telemetry in manifest cannot report '{cell}'"
+                    )
+                else:
+                    exp_str = "Yes" if rm["has_nan"] else "No"
+                    if cell.strip() != exp_str:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: reported '{cell}' != manifest '{exp_str}'")
+            elif "Shuffle" in h:
+                if rm["batch_shuffle_drop_nonfinite"]:
+                    if "nan/inf" not in cell.lower():
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: non-finite shuffle drop must report NaN/Inf, got '{cell}'")
+                else:
+                    rep = _extract_first_pct(cell)
+                    actual = rm["batch_shuffle_drop"]
+                    if rep is None or actual is None:
+                        errors.append(f"{ctx_prefix}[{arm}/{h}]: cannot verify shuffle drop '{cell}'")
+                    else:
+                        _check_pct_close(rep, float(actual), tol_pct, f"{ctx_prefix}[{arm}/shuffle_drop]", errors)
             elif "Params" in h:
                 rep_i = _extract_int(cell)
                 actual_i = int(m.get("param_count", -1))
@@ -1487,6 +1347,18 @@ def _verify_stage_a1_block(
                 actual_f = float(m.get("wall_seconds", -1.0))
                 if rep_f is None or abs(rep_f - actual_f) > max(0.02, 0.0001 * abs(actual_f)):
                     errors.append(f"{ctx_prefix}[{arm}/Wall]: reported {rep_f} != manifest {actual_f}")
+
+    if syn_scopes and syn_scopes != {"full_trajectory"}:
+        low_block = block_text.lower()
+        if (
+            "marks full-trajectory step coverage" in low_block
+            or "proves full-trajectory stability" in low_block
+            or bool(re.search(r"(?<!do not constitute a )(?<!not a )full[- ]trajectory stability proof", low_block))
+            or bool(re.search(r"(?<!do not constitute a )(?<!not a )full stability proof", low_block))
+        ):
+            errors.append(
+                f"{ctx_prefix}: Stage A1 block overclaims full-trajectory stability proof for non-full wf_frob_scope ({sorted(syn_scopes)})"
+            )
 
     # Table 3b (DLX backtrack stratification)
     if len(tables) >= 2:
@@ -1905,7 +1777,7 @@ def _verify_kill_criteria_block(
         else:
             stats["populated_cells"] += 1
 
-        # Cross-check cited FlatLoop/Loop-FiLM K=64 numbers inside Early Gate observed text
+        # Cross-check cited FlatLoop/Loop-FiLM K=64 numbers, deltas, shuffle drop, wf_frob_max, and scope inside Early Gate observed text
         if kc_key in ("early_gate_a1", "early_gate_a1_retry"):
             a1 = truth["stage_a1"]
             for arm_key, label in (("flatloop", "FlatLoop"), ("loop_film", "Loop-FiLM")):
@@ -1916,6 +1788,56 @@ def _verify_kill_criteria_block(
                     else:
                         actual = float(a1[arm_key]["metrics"]["by_k"]["64"]["exact_acc"])
                         _check_pct_close(float(m_pct.group(1)), actual, tol_pct, f"{ctx_prefix}[{kc_key}/{label}]", errors)
+            for lbl, cmp_key in (("FlatLoop", "vs_flatloop_k64"), ("Loop-FiLM", "vs_loop_film_k64")):
+                m_cmp = re.search(rf"vs\s+`{re.escape(lbl)}`:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell)
+                if m_cmp:
+                    exp_cmp = kc_obj.get(cmp_key)
+                    if not isinstance(exp_cmp, dict) or exp_cmp.get("mean") is None:
+                        errors.append(f"{ctx_prefix}[{kc_key}/{cmp_key}]: cited {m_cmp.group(1)}% with NO manifest")
+                    else:
+                        _check_pct_close(
+                            float(m_cmp.group(1)),
+                            float(exp_cmp["mean"]),
+                            tol_pct,
+                            f"{ctx_prefix}[{kc_key}/{cmp_key}]",
+                            errors,
+                        )
+            m_shuf = re.search(r"shuffle drop:\s*([+-]?\d+(?:\.\d+)?)%", obs_cell, flags=re.IGNORECASE)
+            if m_shuf:
+                exp_shuf = kc_obj.get("batch_shuffle_drop_k64")
+                if exp_shuf is None:
+                    errors.append(f"{ctx_prefix}[{kc_key}/shuffle_drop]: cited {m_shuf.group(1)}% with NO valid telemetry")
+                else:
+                    _check_pct_close(
+                        float(m_shuf.group(1)),
+                        float(exp_shuf),
+                        tol_pct,
+                        f"{ctx_prefix}[{kc_key}/shuffle_drop]",
+                        errors,
+                    )
+            m_frob = re.search(
+                r"(?:observed\s+)?\$\\max\s*\\lVert\s*W_f(?:\^\{\(k\)\})?\s*\\rVert_F\$:\s*([+-]?\d+(?:\.\d+)?)",
+                obs_cell,
+            )
+            if m_frob:
+                rep_f = float(m_frob.group(1))
+                exp_f = kc_obj.get("wf_frob_max")
+                if kc_obj.get("wf_frob_nonfinite_observed"):
+                    errors.append(
+                        f"{ctx_prefix}[{kc_key}/wf_frob_max]: reported finite {rep_f:.4f} despite non-finite W_f telemetry"
+                    )
+                elif exp_f is None:
+                    errors.append(f"{ctx_prefix}[{kc_key}/wf_frob_max]: cited {rep_f:.4f} with NO manifest wf_frob_max")
+                elif abs(rep_f - float(exp_f)) > 1e-3:
+                    errors.append(
+                        f"{ctx_prefix}[{kc_key}/wf_frob_max]: reported {rep_f:.4f} != manifest {float(exp_f):.4f}"
+                    )
+            if kc_obj.get("wf_frob_scope") != "full_trajectory":
+                low_obs = obs_cell.lower()
+                if "(full trajectory)" in low_obs or "full stability proof" in low_obs:
+                    errors.append(
+                        f"{ctx_prefix}[{kc_key}/wf_frob_scope]: overclaims full trajectory/stability proof when scope is '{kc_obj.get('wf_frob_scope')}'"
+                    )
         elif kc_key == "kc5_ouro_causal_transfer":
             by_k = kc_obj.get("by_k") or {}
             for k_str in ("12", "16"):
@@ -2256,7 +2178,7 @@ def verify_repository(
     preregistration_path: Optional[Path] = None,
     strict: bool = False,
     tolerance_pct: float = 0.01,
-    n_resamples: int = 2000,
+    n_resamples: int = 10000,
     max_math_spans: int = MAX_MATHJAX_SPANS,
 ) -> Dict[str, Any]:
     errors: List[str] = []
@@ -2420,7 +2342,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--figures-dir", default="docs/figures")
     p.add_argument("--strict", action="store_true", help="Fail if any PENDING / [PENDING_GPU_RESULTS] or missing figure remains.")
     p.add_argument("--tolerance-pct", type=float, default=0.01, help="Max allowed percentage-point discrepancy (default 0.01).")
-    p.add_argument("--n-resamples", type=int, default=2000)
+    p.add_argument("--n-resamples", type=int, default=10000)
     p.add_argument(
         "--max-math-spans",
         type=int,
