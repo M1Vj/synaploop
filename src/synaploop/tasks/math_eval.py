@@ -8,17 +8,74 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import re
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
 def _write_jsonl(path: Path, rows: List[Dict[str, Any]]) -> None:
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        for row in rows:
-            f.write(json.dumps(row, ensure_ascii=True) + "\n")
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=True) + "\n")
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _read_jsonl_rows(path: Path) -> List[Dict[str, Any]]:
+    if not path.is_file():
+        raise ValueError(f"Existing cache path {path} is not a regular file")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Existing cache file {path} could not be read: {exc}") from exc
+
+    rows: List[Dict[str, Any]] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Existing cache file {path} contains invalid JSON on line {line_no}: {exc}"
+            ) from exc
+        if not isinstance(obj, dict):
+            raise ValueError(
+                f"Existing cache file {path} line {line_no} must be a JSON object"
+            )
+        rows.append(obj)
+    return rows
+
+
+def _validate_existing_split(
+    split_name: str, path: Path, expected_rows: List[Dict[str, Any]]
+) -> None:
+    existing_rows = _read_jsonl_rows(path)
+    canonical_expected = [
+        json.loads(json.dumps(row, ensure_ascii=True)) for row in expected_rows
+    ]
+    if existing_rows != canonical_expected:
+        raise ValueError(
+            f"Existing cache split '{split_name}' at {path} conflicts with reconstructed "
+            f"selection (existing_rows={len(existing_rows)}, "
+            f"reconstructed_rows={len(canonical_expected)}); refusing to overwrite or mix caches"
+        )
 
 
 def extract_last_boxed(text: str) -> Optional[str]:
@@ -243,99 +300,108 @@ def prepare_math_datasets(
         "math500_eval": out_dir / "math500_eval.jsonl",
     }
 
+    if all(path.is_file() for path in paths.values()):
+        return paths
+
+    from datasets import load_dataset
+
     rng = random.Random(seed)
 
-    if not paths["train"].exists():
-        from datasets import load_dataset
+    # Reconstruct all splits in the historical shared-RNG order so partial cache
+    # recovery produces the exact same missing outputs as a full cold build.
+    gsm_tr = load_dataset("openai/gsm8k", "main", split="train")
+    math_tr = load_dataset("SevenAIGmbH/MATH-lighteval", split="train")
 
-        gsm_tr = load_dataset("openai/gsm8k", "main", split="train")
-        math_tr = load_dataset("SevenAIGmbH/MATH-lighteval", split="train")
+    gsm_idx = list(range(len(gsm_tr)))
+    rng.shuffle(gsm_idx)
+    gsm_rows = []
+    for idx in gsm_idx[:n_gsm8k_train]:
+        item = gsm_tr[idx]
+        gsm_rows.append(
+            {
+                "source": "gsm8k",
+                "question": item["question"],
+                "solution": item["answer"],
+                "gold_answer": extract_gsm8k_answer(item["answer"]),
+            }
+        )
 
-        gsm_idx = list(range(len(gsm_tr)))
-        rng.shuffle(gsm_idx)
-        gsm_rows = []
-        for idx in gsm_idx[:n_gsm8k_train]:
-            item = gsm_tr[idx]
-            gsm_rows.append(
-                {
-                    "source": "gsm8k",
-                    "question": item["question"],
-                    "solution": item["answer"],
-                    "gold_answer": extract_gsm8k_answer(item["answer"]),
-                }
-            )
+    math_idx = list(range(len(math_tr)))
+    rng.shuffle(math_idx)
+    math_rows = []
+    for idx in math_idx[:n_math_train]:
+        item = math_tr[idx]
+        sol = item.get("solution", "")
+        math_rows.append(
+            {
+                "source": "math_lighteval",
+                "question": item["problem"],
+                "solution": sol,
+                "gold_answer": extract_math_answer(sol),
+                "level": item.get("level", ""),
+                "subject": item.get("type", item.get("subject", "")),
+            }
+        )
 
-        math_idx = list(range(len(math_tr)))
-        rng.shuffle(math_idx)
-        math_rows = []
-        for idx in math_idx[:n_math_train]:
-            item = math_tr[idx]
-            sol = item.get("solution", "")
-            math_rows.append(
-                {
-                    "source": "math_lighteval",
-                    "question": item["problem"],
-                    "solution": sol,
-                    "gold_answer": extract_math_answer(sol),
-                    "level": item.get("level", ""),
-                    "subject": item.get("type", item.get("subject", "")),
-                }
-            )
+    combined = gsm_rows + math_rows
+    rng.shuffle(combined)
 
-        combined = gsm_rows + math_rows
-        rng.shuffle(combined)
-        _write_jsonl(paths["train"], combined)
+    gsm_te = load_dataset("openai/gsm8k", "main", split="test")
+    idx = list(range(len(gsm_te)))
+    rng.shuffle(idx)
+    gsm8k_eval_rows = []
+    for i in idx[:n_gsm8k_eval]:
+        item = gsm_te[i]
+        gsm8k_eval_rows.append(
+            {
+                "source": "gsm8k_test",
+                "question": item["question"],
+                "solution": item["answer"],
+                "gold_answer": extract_gsm8k_answer(item["answer"]),
+            }
+        )
 
-    if not paths["gsm8k_eval"].exists():
-        from datasets import load_dataset
+    m500 = load_dataset("HuggingFaceH4/MATH-500", split="test")
+    # Stratify across MATH difficulty levels 1..5
+    by_level: Dict[str, List[Dict[str, Any]]] = {}
+    for item in m500:
+        lvl = str(item.get("level", "unknown"))
+        by_level.setdefault(lvl, []).append(
+            {
+                "source": "math500",
+                "question": item["problem"],
+                "solution": item.get("solution", ""),
+                "gold_answer": item.get("answer") or extract_math_answer(item.get("solution", "")),
+                "level": lvl,
+                "subject": item.get("subject", ""),
+            }
+        )
+    math500_rows: List[Dict[str, Any]] = []
+    levels = sorted(by_level.keys())
+    per_lvl = max(1, n_math500_eval // max(len(levels), 1))
+    leftover: List[Dict[str, Any]] = []
+    for lvl in levels:
+        bucket = by_level[lvl]
+        rng.shuffle(bucket)
+        math500_rows.extend(bucket[:per_lvl])
+        leftover.extend(bucket[per_lvl:])
+    if len(math500_rows) < n_math500_eval:
+        rng.shuffle(leftover)
+        math500_rows.extend(leftover[: n_math500_eval - len(math500_rows)])
+    math500_rows = math500_rows[:n_math500_eval]
 
-        gsm_te = load_dataset("openai/gsm8k", "main", split="test")
-        idx = list(range(len(gsm_te)))
-        rng.shuffle(idx)
-        rows = []
-        for i in idx[:n_gsm8k_eval]:
-            item = gsm_te[i]
-            rows.append(
-                {
-                    "source": "gsm8k_test",
-                    "question": item["question"],
-                    "solution": item["answer"],
-                    "gold_answer": extract_gsm8k_answer(item["answer"]),
-                }
-            )
-        _write_jsonl(paths["gsm8k_eval"], rows)
+    reconstructed = {
+        "train": combined,
+        "gsm8k_eval": gsm8k_eval_rows,
+        "math500_eval": math500_rows,
+    }
 
-    if not paths["math500_eval"].exists():
-        from datasets import load_dataset
+    for split_name, path in paths.items():
+        if path.exists() or path.is_symlink():
+            _validate_existing_split(split_name, path, reconstructed[split_name])
 
-        m500 = load_dataset("HuggingFaceH4/MATH-500", split="test")
-        # Stratify across MATH difficulty levels 1..5
-        by_level: Dict[str, List[Dict[str, Any]]] = {}
-        for item in m500:
-            lvl = str(item.get("level", "unknown"))
-            by_level.setdefault(lvl, []).append(
-                {
-                    "source": "math500",
-                    "question": item["problem"],
-                    "solution": item.get("solution", ""),
-                    "gold_answer": item.get("answer") or extract_math_answer(item.get("solution", "")),
-                    "level": lvl,
-                    "subject": item.get("subject", ""),
-                }
-            )
-        rows = []
-        levels = sorted(by_level.keys())
-        per_lvl = max(1, n_math500_eval // max(len(levels), 1))
-        leftover: List[Dict[str, Any]] = []
-        for lvl in levels:
-            bucket = by_level[lvl]
-            rng.shuffle(bucket)
-            rows.extend(bucket[:per_lvl])
-            leftover.extend(bucket[per_lvl:])
-        if len(rows) < n_math500_eval:
-            rng.shuffle(leftover)
-            rows.extend(leftover[: n_math500_eval - len(rows)])
-        rows = rows[:n_math500_eval]
-        _write_jsonl(paths["math500_eval"], rows)
+    for split_name, path in paths.items():
+        if not path.exists():
+            _write_jsonl(path, reconstructed[split_name])
 
     return paths
