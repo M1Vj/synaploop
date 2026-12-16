@@ -266,6 +266,8 @@ Verified benchmark splits:
 
 #### 3b. Fresh Track-1 Stage A1 Baselines, Bounded Retry 1 (`a1_retry`), & Halted Stage A2 Commands
 
+Track 1 refuses to replace a manifest by default. Use `--skip-existing` to verify and skip completed runs, or `--overwrite` to replace them. The flags are mutually exclusive. A time-budget stop returns `75` by default (configurable with `--budget-exit-code`). Resume with the same command and checkpoint directory. The runner keeps the pre-evaluation checkpoint until it verifies the saved manifest's digest, run identity, requested depths and counterfactual results. Use `--save-ckpt` to retain it for Stage A4.
+
 > **Historical Attempt 1 Note:** Current `HEAD` (`src/synaploop/plasticity.py` and `scripts/run_track1.py`) embeds Retry 1's initialization (`g_out = 2.0`, `4.0×` `P_out`, persistent gate biases), 1D no-decay grouping from commit `0774b0d`, and v3 resumable checkpoints (`checkpoint_format_version = 3` binding the step budget and depth range and persisting RNG, sampler position, and `GradScaler` state). Running `synaploop` from `HEAD` replays the `a1_retry` configuration, not historical Attempt 1 (`git_sha = "unknown"`, pre-`0774b0d`).
 
 ```bash

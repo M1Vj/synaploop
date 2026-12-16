@@ -5,11 +5,13 @@ Operates exclusively on toy index datasets and minimal 1-parameter state contain
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import random
 from types import ModuleType, SimpleNamespace
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import numpy as np
 import pytest
@@ -1225,3 +1227,551 @@ def test_track1_checkpoints_embed_stage_and_status_metadata_and_guard_mismatch(
     assert done_ckpt["step"] == 4
     assert done_ckpt["total_steps"] == 4
     assert not mod._has_midrun_state_markers(done_ckpt)
+    assert "rng_state" in done_ckpt
+    assert isinstance(done_ckpt.get("train_loss_history"), list) and len(done_ckpt["train_loss_history"]) >= 1
+
+
+class _FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = float(start)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += float(seconds)
+
+
+def _base_lifecycle_argv(
+    tmp_path: Path,
+    *,
+    stage: str = "a1_retry",
+    arms: str = "synaploop",
+    seeds: str = "42",
+    steps: int = 4,
+    eval_ks: str = "2,4",
+    ckpt_every: int = 2,
+    save_ckpt: bool = False,
+    extra: List[str] | None = None,
+) -> List[str]:
+    argv = [
+        "--task", "sudoku",
+        "--stage", stage,
+        "--arms", arms,
+        "--seeds", seeds,
+        "--steps", str(steps),
+        "--batch-size", "2",
+        "--eval-batch-size", "2",
+        "--k-min", "2",
+        "--k-max", "4",
+        "--eval-ks", eval_ks,
+        "--counterfactual-k", "2",
+        "--data-dir", str(tmp_path / "data"),
+        "--results-dir", str(tmp_path / "results"),
+        "--ckpt-dir", str(tmp_path / "ckpts"),
+        "--ckpt-every", str(ckpt_every),
+        "--num-workers", "0",
+    ]
+    if save_ckpt:
+        argv.append("--save-ckpt")
+    if extra:
+        argv.extend(extra)
+    return argv
+
+
+def _patch_lifecycle_stubs(
+    mod: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    clock: _FakeClock | None = None,
+    train_step_sec: float = 0.0,
+    eval_k_sec: float = 0.0,
+    cf_sec: float = 0.0,
+    fail_on_eval_k: int | None = None,
+    record_eval_rng: List[float] | None = None,
+) -> Dict[str, int]:
+    counts = {"load_data": 0, "train_steps": 0, "eval_k": 0, "counterfactuals": 0}
+    spec = {"vocab_size": 2, "num_classes": 2, "seq_len": 4, "task_type": "token"}
+
+    def _load_ds(task: str, data_dir: Path, seed: int = 42) -> Tuple[Any, Any, Dict[str, Any]]:
+        counts["load_data"] += 1
+        return _ToyTokenDataset(8), _ToyTokenDataset(4), spec
+
+    class _ClockedStubModel(torch.nn.Module):
+        def __init__(self, cfg: Any) -> None:
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.ones(2, 2))
+
+        def forward(
+            self,
+            x: torch.Tensor,
+            num_loops: int = 1,
+            targets: Any = None,
+            track_wf_peak: bool = False,
+            **_kw: Any,
+        ) -> Dict[str, Any]:
+            bs, seq_len = x.shape
+            logits = torch.zeros(bs, seq_len, 2, device=x.device) + self.w.sum() * 0.0
+            if self.training:
+                counts["train_steps"] += 1
+                if clock is not None and train_step_sec:
+                    clock.advance(train_step_sec)
+                loss = (self.w ** 2).mean()
+            else:
+                loss = None
+            out: Dict[str, Any] = {"logits": logits, "loss": loss, "all_logits": [logits], "W_f": torch.ones(1, 2, 2)}
+            if track_wf_peak:
+                out["wf_frob_max"] = 0.5
+                out["has_nonfinite_wf"] = False
+            return out
+
+    orig_eval_k = getattr(mod.evaluate_at_k, "__wrapped__", mod.evaluate_at_k)
+
+    def _eval_k(model: Any, loader: Any, K: int, device: Any, task: str, task_type: str) -> Dict[str, Any]:
+        counts["eval_k"] += 1
+        if record_eval_rng is not None:
+            record_eval_rng.append(float(torch.randn(1).item()))
+        if fail_on_eval_k is not None and K == fail_on_eval_k:
+            raise RuntimeError(f"simulated eval failure at K={K}")
+        res = orig_eval_k(model, loader, K, device, task, task_type)
+        if clock is not None and eval_k_sec:
+            clock.advance(eval_k_sec)
+        return res
+
+    _eval_k.__wrapped__ = orig_eval_k  # type: ignore[attr-defined]
+
+    def _stub_cf(**_kw: Any) -> Dict[str, Any]:
+        counts["counterfactuals"] += 1
+        if clock is not None and cf_sec:
+            clock.advance(cf_sec)
+        return {
+            "K": 2,
+            "clean_exact_acc": 1.0,
+            "batch_shuffle_drop": 0.0,
+            "freeze_wf_drop": 0.0,
+            "mean_offdiag_cosine_after_k2": 0.0,
+        }
+
+    if clock is not None:
+        monkeypatch.setattr(mod.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mod, "_load_task_datasets", _load_ds)
+    monkeypatch.setattr(mod, "make_iso_param_config", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(mod, "Track1LoopedTransformer", _ClockedStubModel)
+    monkeypatch.setattr(mod, "evaluate_at_k", _eval_k)
+    monkeypatch.setattr(mod, "evaluate_counterfactuals", _stub_cf)
+    return counts
+
+
+def test_save_ckpt_retains_preeval_rng_and_loss_history_across_eval_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_run_track1()
+    eval_rng_draws: List[float] = []
+    counts = _patch_lifecycle_stubs(mod, monkeypatch, record_eval_rng=eval_rng_draws)
+
+    argv = _base_lifecycle_argv(tmp_path, stage="a1_retry", steps=4, eval_ks="2,4", save_ckpt=True)
+    assert mod.main(argv) == 0
+    assert counts["train_steps"] == 4
+
+    ckpt_path = tmp_path / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    manifest_path = tmp_path / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+    assert ckpt_path.is_file() and manifest_path.is_file()
+
+    ckpt_bytes_after_run1 = ckpt_path.read_bytes()
+    ckpt_after_run1 = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    manifest_run1 = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Pre-eval completion state (RNG + train_loss_history + v3 metadata) must NOT be stripped post-eval
+    assert ckpt_after_run1["checkpoint_format_version"] == mod.RESUME_CHECKPOINT_FORMAT_VERSION
+    assert ckpt_after_run1["checkpoint_status"] == "completed"
+    assert ckpt_after_run1["stage"] == "a1_retry"
+    assert ckpt_after_run1["step"] == 4
+    assert ckpt_after_run1["total_steps"] == 4
+    assert not mod._has_midrun_state_markers(ckpt_after_run1)
+    assert isinstance(ckpt_after_run1.get("rng_state"), dict)
+    assert set(ckpt_after_run1["rng_state"]) >= {"python", "numpy", "torch_cpu"}
+    assert ckpt_after_run1["train_loss_history"] == manifest_run1["train_loss_history"]
+    assert len(ckpt_after_run1["train_loss_history"]) >= 2
+    assert manifest_run1["metrics"]["by_k"]["2"]["wf_frob_scope"] == "all_loop_steps"
+
+    # Eval retry with --overwrite --save-ckpt must skip training, replay the exact pre-eval RNG & loss history,
+    # and keep the pre-eval checkpoint bytes completely untouched.
+    retry_rng_draws: List[float] = []
+    retry_counts = _patch_lifecycle_stubs(mod, monkeypatch, record_eval_rng=retry_rng_draws)
+    assert mod.main([*argv, "--overwrite"]) == 0
+    assert retry_counts["train_steps"] == 0
+    assert retry_counts["eval_k"] == 2
+    assert retry_rng_draws == eval_rng_draws
+    assert ckpt_path.read_bytes() == ckpt_bytes_after_run1
+    manifest_retry = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest_retry["train_loss_history"] == manifest_run1["train_loss_history"]
+
+    # Eval retry after an eval failure also retains the pre-eval completed checkpoint untouched
+    fail_tmp = tmp_path / "retry_after_fail"
+    fail_argv = _base_lifecycle_argv(fail_tmp, stage="a1_retry", steps=4, eval_ks="2,4", save_ckpt=True)
+    _patch_lifecycle_stubs(mod, monkeypatch, fail_on_eval_k=4)
+    with pytest.raises(RuntimeError, match="simulated eval failure at K=4"):
+        mod.main(fail_argv)
+    fail_ckpt = fail_tmp / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    fail_manifest = fail_tmp / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+    assert fail_ckpt.is_file()
+    assert not fail_manifest.exists()
+    preeval_bytes = fail_ckpt.read_bytes()
+
+    recover_counts = _patch_lifecycle_stubs(mod, monkeypatch)
+    assert mod.main(fail_argv) == 0
+    assert recover_counts["train_steps"] == 0
+    assert fail_ckpt.read_bytes() == preeval_bytes
+    recovered_manifest = json.loads(fail_manifest.read_text(encoding="utf-8"))
+    assert len(recovered_manifest["train_loss_history"]) >= 2
+
+
+def test_checkpoint_preserved_until_manifest_written_and_verified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_run_track1()
+
+    # 1) Manifest write failure (disk full) without --save-ckpt keeps completed pre-eval checkpoint
+    case1 = tmp_path / "disk_full"
+    argv1 = _base_lifecycle_argv(case1, steps=4, eval_ks="2", save_ckpt=False)
+    counts1 = _patch_lifecycle_stubs(mod, monkeypatch)
+    real_writer = mod.write_run_manifest
+    monkeypatch.setattr(mod, "write_run_manifest", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        mod.main(argv1)
+
+    ckpt1 = case1 / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    manifest1 = case1 / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+    assert counts1["train_steps"] == 4
+    assert ckpt1.is_file()
+    assert not manifest1.exists()
+    saved_ck1 = torch.load(ckpt1, map_location="cpu", weights_only=False)
+    assert saved_ck1["checkpoint_status"] == "completed"
+    assert "rng_state" in saved_ck1 and len(saved_ck1["train_loss_history"]) >= 2
+
+    # Recovery succeeds without retraining, verifies manifest, and ONLY THEN removes checkpoint
+    monkeypatch.setattr(mod, "write_run_manifest", real_writer)
+    counts1_rec = _patch_lifecycle_stubs(mod, monkeypatch)
+    assert mod.main(argv1) == 0
+    assert counts1_rec["train_steps"] == 0
+    assert manifest1.is_file()
+    assert not ckpt1.exists()
+    rec1 = json.loads(manifest1.read_text(encoding="utf-8"))
+    assert rec1["train_loss_history"] == saved_ck1["train_loss_history"]
+
+    # 2) Corrupt digest on read-back preserves recoverable checkpoint without --save-ckpt
+    case2 = tmp_path / "bad_digest"
+    argv2 = _base_lifecycle_argv(case2, steps=4, eval_ks="2", save_ckpt=False)
+    _patch_lifecycle_stubs(mod, monkeypatch)
+
+    def _corrupt_digest_writer(path: Path, payload: Dict[str, Any]) -> Path:
+        real_writer(path, payload)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["sha256"] = "0" * 64
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(mod, "write_run_manifest", _corrupt_digest_writer)
+    with pytest.raises(RuntimeError, match="read-back verification"):
+        mod.main(argv2)
+    ckpt2 = case2 / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    manifest2 = case2 / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+    assert ckpt2.is_file()
+    assert manifest2.is_file()
+
+    # Overwriting with a healthy writer recovers from preserved checkpoint and then removes it
+    monkeypatch.setattr(mod, "write_run_manifest", real_writer)
+    counts2_rec = _patch_lifecycle_stubs(mod, monkeypatch)
+    assert mod.main([*argv2, "--overwrite"]) == 0
+    assert counts2_rec["train_steps"] == 0
+    assert not ckpt2.exists()
+    mod._verify_saved_run(
+        manifest2, stage="a1_retry", task="sudoku", arm="synaploop", seed=42, eval_ks=[2]
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutator_name", "mutate"),
+    [
+        ("bad_stage", lambda d: d.update({"stage": "a1"})),
+        ("bad_track", lambda d: d.update({"track": "track2"})),
+        ("bad_task", lambda d: d.update({"task": "sat3"})),
+        ("bad_arm", lambda d: d.update({"arm": "flatloop"})),
+        ("bad_seed", lambda d: d.update({"seed": 99})),
+        ("bool_seed", lambda d: d.update({"seed": True})),
+        ("missing_k", lambda d: d["metrics"]["by_k"].pop("4")),
+        ("empty_cf", lambda d: d.update({"counterfactuals": {}})),
+    ],
+)
+def test_manifest_identity_or_completeness_mismatch_preserves_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutator_name: str,
+    mutate: Callable[[Dict[str, Any]], Any],
+) -> None:
+    mod = _load_run_track1()
+    case_dir = tmp_path / mutator_name
+    argv = _base_lifecycle_argv(case_dir, steps=2, eval_ks="2,4", save_ckpt=False)
+    _patch_lifecycle_stubs(mod, monkeypatch)
+    real_writer = mod.write_run_manifest
+
+    def _tampered_writer(path: Path, payload: Dict[str, Any]) -> Path:
+        real_writer(path, payload)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        mutate(doc)
+        # Recompute sha256 so this specifically tests identity/completeness guards (not just digest)
+        doc["sha256"] = mod._canonical_payload_sha256(doc)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(mod, "write_run_manifest", _tampered_writer)
+    with pytest.raises(RuntimeError, match="read-back verification"):
+        mod.main(argv)
+
+    ckpt_path = case_dir / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    assert ckpt_path.is_file()
+
+
+def test_existing_manifest_fail_closed_and_incompatible_flags_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_run_track1()
+
+    results_dir = tmp_path / "results"
+    manifest_path = results_dir / "runs" / "track1" / "a1_sudoku_synaploop_seed42.json"
+    manifest_path.parent.mkdir(parents=True)
+    sentinel = '{"arm": "synaploop", "sentinel": true}\n'
+    manifest_path.write_text(sentinel, encoding="utf-8")
+
+    monkeypatch.setattr(
+        mod, "_load_task_datasets", lambda *a, **kw: pytest.fail("Preflight guard must fail before loading datasets")
+    )
+
+    base_argv = _base_lifecycle_argv(tmp_path, stage="a1", arms="synaploop", seeds="42", steps=2, eval_ks="4,8")
+
+    # 1) Existing manifest without --skip-existing or --overwrite fails closed (exit 2)
+    rc_blocked = mod.main(base_argv)
+    err_blocked = capsys.readouterr().err
+    assert rc_blocked == 2
+    assert "Refusing to silently overwrite" in err_blocked
+    assert manifest_path.read_text(encoding="utf-8") == sentinel
+
+    # 2) Incompatible flags --skip-existing + --overwrite fail closed (exit 2) even when no manifest exists
+    rc_combo = mod.main([*base_argv, "--skip-existing", "--overwrite"])
+    err_combo = capsys.readouterr().err
+    assert rc_combo == 2
+    assert "cannot be combined" in err_combo
+    assert manifest_path.read_text(encoding="utf-8") == sentinel
+
+    fresh_dir = tmp_path / "fresh_combo"
+    rc_combo_fresh = mod.main(
+        [*_base_lifecycle_argv(fresh_dir, stage="a1", steps=2, eval_ks="4"), "--skip-existing", "--overwrite"]
+    )
+    assert rc_combo_fresh == 2
+    assert "cannot be combined" in capsys.readouterr().err
+    assert not (fresh_dir / "results").exists()
+
+    # 3) Invalid CLI guard values fail closed before loading datasets
+    for bad_extra in (
+        ["--budget-exit-code", "-1"],
+        ["--budget-exit-code", "256"],
+        ["--time-budget-sec", "-5"],
+        ["--ckpt-every", "-1"],
+        ["--arms", ""],
+        ["--eval-ks", "0"],
+    ):
+        rc_bad = mod.main([*_base_lifecycle_argv(tmp_path / "bad_cli", stage="a1", steps=2, eval_ks="4"), *bad_extra])
+        assert rc_bad == 2
+        assert "[run_track1] ERROR:" in capsys.readouterr().err
+
+    # 4) --skip-existing refuses to accept an unverified/corrupt existing manifest
+    with pytest.raises(RuntimeError, match="read-back verification"):
+        mod.main([*base_argv, "--skip-existing"])
+    assert manifest_path.read_text(encoding="utf-8") == sentinel
+
+    # 5) --skip-existing accepts a genuine verified historical manifest without loading datasets
+    committed = (REPO_ROOT / "results" / "runs" / "track1" / "a1_sudoku_synaploop_seed42.json").read_text(
+        encoding="utf-8"
+    )
+    manifest_path.write_text(committed, encoding="utf-8")
+    rc_skip = mod.main([*base_argv, "--skip-existing"])
+    out_skip = capsys.readouterr().out
+    assert rc_skip == 0
+    assert "Skipping existing manifest: a1_sudoku_synaploop_seed42.json" in out_skip
+    assert manifest_path.read_text(encoding="utf-8") == committed
+
+    # 6) Partial --skip-existing skips verified arm and runs missing arm
+    partial_counts = _patch_lifecycle_stubs(mod, monkeypatch)
+    partial_argv = _base_lifecycle_argv(
+        tmp_path, stage="a1", arms="synaploop,flatloop", seeds="42", steps=2, eval_ks="4,8"
+    )
+    assert mod.main([*partial_argv, "--skip-existing"]) == 0
+    assert partial_counts["train_steps"] == 2
+    assert manifest_path.read_text(encoding="utf-8") == committed
+    flat_manifest = results_dir / "runs" / "track1" / "a1_sudoku_flatloop_seed42.json"
+    assert flat_manifest.is_file()
+    mod._verify_saved_run(
+        flat_manifest, stage="a1", task="sudoku", arm="flatloop", seed=42, eval_ks=[4, 8]
+    )
+
+    # 7) Explicit --overwrite replaces an existing manifest intentionally
+    ov_counts = _patch_lifecycle_stubs(mod, monkeypatch)
+    assert mod.main([*base_argv, "--overwrite"]) == 0
+    assert ov_counts["train_steps"] == 2
+    assert manifest_path.read_text(encoding="utf-8") != committed
+    mod._verify_saved_run(
+        manifest_path, stage="a1", task="sudoku", arm="synaploop", seed=42, eval_ks=[4, 8]
+    )
+
+
+def test_time_budget_stops_exit_75_preserve_checkpoints_and_never_emit_incomplete_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_run_track1()
+    assert mod.BUDGET_STOP_EXIT_CODE == 75
+
+    # 1) before_run stop (immediate --time-budget-sec 0)
+    before_dir = tmp_path / "before_run"
+    clock0 = _FakeClock(start=1000.0)
+    _patch_lifecycle_stubs(mod, monkeypatch, clock=clock0)
+    rc0 = mod.main(_base_lifecycle_argv(before_dir, steps=4, eval_ks="2,4", extra=["--time-budget-sec", "0"]))
+    out0 = capsys.readouterr().out
+    assert rc0 == 75
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=before_run" in out0
+    assert "exit_code=75" in out0
+    assert not (before_dir / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json").exists()
+
+    # 2) Multi-burst lifecycle without --save-ckpt:
+    #    Burst A: mid_train stop at step 2/4 (even with --ckpt-every 0!)
+    #    Burst B: after_train stop at step 4/4 (writes pre-eval completed ckpt and exits 75)
+    #    Burst C: before_eval stop before K=4 (preserves completed ckpt and exits 75)
+    #    Burst D: before_counterfactuals stop (preserves completed ckpt and exits 75)
+    #    Burst E: finishes cleanly (exit 0), verifies manifest, then cleans up ckpt
+    multi_dir = tmp_path / "multi_burst"
+    base_argv = _base_lifecycle_argv(multi_dir, steps=4, eval_ks="2,4", ckpt_every=0, save_ckpt=False)
+    ckpt_path = multi_dir / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt"
+    manifest_path = multi_dir / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+
+    # Burst A: 30s/step, budget 50s -> hits mid_train after step 2/4 (60s >= 50s)
+    clock_a = _FakeClock(start=2000.0)
+    counts_a = _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_a, train_step_sec=30.0)
+    rc_a = mod.main([*base_argv, "--time-budget-sec", "50"])
+    out_a = capsys.readouterr().out
+    assert rc_a == 75
+    assert counts_a["train_steps"] == 2
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=mid_train" in out_a
+    assert "step=2/4" in out_a
+    assert ckpt_path.is_file() and not manifest_path.exists()
+    ck_a = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    assert ck_a["checkpoint_status"] == "midrun"
+    assert ck_a["step"] == 2 and ck_a["total_steps"] == 4
+
+    # Burst B: 30s/step, budget 55s -> finishes steps 3 & 4 (60s >= 55s), hits after_train
+    clock_b = _FakeClock(start=3000.0)
+    counts_b = _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_b, train_step_sec=30.0)
+    rc_b = mod.main([*base_argv, "--time-budget-sec", "55"])
+    out_b = capsys.readouterr().out
+    assert rc_b == 75
+    assert counts_b["train_steps"] == 2 and counts_b["eval_k"] == 0
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=after_train" in out_b
+    assert "step=4/4" in out_b
+    assert ckpt_path.is_file() and not manifest_path.exists()
+    ck_b = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    assert ck_b["checkpoint_status"] == "completed"
+    assert ck_b["step"] == 4 and ck_b["total_steps"] == 4
+    assert not mod._has_midrun_state_markers(ck_b)
+    assert "rng_state" in ck_b and len(ck_b["train_loss_history"]) >= 2
+    ck_b_sha = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
+
+    # Burst C: 40s per K, budget 35s -> evaluates K=2 (40s >= 35s), stops before K=4
+    clock_c = _FakeClock(start=4000.0)
+    counts_c = _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_c, eval_k_sec=40.0)
+    rc_c = mod.main([*base_argv, "--time-budget-sec", "35"])
+    out_c = capsys.readouterr().out
+    assert rc_c == 75
+    assert counts_c["train_steps"] == 0 and counts_c["eval_k"] == 1 and counts_c["counterfactuals"] == 0
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=before_eval" in out_c
+    assert "K=4" in out_c
+    assert ckpt_path.is_file() and not manifest_path.exists()
+    assert hashlib.sha256(ckpt_path.read_bytes()).hexdigest() == ck_b_sha
+
+    # Burst D: 40s per K, budget 75s -> evaluates K=2 and K=4 (80s >= 75s), stops before counterfactuals
+    clock_d = _FakeClock(start=5000.0)
+    counts_d = _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_d, eval_k_sec=40.0)
+    rc_d = mod.main([*base_argv, "--time-budget-sec", "75"])
+    out_d = capsys.readouterr().out
+    assert rc_d == 75
+    assert counts_d["train_steps"] == 0 and counts_d["eval_k"] == 2 and counts_d["counterfactuals"] == 0
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=before_counterfactuals" in out_d
+    assert ckpt_path.is_file() and not manifest_path.exists()
+    assert hashlib.sha256(ckpt_path.read_bytes()).hexdigest() == ck_b_sha
+
+    # Burst E: generous budget -> resumes completed ckpt, completes eval + cf, verifies manifest, deletes ckpt
+    clock_e = _FakeClock(start=6000.0)
+    counts_e = _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_e, eval_k_sec=10.0, cf_sec=5.0)
+    rc_e = mod.main([*base_argv, "--time-budget-sec", "500"])
+    assert rc_e == 0
+    assert counts_e["train_steps"] == 0 and counts_e["eval_k"] == 2 and counts_e["counterfactuals"] == 1
+    assert manifest_path.is_file()
+    assert not ckpt_path.exists()
+    final_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert final_manifest["train_loss_history"] == ck_b["train_loss_history"]
+    assert final_manifest["metrics"]["by_k"]["4"]["wf_frob_scope"] == "all_loop_steps"
+    mod._verify_saved_run(
+        manifest_path, stage="a1_retry", task="sudoku", arm="synaploop", seed=42, eval_ks=[2, 4]
+    )
+
+    # 3) Explicit --budget-exit-code 0 opt-in still emits visible incomplete status and preserves checkpoint
+    legacy_dir = tmp_path / "legacy_exit_zero"
+    clock_z = _FakeClock(start=7000.0)
+    _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_z, train_step_sec=30.0)
+    rc_z = mod.main(
+        _base_lifecycle_argv(
+            legacy_dir,
+            steps=4,
+            eval_ks="2",
+            ckpt_every=0,
+            save_ckpt=False,
+            extra=["--time-budget-sec", "50", "--budget-exit-code", "0"],
+        )
+    )
+    out_z = capsys.readouterr().out
+    assert rc_z == 0
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=mid_train" in out_z
+    assert "exit_code=0" in out_z
+    assert (legacy_dir / "ckpts" / "a1_retry_sudoku_synaploop_seed42.pt").is_file()
+    assert not (legacy_dir / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json").exists()
+
+    # 4) Multi-arm run where arm 1 finishes and arm 2 hits budget before_run -> exit 75, arm 1 manifest valid, arm 2 absent
+    two_arm_dir = tmp_path / "two_arms_budget"
+    clock_two = _FakeClock(start=8000.0)
+    _patch_lifecycle_stubs(mod, monkeypatch, clock=clock_two, train_step_sec=20.0, eval_k_sec=10.0, cf_sec=20.0)
+    # Arm 1 takes 2*20s train + 10s eval + 20s cf = 70s; budget=60s finishes arm 1 and stops before arm 2.
+    rc_two = mod.main(
+        _base_lifecycle_argv(
+            two_arm_dir,
+            arms="synaploop,flatloop",
+            steps=2,
+            eval_ks="2",
+            ckpt_every=0,
+            save_ckpt=False,
+            extra=["--time-budget-sec", "60"],
+        )
+    )
+    out_two = capsys.readouterr().out
+    assert rc_two == 75
+    assert "STATUS=INCOMPLETE_TIME_BUDGET reason=before_run" in out_two
+    assert "arm=flatloop" in out_two
+    arm1_manifest = two_arm_dir / "results" / "runs" / "track1" / "a1_retry_sudoku_synaploop_seed42.json"
+    arm2_manifest = two_arm_dir / "results" / "runs" / "track1" / "a1_retry_sudoku_flatloop_seed42.json"
+    assert arm1_manifest.is_file()
+    assert not arm2_manifest.exists()
+    mod._verify_saved_run(
+        arm1_manifest, stage="a1_retry", task="sudoku", arm="synaploop", seed=42, eval_ks=[2]
+    )

@@ -37,13 +37,18 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from synaploop.diagnostics import evaluate_counterfactuals  # noqa: E402
-from synaploop.manifest import write_run_manifest  # noqa: E402
+from synaploop.manifest import (  # noqa: E402
+    MANIFEST_REQUIRED_KEYS,
+    _canonical_payload_sha256,
+    write_run_manifest,
+)
 from synaploop.model import Track1LoopedTransformer, make_iso_param_config  # noqa: E402
 
 
 GPU_CU_PER_HOUR = {"H100": 18.0, "A100": 7.2, "L4": 1.71, "T4": 1.17}
 RESUME_CHECKPOINT_FORMAT_VERSION = 3
 TRACK1_STAGES: Tuple[str, ...] = ("a1", "a1_retry", "a2a", "a2b", "a2c")
+BUDGET_STOP_EXIT_CODE = 75  # EX_TEMPFAIL: clean resumable stop; distinct from 0/1/2/3/124
 _MIDRUN_STATE_KEYS = (
     "optimizer_state_dict",
     "scheduler_state_dict",
@@ -333,11 +338,30 @@ def _restore_rng_state(rng_state: Any, device: torch.device, *, require_cuda_rng
     _apply_validated_rng_state(validated)
 
 
+def _fsync_best_effort(path: Path) -> None:
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     try:
-        torch.save(payload, tmp_path)
+        with open(tmp_path, "wb") as fh:
+            torch.save(payload, fh)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
         os.replace(tmp_path, path)
     except BaseException:
         try:
@@ -346,6 +370,43 @@ def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
         except OSError:
             pass
         raise
+    _fsync_best_effort(path.parent)
+
+
+def _verify_saved_run(
+    path: Path,
+    *,
+    stage: str,
+    task: str,
+    arm: str,
+    seed: int,
+    eval_ks: Sequence[int],
+) -> None:
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        metrics = saved.get("metrics") if isinstance(saved, dict) else None
+        by_k = metrics.get("by_k") if isinstance(metrics, dict) else None
+        counterfactuals = saved.get("counterfactuals") if isinstance(saved, dict) else None
+        if (
+            isinstance(saved, dict)
+            and all(key in saved for key in MANIFEST_REQUIRED_KEYS)
+            and saved.get("track") == "track1"
+            and saved.get("stage") == stage
+            and saved.get("task") == task
+            and saved.get("arm") == arm
+            and _is_strict_int(saved.get("seed"))
+            and saved["seed"] == seed
+            and isinstance(saved.get("sha256"), str)
+            and saved["sha256"] == _canonical_payload_sha256(saved)
+            and isinstance(by_k, dict)
+            and all(isinstance(by_k.get(str(k)), dict) and bool(by_k[str(k)]) for k in eval_ks)
+            and isinstance(counterfactuals, dict)
+            and bool(counterfactuals)
+        ):
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    raise RuntimeError(f"Manifest {path} failed read-back verification; keeping resume state")
 
 
 def _build_midrun_checkpoint(
@@ -1075,8 +1136,23 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--ckpt-dir", default="checkpoints")
     p.add_argument("--stage", default="a1", choices=list(TRACK1_STAGES))
     p.add_argument("--time-budget-sec", type=float, default=2200.0)
+    p.add_argument(
+        "--budget-exit-code",
+        type=int,
+        default=BUDGET_STOP_EXIT_CODE,
+        help=(
+            f"Process exit code returned when stopping early due to --time-budget-sec "
+            f"(default {BUDGET_STOP_EXIT_CODE} = EX_TEMPFAIL so orchestration detects incomplete bursts; "
+            "pass 0 only if an external wrapper requires legacy zero exit)."
+        ),
+    )
     p.add_argument("--ckpt-every", type=int, default=1000)
     p.add_argument("--skip-existing", action="store_true")
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Explicitly allow overwriting existing completed manifests when --skip-existing is not set.",
+    )
     p.add_argument("--compile", action="store_true", help="Try torch.compile with safe eager fallback.")
     p.add_argument("--save-ckpt", action="store_true", help="Keep final model checkpoint after evaluation.")
     p.add_argument("--num-workers", type=int, default=2)
@@ -1091,9 +1167,31 @@ def main(argv: Optional[List[str]] = None) -> int:
         raise ValueError(f"Invalid depth range: k_min={args.k_min}, k_max={args.k_max} (require 1 <= k_min <= k_max)")
     t_global = time.monotonic()
 
-    hw = _detect_hardware()
-    device = torch.device(hw["device"])
-    print(f"[run_track1] stage={args.stage} task={args.task} hardware={hw}", flush=True)
+    if args.skip_existing and args.overwrite:
+        sys.stderr.write(
+            "[run_track1] ERROR: --skip-existing and --overwrite cannot be combined. "
+            "Pass --skip-existing to skip verified completed manifests, or --overwrite to replace them intentionally.\n"
+        )
+        sys.stderr.flush()
+        return 2
+    if not (0 <= args.budget_exit_code <= 255):
+        sys.stderr.write(
+            f"[run_track1] ERROR: --budget-exit-code must be in [0, 255], got {args.budget_exit_code}.\n"
+        )
+        sys.stderr.flush()
+        return 2
+    if math.isnan(args.time_budget_sec) or args.time_budget_sec < 0.0:
+        sys.stderr.write(
+            f"[run_track1] ERROR: --time-budget-sec must be >= 0, got {args.time_budget_sec}.\n"
+        )
+        sys.stderr.flush()
+        return 2
+    if args.ckpt_every < 0:
+        sys.stderr.write(
+            f"[run_track1] ERROR: --ckpt-every must be >= 0, got {args.ckpt_every}.\n"
+        )
+        sys.stderr.flush()
+        return 2
 
     data_dir = Path(args.data_dir)
     if not data_dir.is_absolute():
@@ -1104,12 +1202,62 @@ def main(argv: Optional[List[str]] = None) -> int:
     ckpt_dir = Path(args.ckpt_dir)
     if not ckpt_dir.is_absolute():
         ckpt_dir = REPO_ROOT / ckpt_dir
-    (results_dir / "runs" / "track1").mkdir(parents=True, exist_ok=True)
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
     eval_ks = [int(k.strip()) for k in args.eval_ks.split(",") if k.strip()]
+    if not arms or not seeds or not eval_ks or any(k <= 0 for k in eval_ks):
+        sys.stderr.write(
+            "[run_track1] ERROR: --arms, --seeds, and positive --eval-ks must each be non-empty.\n"
+        )
+        sys.stderr.flush()
+        return 2
+
+    requested_targets: List[Tuple[str, int, Path]] = []
+    for arm in arms:
+        for seed in seeds:
+            requested_targets.append(
+                (arm, seed, results_dir / "runs" / "track1" / f"{args.stage}_{args.task}_{arm}_seed{seed}.json")
+            )
+
+    if not args.skip_existing and not args.overwrite:
+        existing_manifests = [mp for _, _, mp in requested_targets if mp.exists()]
+        if existing_manifests:
+            names = ", ".join(str(p) for p in existing_manifests)
+            sys.stderr.write(
+                f"[run_track1] ERROR: Refusing to silently overwrite existing manifest(s): {names}\n"
+                "  - Pass --skip-existing to skip completed runs, --overwrite to replace them intentionally, "
+                "or specify a separate --results-dir.\n"
+            )
+            sys.stderr.flush()
+            return 2
+
+    if args.skip_existing:
+        for arm, seed, mp in requested_targets:
+            if mp.exists():
+                _verify_saved_run(
+                    mp,
+                    stage=args.stage,
+                    task=args.task,
+                    arm=arm,
+                    seed=seed,
+                    eval_ks=eval_ks,
+                )
+    if args.skip_existing and requested_targets and all(mp.exists() for _, _, mp in requested_targets):
+        for _, _, mp in requested_targets:
+            print(f"[run_track1] Skipping existing manifest: {mp.name}", flush=True)
+        print(
+            f"[run_track1] All requested manifests already exist; finished in {time.monotonic() - t_global:.1f}s.",
+            flush=True,
+        )
+        return 0
+
+    hw = _detect_hardware()
+    device = torch.device(hw["device"])
+    print(f"[run_track1] stage={args.stage} task={args.task} hardware={hw}", flush=True)
+
+    (results_dir / "runs" / "track1").mkdir(parents=True, exist_ok=True)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     train_ds, test_ds, spec = _load_task_datasets(args.task, data_dir)
     print(
@@ -1127,13 +1275,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         pin_memory=(device.type == "cuda"),
     )
 
+    def _budget_stop(reason: str, arm: str, seed: int, detail: str = "") -> int:
+        elapsed_total = round(time.monotonic() - t_global, 2)
+        suffix = f" {detail}" if detail else ""
+        print(
+            f"[run_track1] STATUS=INCOMPLETE_TIME_BUDGET reason={reason} stage={args.stage} "
+            f"task={args.task} arm={arm} seed={seed}{suffix} "
+            f"elapsed={elapsed_total:.1f}s budget={args.time_budget_sec:.1f}s exit_code={args.budget_exit_code}",
+            flush=True,
+        )
+        return int(args.budget_exit_code)
+
     completed_runs = 0
     for arm in arms:
         for seed in seeds:
             manifest_path = results_dir / "runs" / "track1" / f"{args.stage}_{args.task}_{arm}_seed{seed}.json"
-            if args.skip_existing and manifest_path.is_file():
+            if args.skip_existing and manifest_path.exists():
+                _verify_saved_run(
+                    manifest_path,
+                    stage=args.stage,
+                    task=args.task,
+                    arm=arm,
+                    seed=seed,
+                    eval_ks=eval_ks,
+                )
                 print(f"[run_track1] Skipping existing manifest: {manifest_path.name}", flush=True)
                 continue
+            if not args.skip_existing and not args.overwrite and manifest_path.exists():
+                sys.stderr.write(
+                    f"[run_track1] ERROR: Refusing to silently overwrite existing manifest(s): {manifest_path}\n"
+                    "  - Pass --skip-existing to skip completed runs, --overwrite to replace them intentionally, "
+                    "or specify a separate --results-dir.\n"
+                )
+                sys.stderr.flush()
+                return 2
 
             elapsed_total = time.monotonic() - t_global
             if elapsed_total >= args.time_budget_sec:
@@ -1142,7 +1317,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"Stopping cleanly before {arm} seed={seed}.",
                     flush=True,
                 )
-                return 0
+                return _budget_stop("before_run", arm, seed)
 
             run_t0 = time.monotonic()
             _set_seed(seed)
@@ -1226,7 +1401,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             train_iter: Optional[Any] = iter(train_loader) if start_step < args.steps else None
             train_model.train()
-            stopped_early_budget = False
             for step in range(start_step, args.steps):
                 try:
                     batch = next(train_iter)
@@ -1335,14 +1509,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                             f"[run_track1] Time budget hit mid-run at step {step+1}. Saved resumable checkpoint.",
                             flush=True,
                         )
-                        stopped_early_budget = True
-                        break
+                        return _budget_stop("mid_train", arm, seed, f"step={step + 1}/{args.steps}")
 
-            if stopped_early_budget:
-                return 0
-
-            # Always persist final trained weights before multi-K eval (in case eval exceeds remaining burst budget)
-            if args.save_ckpt and start_step < args.steps:
+            # Always persist completed pre-eval checkpoint before multi-K eval so eval bursts,
+            # retries, and manifest-write failures never lose trained weights, RNG, or loss history.
+            if start_step < args.steps or (args.save_ckpt and not run_ckpt_path.is_file()):
                 _atomic_torch_save(
                     _build_completed_checkpoint(
                         total_steps=args.steps,
@@ -1359,12 +1530,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     ),
                     run_ckpt_path,
                 )
-                if (time.monotonic() - t_global) >= args.time_budget_sec:
-                    print(
-                        f"[run_track1] Time budget hit after finishing training ({args.steps} steps); saved weights for eval burst.",
-                        flush=True,
-                    )
-                    return 0
+            if start_step < args.steps and (time.monotonic() - t_global) >= args.time_budget_sec:
+                print(
+                    f"[run_track1] Time budget hit after finishing training ({args.steps} steps); "
+                    "preserved completed checkpoint for eval burst.",
+                    flush=True,
+                )
+                return _budget_stop("after_train", arm, seed, f"step={args.steps}/{args.steps}")
 
             # Free training-only optimizer/compiled state before multi-K eval (prevents InfiLoop OOM on 16GB T4)
             del optimizer, scheduler, scaler, train_model, train_loader, train_batch_sampler, train_iter
@@ -1374,6 +1546,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             # Multi-K evaluation on eager model (cleanest & supports counterfactual hooks)
             by_k: Dict[str, Any] = {}
             for K_eval in eval_ks:
+                if (time.monotonic() - t_global) >= args.time_budget_sec:
+                    print(
+                        f"[run_track1] Time budget hit before eval K={K_eval}; "
+                        "preserved completed checkpoint for eval burst.",
+                        flush=True,
+                    )
+                    return _budget_stop("before_eval", arm, seed, f"K={K_eval}")
                 cur_eval_loader = eval_loader
                 if arm == "infiloop" and device.type == "cuda" and hw["vram_gb"] < 28.0:
                     safe_bs = min(
@@ -1399,6 +1578,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             cf_k = args.counterfactual_k if args.counterfactual_k in eval_ks else max(
                 [k for k in eval_ks if k <= args.counterfactual_k] or eval_ks
             )
+            if (time.monotonic() - t_global) >= args.time_budget_sec:
+                print(
+                    f"[run_track1] Time budget hit before counterfactuals K={cf_k}; "
+                    "preserved completed checkpoint for eval burst.",
+                    flush=True,
+                )
+                return _budget_stop("before_counterfactuals", arm, seed, f"K={cf_k}")
             cf_loader = eval_loader
             if arm == "infiloop" and device.type == "cuda" and hw["vram_gb"] < 28.0:
                 safe_cf_bs = min(
@@ -1431,27 +1617,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             wall_sec = round(time.monotonic() - run_t0, 2)
             est_cu = round(hw["cu_per_hour"] * (wall_sec / 3600.0), 4)
 
-            if args.save_ckpt:
-                _atomic_torch_save(
-                    _build_completed_checkpoint(
-                        total_steps=args.steps,
-                        k_min=args.k_min,
-                        k_max=args.k_max,
-                        arm=arm,
-                        task=args.task,
-                        seed=seed,
-                        cfg=cfg,
-                        model=model,
-                        stage=args.stage,
-                    ),
-                    run_ckpt_path,
-                )
-            elif run_ckpt_path.is_file():
-                try:
-                    run_ckpt_path.unlink()
-                except OSError:
-                    pass
-
             write_run_manifest(
                 manifest_path,
                 {
@@ -1479,6 +1644,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "counterfactuals": counterfactuals,
                 },
             )
+            _fsync_best_effort(manifest_path)
+            _fsync_best_effort(manifest_path.parent)
+            _verify_saved_run(
+                manifest_path,
+                stage=args.stage,
+                task=args.task,
+                arm=arm,
+                seed=seed,
+                eval_ks=eval_ks,
+            )
+            if not args.save_ckpt and run_ckpt_path.is_file():
+                try:
+                    run_ckpt_path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    print(f"[run_track1] WARNING: could not remove {run_ckpt_path}: {exc}", flush=True)
             completed_runs += 1
             print(f"[run_track1] Wrote manifest -> {manifest_path} ({wall_sec:.1f}s)", flush=True)
 
