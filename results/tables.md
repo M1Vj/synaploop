@@ -1,7 +1,7 @@
 # SYNAPLOOP Automated Results Tables & Kill-Criteria Scoreboard
 
-- Generated UTC: `2026-12-15T23:54:35.793263+00:00`
-- Git SHA: `2425854fcfa5e3ad7fc4836481f11d357151f0db`
+- Generated UTC: `2026-12-16T02:31:46.400720+00:00`
+- Git SHA: `4a893eb04d01cf9aba124df31425f66d97e1415c`
 - Manifests Compiled: `9`
 - Auditable Compute Lower Bound (Run Manifests): `>= 27.33 GPU-h` (`>= 98,373.26 s` across `9` manifests via per-run `max(final_burst, eval_dataset)`; final-burst sum `10,593.62 s` / `2.94 h`; cumulative eval-dataset sum `92,967.17 s` / `25.82 h`; not total compute — pre-resume Track-1 bursts, Track-2 training/startup bursts, and per-burst hardware changes are unrecorded)
 - Standalone Stage A4 Probe Artifact Lower Bound: `>= 0.08 h` (`281.59 s`; hardware provenance unrecorded; excluded from run-manifest sum above)
@@ -10,13 +10,15 @@
 
 | Criterion | Verdict | Key Metric / Delta |
 |---|---|---|
-| Early Gate (Stage A1) — Attempt 1 | **FAIL** | vs FlatLoop: 0.88% [0.04, 1.74]; vs Loop-FiLM: 5.06% [4.36, 5.76]; shuffle drop: 0.00% |
-| Early Gate (Stage A1 — Retry 1) | **FAIL** | vs FlatLoop: 0.00% [-0.80, 0.80]; vs Loop-FiLM: 4.18% [3.52, 4.84]; shuffle drop: 0.00% |
+| Early Gate (Stage A1) — Attempt 1 | **FAIL** | vs FlatLoop: 0.88% [0.04, 1.74]; vs Loop-FiLM: 5.06% [4.36, 5.76]; shuffle drop: 0.00%; observed max Wf frob: 0.5942 (terminal per-K + CF only; not full trajectory) |
+| Early Gate (Stage A1 — Retry 1) | **FAIL** | vs FlatLoop: 0.00% [-0.80, 0.80]; vs Loop-FiLM: 4.18% [3.52, 4.84]; shuffle drop: 0.00%; observed max Wf frob: 0.9715 (terminal per-K + CF only; not full trajectory) |
 | KC-1 (Autonomous & Clock Confounder) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-2 (Non-Commutative Separation) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-3 (Anti-Hebbian Taboo Backtracking) | **Halted (Early Kill-Gate)** | Not Run (Stage A1 Early Kill-Gate Halted) |
 | KC-4 (Mechanistic Phase-Switching) | **FAIL** | offdiag cos(k>=2)=0.8581, shuffle_drop=0.00% |
 | KC-5 (Ouro-1.4B Causal Transfer) | **FAIL** | matched-prefix K=8->16 drop=55.20% (N=250 restricted easy prefix, descriptive) |
+
+_Early Gate stability telemetry note: historical per-K `wf_frob_max` records terminal states at each evaluated depth K only (not intermediate steps k < K), combined with recorded counterfactual trajectory observations; reported maxima do not constitute a full-trajectory stability proof._
 
 ## Track 1: Depth Extrapolation Exact-Match Accuracy (95% Bootstrap CI)
 

@@ -78,15 +78,15 @@
       "size_bytes": 5676
     },
     "results/summary.json": {
-      "sha256": "88335cf581ddc0873643578549036957daac7822785e3639c643d7c4266d100e",
-      "size_bytes": 230891
+      "sha256": "019c46cf627bcf01ae6c588fc886cd99eff5c251f6997f1974695a4eaa9162b9",
+      "size_bytes": 249804
     },
     "results/tables.md": {
-      "sha256": "58ba9a623578d14b87a2b9a4575eacbd6e7bf815af6ab2e408da0d112df0b99c",
-      "size_bytes": 7970
+      "sha256": "3cdcd898394292c816d5e14f641c507af1dff7b10bfd2377c74d21faaed35964",
+      "size_bytes": 8416
     }
   },
-  "generated_at_utc": "2026-12-15T23:54:38.001683+00:00",
-  "git_sha": "2425854fcfa5e3ad7fc4836481f11d357151f0db",
+  "generated_at_utc": "2026-12-16T02:31:48.170943+00:00",
+  "git_sha": "4a893eb04d01cf9aba124df31425f66d97e1415c",
   "root": "."
 }
