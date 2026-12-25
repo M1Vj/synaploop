@@ -185,6 +185,27 @@ def _populate_kc1_task(
             )
 
 
+def test_matched_transitions_in_conclusion():
+    import json
+    from collections import Counter
+
+    results = REPO_ROOT / "results"
+    run = json.loads((results / "runs/track2/ouro_synaploop_causal_seed42.json").read_bytes())
+    k8, k16 = [
+        row["gsm8k"]["correct_bits"][:150] + row["math500"]["correct_bits"][:100]
+        for row in (run["metrics"]["by_k"][str(k)] for k in (8, 16))
+    ]
+    assert len(k8) == len(k16) == 250
+    assert Counter(a + b for a, b in zip(k8, k16)) == {"10": 141, "01": 3, "11": 33, "00": 73}
+    summary = json.loads((results / "summary.json").read_bytes())
+    matched = summary["kc5_track2"]["matched_prefix_comparison"]["synaploop_causal"]["combined"]
+    paper = (REPO_ROOT / "docs/paper.md").read_text(encoding="utf-8")
+    assert f"solved {k8.count('1')} at eight iterations and {k16.count('1')} at sixteen" in paper
+    assert "141 became incorrect" in paper and "Only three previously incorrect" in paper
+    interval = f"{matched['ci_low']*100:.2f} to {matched['ci_high']*100:.2f}".replace("-", "−")
+    assert interval in paper
+
+
 def test_historical_archive_direct_evaluate_kill_criteria_separates_attempt1_and_retry1() -> None:
     """Direct evaluate_kill_criteria on committed historical results/ must not overwrite Attempt 1 with Retry 1."""
     results_dir = REPO_ROOT / "results"

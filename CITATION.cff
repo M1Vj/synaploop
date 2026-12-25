@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use SYNAPLOOP in your research, please cite this repository."
 type: software
-title: "SYNAPLOOP: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking"
-abstract: "Research implementation of SYNAPLOOP, a looped transformer architecture combining non-commutative depth-axis fast weights (delta-rule updates) with anti-Hebbian taboo backtracking for iterative reasoning and test-time compute scaling."
+title: "SYNAPLOOP: Testing Fast Weights for Depth Extrapolation in Looped Transformers"
+abstract: "A study of temporary fast weights in looped transformers. Two Sudoku attempts failed the early stopping criterion. In a single-seed test on a frozen language model, the causal adapter lost 55.20 percentage points on 250 matched math problems as depth increased from eight to sixteen iterations."
 version: 0.1.0
 license: Apache-2.0
 url: "https://github.com/M1Vj/synaploop"

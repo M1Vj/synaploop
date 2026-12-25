@@ -1,6 +1,8 @@
 # SYNAPLOOP
 
-**Synaptic-Plasticity Looped Transformers: Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking**
+**Testing Fast Weights for Depth Extrapolation in Looped Transformers**
+
+[Read the negative-result paper](docs/paper.md). Shuffling fast weights across Sudoku puzzles left accuracy unchanged in both attempts. On the same 250 math problems, the causal adapter solved 174 after eight iterations and 36 after sixteen. Track 1 stopped under its registered rule. Track 2 covers one training seed for each of the two main adapters.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
@@ -399,7 +401,7 @@ If you use SYNAPLOOP in your research, please cite this repository (see [CITATIO
 ```bibtex
 @software{mabansag2026synaploop,
   author       = {Mabansag, Vj Formaran},
-  title        = {{SYNAPLOOP}: Synaptic-Plasticity Looped Transformers with Non-Commutative Depth-Axis Fast Weights and Anti-Hebbian Taboo Backtracking},
+  title        = {{SYNAPLOOP}: Testing Fast Weights for Depth Extrapolation in Looped Transformers},
   year         = {2026},
   month        = dec,
   version      = {0.1.0},

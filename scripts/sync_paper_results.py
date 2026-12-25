@@ -1572,42 +1572,19 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
     eg_retry = kc.get("early_gate_a1_retry") or {}
     kc5 = _get_kc5(kc)
 
-    obs_bits: List[str] = []
+    baseline_clause = ""
     if "flatloop" in a1:
-        b = ((a1["flatloop"].get("metrics") or {}).get("by_k") or {})
-        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
-        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
-        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`FlatLoop` achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
-    if "loop_film" in a1:
-        b = ((a1["loop_film"].get("metrics") or {}).get("by_k") or {})
-        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
-        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
-        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`Loop-FiLM` achieves {k16} at K=16, {k64} at K=64, and collapses to {k128} at K=128")
-    if "synaploop" in a1:
-        b = ((a1["synaploop"].get("metrics") or {}).get("by_k") or {})
-        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
-        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
-        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`SYNAPLOOP` (Attempt 1) achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
-    if RETRY_ARM_KEY in a1:
-        b = ((a1[RETRY_ARM_KEY].get("metrics") or {}).get("by_k") or {})
-        k16 = _fmt_pct((b.get("16") or {}).get("exact_acc"))
-        k64 = _fmt_pct((b.get("64") or {}).get("exact_acc"))
-        k128 = _fmt_pct((b.get("128") or {}).get("exact_acc"))
-        obs_bits.append(f"`SYNAPLOOP` (Retry 1) achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128")
-
-    baseline_clause = (
-        f"In completed Stage A1 Sudoku-Extreme runs (`seed=42`), "
-        f"{'; '.join(obs_bits)}. "
-        if obs_bits
-        else ""
-    )
+        baseline = a1["flatloop"]
+        by_k = baseline["metrics"]["by_k"]
+        k16, k64, k128 = (_fmt_pct((by_k.get(k) or {}).get("exact_acc")) for k in ("16", "64", "128"))
+        baseline_clause = (
+            f"On Sudoku-Extreme (seed {baseline['seed']}), "
+            f"`FlatLoop` achieves {k16} at K=16, {k64} at K=64, and {k128} at K=128. "
+        )
 
     if eg.get("verdict") not in (None, "PENDING") and eg.get("vs_flatloop_k64") is not None:
         a1_gain = _fmt_pct(eg["vs_flatloop_k64"]["mean"], signed=True)
-        a1_verdict_note = f"{a1_gain} Stage A1 Attempt 1 exact-match gain at $K_{{\\text{{test}}}} = 64$ over `FlatLoop` (Early Gate: {eg['verdict']})"
+        a1_verdict_note = f"At K=64 SYNAPLOOP differed from `FlatLoop` by {a1_gain.rstrip('%')} percentage points on the first attempt (early gate {eg['verdict']})"
     else:
         a1_verdict_note = "[PENDING_GPU_RESULTS] Stage A1 exact-match gain at $K_{\\text{test}} = 64$ over `FlatLoop`"
 
@@ -1616,15 +1593,13 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
         r_gain = _fmt_pct(eg_retry["vs_flatloop_k64"]["mean"], signed=True)
         r_shuf = _fmt_pct(eg_retry.get("batch_shuffle_drop_k64"))
         retry_clause = (
-            f", {r_gain} on Stage A1 Retry 1 over `FlatLoop` "
-            f"(shuffle drop {r_shuf}, Early Gate Retry 1: {eg_retry['verdict']})"
+            f" and {r_gain.rstrip('%')} points on retry (early gate {eg_retry['verdict']}). "
+            f"Shuffling memory across problems on retry reduced accuracy by {r_shuf.rstrip('%')} percentage points"
         )
 
     kc3_v = str((kc.get("kc3_anti_hebbian_taboo") or {}).get("verdict", "PENDING"))
     if kc3_v != "PENDING":
         taboo_gain = f"verdict {kc3_v}"
-    elif stage_a2_halted:
-        taboo_gain = f"status {HALTED_STAGE_A2_VERDICT}"
     else:
         taboo_gain = "[PENDING_GPU_RESULTS]"
 
@@ -1639,7 +1614,7 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
                 n_tag = f" on N={int(kc5_mn)} restricted easy prefix" if kc5_mn else " on restricted easy prefix"
                 t2_summary = (
                     f"verdict {kc5_v} (descriptive matched-prefix K=8→16 drop "
-                    f"{_fmt_pct(kc5['overthinking_drop_k8_to_k16'])}{n_tag})"
+                    f"{_fmt_pct(kc5['overthinking_drop_k8_to_k16']).rstrip('%')} percentage points{n_tag})"
                 )
             else:
                 t2_summary = f"verdict {kc5_v} (K=8→16 drop {_fmt_pct(kc5['overthinking_drop_k8_to_k16'])})"
@@ -1650,17 +1625,20 @@ def _build_paper_abstract_results(state: Dict[str, Any]) -> str:
     else:
         t2_summary = "[PENDING_GPU_RESULTS]"
 
+    seeds = (kc5.get("seed_coverage") or {}).get("common_matched_seeds", [])
+    seed_note = (
+        f" Only seed {seeds[0]} was available for the full comparison."
+        if len(seeds) == 1 else ""
+    )
     scope = (
         "Track 1 stopped after Sudoku-Extreme. The planned Random 3-SAT and S5 experiments did not run. "
-        if stage_a2_halted else ""
+        if stage_a2_halted else f"The high-backtrack comparison (KC-3) has {taboo_gain}. "
     )
     return (
-        f"{baseline_clause}{scope}"
-        f"On Sudoku-Extreme we measured {a1_verdict_note}{retry_clause}. "
-        f"The high-backtrack comparison (KC-3) has {taboo_gain}. "
+        f"{baseline_clause}{a1_verdict_note}{retry_clause}. {scope}"
         "Track 2 evaluated frozen `ByteDance/Ouro-1.4B` on GSM8K and MATH-500 with "
         "`4.20M` trainable parameters for both the causal adapter and `RLD`. "
-        f"The transfer test at K=12 and K=16 (KC-5) has {t2_summary}."
+        f"The transfer test at K=12 and K=16 (KC-5) has {t2_summary}.{seed_note}"
     )
 
 
